@@ -59,11 +59,13 @@ A route with `auth: true` or `scopes: ".."` needs a caller. The other routes wor
 | Request | Status | `WWW-Authenticate` |
 | --- | --- | --- |
 | No token, and the route needs a caller | `401` | `Bearer realm="api"` |
-| A wrong token | `401` | `error="invalid_token"` and a description |
+| A wrong token, with the code `invalid_token` or `token_expired` | `401` | `error="invalid_token"` and a description |
 | A scope is missing | `403` | `error="insufficient_scope"` and the scopes of the route |
-| The keys cannot be fetched | `503` | |
+| The keys cannot be fetched, with the code `auth_unavailable` | `503` | |
 
 The option `realm` sets the name in the header.
+
+The outputs, such as the OpenAPI document, name the scheme `jwt` and these failures.
 
 ## The caller
 
