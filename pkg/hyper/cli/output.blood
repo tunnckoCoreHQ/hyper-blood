@@ -1,0 +1,146 @@
+/// What the user sees: JSON for a pipe, tables and lines for a terminal, and an exit code for each
+/// class of failure.
+namespace hyper.cli
+
+/// The reply was a success.
+pub const EXIT_OK: u8 = 0
+/// Something on this side failed, such as a write.
+pub const EXIT_FAILED: u8 = 1
+/// The command line is wrong or breaks a rule of the spec. Nothing was sent.
+pub const EXIT_USAGE: u8 = 2
+/// No reply: no connection, no name, a bad certificate or a timeout.
+pub const EXIT_UNREACHABLE: u8 = 3
+/// `401` or `403`.
+pub const EXIT_DENIED: u8 = 4
+/// `404`.
+pub const EXIT_NOT_FOUND: u8 = 5
+/// Any other `4xx`.
+pub const EXIT_REFUSED: u8 = 6
+/// `5xx`.
+pub const EXIT_SERVER: u8 = 7
+
+priv fn exit_of(status: u16) -> u8 {
+    if status >= 200 && status < 300 { return EXIT_OK }
+    match status {
+        401 | 403 => EXIT_DENIED,
+        404 => EXIT_NOT_FOUND,
+        _ => if status >= 500 { EXIT_SERVER } else if status >= 400 { EXIT_REFUSED } else { EXIT_FAILED },
+    }
+}
+
+priv fn write(text: str) -> bool needs { std.sys.Stdio } { (try std.sys.Stdio.write_out(text)).is_ok() }
+
+/// Prints the reply and returns the exit code. `json` is what `--json` says.
+priv fn show(r: http.ClientResponse, json: bool) -> u8 needs { std.sys.Stdio } {
+    let code = exit_of(r.status)
+    let body = r.bytes()
+    if code != EXIT_OK {
+        std.sys.Stdio.eprintln(if json || !std.sys.Stdio.is_tty(2) { failure_json(r) } else { failure_text(r) })
+        return code
+    }
+    if body.len() == 0 { return code }
+
+    let person: bool = std.sys.Stdio.is_tty(1) && !json
+    let media = r.header("Content-Type") ?? ""
+    if media.starts_with("application/json") {
+        let text = std.bytes.to_str(body) ?? ""
+        if person && (try std.json.decode<std.json.Value>(text)) is .Ok(v) { text = readable(v) }
+        if !text.ends_with("\n") { text.push("\n") }
+        return if write(text) { code } else { EXIT_FAILED }
+    }
+    if !person { return if (try std.sys.Stdio.write_out(body)).is_ok() { code } else { EXIT_FAILED } }
+    let text = try std.bytes.to_str(body)
+    let shown = if text is .Ok(t) { "${harmless(t, true)}\n" } else { "${body.len()} bytes of ${harmless(media, false)}. Send them to a file with >.\n" }
+    if write(shown) { code } else { EXIT_FAILED }
+}
+
+/// The problem as one line of JSON, or one made from the status when the body is none.
+priv fn failure_json(r: http.ClientResponse) -> str {
+    let read = try std.json.decode_bytes<std.json.Value>(r.bytes())
+    if read is .Ok(v) && v.is_object() { return v.encode() }
+    std.json.encode(hyper.Problem { title: http.reason(r.status), status: r.status })
+}
+
+priv fn failure_text(r: http.ClientResponse) -> str {
+    let read = try std.json.decode_bytes<hyper.Problem>(r.bytes())
+    let p = match read { .Ok(x) => x.clone(), .Err(_) => hyper.Problem { title: http.reason(r.status) } }
+    let what = if p.detail.is_empty() { p.title.clone() } else { p.detail.clone() }
+    let out = "error: $what (${r.status}${if p.code.is_empty() { "" } else { " ${p.code}" }})"
+    for i in p.issues { out.push("\n  ${i.path}: ${i.message}") }
+    if !p.fix.is_empty() { out.push("\n${p.fix}") }
+    harmless(out, true)
+}
+
+/// `text` without the control characters that could drive the terminal. `lines` keeps newlines and tabs.
+priv fn harmless(text: str, lines: bool) -> str {
+    let out = ""
+    for c in text.chars() {
+        let control: bool = c < 32 || (c >= 127 && c < 160)
+        if control && !(lines && (c == 10 || c == 9)) { out.push("�") } else { std.text.push_char(mut out, c) }
+    }
+    out
+}
+
+/// A table for a list of objects, a line for each key of an object, and JSON for what is inside.
+priv fn readable(v: std.json.Value) -> str {
+    match v {
+        .List { items } => {
+            if items.len() == 0 { return "Nothing." }
+            let heads: Vec<str> = []
+            for i in 0..items.len() {
+                let .Object { keys, .. } = items[i] else { return plain_lines(v) }
+                for k in 0..keys.len() { if !heads.contains(keys[k]) { heads.push(keys[k].clone()) } }
+            }
+            let rows: Vec<Vec<str>> = [[harmless(std.text.upper(h), false) for h in heads]]
+            for i in 0..items.len() { rows.push([match items[i].get_view(h) { .Some(x) => cell(x), .None => "" } for h in heads]) }
+            table(rows)
+        },
+        .Object { keys, values } => table([["${harmless(keys[i], false)}:", cell(values[i])] for i in 0..keys.len()]),
+        _ => cell(v),
+    }
+}
+
+priv fn plain_lines(v: std.json.Value) -> str {
+    let .List { items } = v else { return cell(v) }
+    std.text.join([cell(items[i]) for i in 0..items.len()], "\n")
+}
+
+priv fn cell(v: std.json.Value) -> str {
+    match v { .Str { value } => harmless(value, false), .Null => "-", other => harmless(other.encode(), false) }
+}
+
+priv fn table(rows: Vec<Vec<str>>) -> str {
+    let widths: Vec<u64> = []
+    for row in rows {
+        for i in 0..row.len() {
+            let n = hyper.internal.count_chars(row[i])
+            if i >= widths.len() { widths.push(n) } else if n > widths[i] { widths[i] = n }
+        }
+    }
+    let out = ""
+    for row in rows {
+        let line = ""
+        for i in 0..row.len() {
+            line.push(row[i])
+            if i + 1 < row.len() { line.push(std.text.repeat(" ", widths[i] - hyper.internal.count_chars(row[i]) + 2)) }
+        }
+        out.push(line.trim_end())
+        out.push("\n")
+    }
+    out
+}
+
+/// Why there was no reply. It never repeats the URL, which may hold a secret.
+priv fn no_reply(e: http.ClientError) -> str {
+    match e {
+        .Request { kind, .. } => match kind {
+            .Connect { .. } => "no connection to the server",
+            .Dns { .. } => "the name of the server was not found",
+            .Tls { .. } => "the secure connection failed, or its certificate is not trusted",
+            .Timeout { .. } => "the server did not answer in time",
+            .Cancelled => "the request was cancelled",
+            _ => "the connection broke before the reply",
+        },
+        .Response { .. } => "the reply was too big or malformed",
+    }
+}

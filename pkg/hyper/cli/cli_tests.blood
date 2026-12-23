@@ -1,0 +1,200 @@
+namespace hyper.cli
+
+@derive(hyper.Schema, Eq, Show, Copy)
+@hyper.Schema(rename_all: "lowercase")
+enum JobKind { Now, Later }
+
+@derive(hyper.Schema, Eq, Show)
+@hyper.Schema(rename_all: "camelCase")
+struct Job {
+    /// What to do.
+    @hyper.Schema(min_len: 1, max_len: 8) title: str,
+    @hyper.Schema(min: 1, max: 5) how_much: u8 = 3,
+    kind: JobKind = JobKind.Now,
+    tags: Vec<str> = [],
+    url: Option<str> = .None,
+}
+
+@derive(hyper.Failure)
+enum JobError {
+    /// There is no job with this id.
+    @hyper.Failure(status: 404, fix: "List the jobs first.") JobMissing,
+}
+
+@derive(hyper.Api)
+@hyper.api(title: "Jobs", version: "2.0.0")
+service Jobs {
+    /// Every job.
+    @hyper.get(path: "/jobs", tool: true)
+    @hyper.headers(tenant: "X-Tenant")
+    @hyper.cookies(sid)
+    fn list(kind: Option<JobKind>, tags: Vec<str>, limit: Option<u8>, tenant: Option<str>, sid: Option<str>) -> Vec<Job>
+    /// One job.
+    @hyper.get(path: "/jobs/{id}")
+    fn get(id: i64) -> Job fails { JobError }
+    /// Adds a job.
+    @hyper.post(path: "/jobs", status: 201, tool: true)
+    fn add(job: Job) -> Job
+    @hyper.post(path: "/form")
+    @hyper.form(job)
+    fn send_form(job: Job) -> Job
+    @hyper.put(path: "/files/*rest")
+    @hyper.raw_body(bytes)
+    fn put_file(rest: str, bytes: Vec<u8>) -> str
+    @hyper.delete(path: "/jobs/{id}", auth: true)
+    fn remove(id: i64)
+    @hyper.get(path: "/secret", hidden: true)
+    fn secret() -> str
+}
+
+layer JobsLive: Jobs {
+    fn list(kind: Option<JobKind>, tags: Vec<str>, limit: Option<u8>, tenant: Option<str>, sid: Option<str>) -> Vec<Job> {
+        [Job { title: "${tenant ?? "-"} ${sid ?? "-"}", how_much: limit ?? 0, kind: kind ?? JobKind.Later, tags: tags.clone() }]
+    }
+    fn get(id: i64) -> Job fails { JobError } {
+        if id < 0 { fail .JobMissing }
+        Job { title: "$id" }
+    }
+    fn add(job: Job) -> Job { job.clone() }
+    fn send_form(job: Job) -> Job { job.clone() }
+    fn put_file(rest: str, bytes: Vec<u8>) -> str { "$rest ${bytes.len()}" }
+    fn remove(id: i64) {}
+    fn secret() -> str { "" }
+}
+
+struct Ran { code: u8, out: str, err: str }
+
+/// Runs `args` against the API in memory, with the bytes on the wire but without a socket.
+fn ran(args: Vec<str>, tty: bool = false, input: str = "", env: Vec<(str, str)> = []) -> Ran {
+    provide { JobsLive, Jobs.App, hyper.Http, http.Call.Loopback, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Stdio.Capture.set_tty(tty)
+        std.sys.Stdio.Capture.feed_text(input)
+        for (k, v) in env { std.sys.Env.Test.set(k, v) }
+        let _ = try std.sys.write_text("/job.json", r#"{"title":"file","howMuch":2}"#)
+        let spec = Jobs.spec()
+        let tree = cli.root("jobs", "")
+        let commands = grow(mut tree, cli.ROOT_CMD, spec, "jobs", "http://jobs.test/")
+        let code = try { chosen_one(cli.matches(move tree, args)?, cli.ROOT_CMD, commands, spec, "jobs", "http://jobs.test/") } catch { u => cli.report(u) }
+        Ran { code, out: std.sys.Stdio.Capture.stdout_text() ?? "?", err: std.sys.Stdio.Capture.stderr_text() ?? "?" }
+    }
+}
+
+test "every kind of parameter becomes a flag" {
+    let r = ran(["jobs", "list", "--kind", "now", "--tags", "a b", "--tags", "c&d", "--limit", "7", "--tenant", "acme", "--sid", "s1"])
+    assert r.err == "" && r.code == 0
+    assert r.out == "[{\"title\":\"acme s1\",\"howMuch\":7,\"kind\":\"now\",\"tags\":[\"a b\",\"c&d\"],\"url\":null}]\n"
+    assert ran(["jobs", "get", "7"]).out.contains("\"title\":\"7\"")
+    assert ran(["jobs", "put-file", "a/b c.txt", "--body", "hello"]).out == "a/b c.txt 5"
+}
+
+test "the body comes from flags, from JSON, from a file, from the input, or from both" {
+    assert ran(["jobs", "add", "--title", "42", "--how-much", "5", "--tags", "x"]).out.contains(r#""title":"42","howMuch":5,"kind":"now","tags":["x"]"#)
+    assert ran(["jobs", "add", "--body", r#"{"title":"json"}"#]).out.contains(r#""title":"json""#)
+    assert ran(["jobs", "add", "--body", "@/job.json", "--title", "both"]).out.contains(r#""title":"both","howMuch":2"#)
+    assert ran(["jobs", "add", "--body", "-"], false, r#"{"title":"input"}"#).out.contains(r#""title":"input""#)
+    assert ran(["jobs", "send-form", "--title", "a&b", "--tags", "x", "--tags", "y"]).out.contains(r#""title":"a&b","howMuch":3,"kind":"now","tags":["x","y"]"#)
+}
+
+test "a flag that has the name of a connection flag says its place" {
+    assert ran(["jobs", "add", "--title", "a", "--body-url", "x"]).out.contains(r#""url":"x""#)
+}
+
+test "bad input is refused before it is sent, with every reason" {
+    let r = ran(["jobs", "add", "--how-much", "9", "--kind", "never"])
+    assert r.code == EXIT_USAGE && r.out == ""
+    assert r.err.contains("--title is required")
+    assert r.err.contains("--how-much must be at most 5")
+    assert r.err.contains("--kind must be one of now, later")
+    let wrong: Vec<Vec<str>> = [["jobs", "get", "x"], ["jobs", "list", "--limit", "256"], ["jobs", "put-file", "../x", "--body", ""], ["jobs", "put-file", "x"], ["jobs", "add", "--body", "{"], ["jobs", "add", "--body", "@/no"], ["jobs", "add", "--body", "[]", "--title", "a"], ["jobs", "nope"], ["jobs", "secret"], ["jobs", "get"], ["jobs", "list", "--sid", "a;b"], ["jobs", "list", "--tenant", "a\r\nX: y"], ["jobs"]]
+    for bad in wrong {
+        assert ran(bad).code == EXIT_USAGE
+    }
+}
+
+test "each class of failure has its exit code, and the problem goes to the error stream" {
+    let missing = ran(["jobs", "get", "-1"])
+    assert missing.code == EXIT_NOT_FOUND && missing.out == "" && missing.err.contains(r#""code":"job_missing""#)
+    let person = ran(["jobs", "get", "-1"], true)
+    assert person.err == "error: There is no job with this id. (404 job_missing)\nList the jobs first.\n"
+    assert ran(["jobs", "remove", "1"]).code == EXIT_DENIED
+    assert exit_of(409) == EXIT_REFUSED && exit_of(503) == EXIT_SERVER && exit_of(302) == EXIT_FAILED && exit_of(204) == EXIT_OK
+}
+
+test "a terminal gets a table, and --json gets JSON" {
+    let r = ran(["jobs", "list", "--tags", "x"], true)
+    assert r.out == "TITLE  HOWMUCH  KIND   TAGS   URL\n- -    0        later  [\"x\"]  -\n"
+    assert ran(["jobs", "list", "--json"], true).out.starts_with("[{")
+    assert ran(["jobs", "get", "3"], true).out.starts_with("title:    3\n")
+}
+
+test "text from the server cannot drive the terminal" {
+    assert harmless("a\u{1b}[31mb\u{9b}c\nd", true) == "a�[31mb�c\nd"
+    assert harmless("a\nb", false) == "a�b"
+}
+
+test "credentials come from the environment, and no message repeats them" {
+    let spec = Jobs.spec()
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set("JOBS_TOKEN", "hunter2")
+        let tree = cli.root("jobs", "")
+        let commands = grow(mut tree, cli.ROOT_CMD, spec, "jobs", "http://jobs.test")
+        let m = cli.matches(move tree, ["jobs", "get", "1"])?
+        let r = build(m, commands[1], connection(m, cli.ROOT_CMD, "jobs", "http://jobs.test")?, spec.defs)?
+        assert r.headers.get("Authorization") == .Some("Bearer hunter2") && r.url == "http://jobs.test/jobs/1"
+    }
+    let lines: Vec<Vec<str>> = [["--url", "http://ada:hunter2@x.test", "jobs", "get", "1"], ["--token", "hunter2\n", "jobs", "get", "1"], ["--header", "hunter2", "jobs", "get", "1"], ["--token", "hunter2", "jobs", "get", "-1"]]
+    for args in lines {
+        let r = ran(args)
+        assert r.code != 0 && !r.err.contains("hunter2") && !r.out.contains("hunter2")
+    }
+    assert !ran(["--help"], false, "", [("JOBS_TOKEN", "hunter2")]).out.contains("hunter2")
+}
+
+test "the help comes from the docs and the rules" {
+    let h = ran(["jobs", "add", "--help"])
+    assert h.code == 0
+    assert h.out.contains("Adds a job.") && h.out.contains("--title <TEXT>") && h.out.contains("What to do. (required, 1 to 8 characters)")
+    assert h.out.contains("--how-much <INTEGER>") && h.out.contains("(1 to 5)")
+    assert ran(["jobs", "--help"]).out.contains("send-form") && !ran(["jobs", "--help"]).out.contains("secret")
+    for shell in ["bash", "zsh", "fish"] { assert ran(["--completions", shell.clone()]).out.contains("how-much") }
+}
+
+@derive(hyper.Api)
+service Login {
+    @hyper.post(path: "/login")
+    @hyper.meta(auth_endpoint: true)
+    @hyper.cookies(sid)
+    fn login(sid: Option<str>) -> str
+    @hyper.post(path: "/reset")
+    @hyper.meta(auth_endpoint: true, rate_limit: "5/m")
+    fn reset() -> str
+}
+layer LoginLive: Login {
+    fn login(sid: Option<str>) -> str { "" }
+    fn reset() -> str { "" }
+}
+
+/// Adds the header that the check looks for.
+layer NoSniff: hyper.App needs { hyper.App } {
+    fn handle(mut c: hyper.Ctx) -> http.Response { c.set_header("X-Content-Type-Options", "nosniff"); hyper.App.handle(mut c) }
+    ..
+}
+
+fn level(all: Vec<Finding>, id: str) -> Option<Level> {
+    for f in all { if f.id == id { return .Some(f.level) } }
+    .None
+}
+
+test "the security check finds open tools, sign-in without a limit, cookies and missing headers" {
+    provide { JobsLive, Jobs.App } {
+        let found = audit()
+        assert level(found, "sec-mcp-auth") == .Some(.Warn) && found.any({ f => f.message.contains("POST /jobs") })
+        assert level(found, "sec-headers") == .Some(.Warn)
+        assert level(found, "sec-auth-rate") == .None && level(found, "sec-csrf") == .None
+    }
+    provide { LoginLive, Login.App, NoSniff } {
+        let found = audit()
+        assert level(found, "sec-auth-rate") == .Some(.Fail) && found.any({ f => f.message.contains("POST /login") && !f.message.contains("/reset") })
+        assert level(found, "sec-csrf") == .Some(.Warn) && level(found, "sec-headers") == .Some(.Pass) && level(found, "sec-mcp-auth") == .None
+    }
+}

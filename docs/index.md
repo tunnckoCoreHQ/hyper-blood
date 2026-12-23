@@ -21,4 +21,5 @@ Blood is a pre-alpha language and its cryptography is unaudited, so do not use t
 - [Sign and verify tokens](guide/jose.md): JWT, JWS, JWK and JWKS
 - [Sign-in with JWT](guide/jwt.md): the caller from a bearer token
 - [Test an API](guide/testing.md): requests in memory, assertions, a check against the spec and a fuzzer
+- [Command line](guide/cli.md): the commands of your app, and a CLI for your API
 - [Glossary](reference/glossary.md): the terms, one meaning each

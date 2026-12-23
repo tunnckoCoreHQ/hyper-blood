@@ -1,0 +1,240 @@
+/// From the flags to one checked request. Nothing is sent when a value breaks a rule of the spec.
+namespace hyper.cli
+
+/// A command line that cannot be sent, one line for each reason. No line holds a credential.
+priv struct Refused { lines: Vec<str> }
+
+/// How to reach the API. The values come from the flags first, then from the environment.
+priv struct Connection {
+    url: str,
+    token: str = "",
+    user: str = "",
+    headers: Vec<str> = [],
+    timeout_ms: u64 = 60_000,
+}
+
+priv fn refuse(line: str) -> Refused { Refused { lines: [line.clone()] } }
+
+priv fn one(m: cli.Matches, at: cli.CmdId, key: str, variable: str, fallback: str) -> str needs { std.sys.Env } {
+    let given = cli.texts(m, at, key)
+    if given.get_cloned(0) is .Some(x) { return x }
+    std.sys.Env.var(variable) ?? fallback.clone()
+}
+
+priv fn connection(m: cli.Matches, at: cli.CmdId, name: str, url: str) -> Connection needs { std.sys.Env } fails { Refused } {
+    let env = env_name(name)
+    let to = one(m, at, "url", "${env}_URL", url)
+    if to.is_empty() { fail refuse("say where the API is, with --url or ${env}_URL") }
+    let parsed = try http.parse_url(to)
+    if parsed.is_err() || to.contains("?") || to.contains("#") { fail refuse("the URL of the API must look like https://api.example.com, without credentials and a query") }
+
+    let seconds: u64 = 60
+    if cli.texts(m, at, "timeout").get_cloned(0) is .Some(x) {
+        seconds = std.num.parse_u64(x) ?? 0
+        if seconds == 0 || seconds > 86_400 { fail refuse("--timeout must be 1 to 86400 seconds") }
+    }
+    let end = to.len()
+    while end > 0 && to.byte(end - 1) == '/' { end -= 1 }
+    Connection {
+        url: to[0..end].clone(),
+        token: one(m, at, "token", "${env}_TOKEN", ""),
+        user: one(m, at, "user", "${env}_USER", ""),
+        headers: cli.texts(m, at, "header"),
+        timeout_ms: seconds * 1000,
+    }
+}
+
+/// The request for the command `c`, or every reason why there is none.
+priv fn build(m: cli.Matches, c: Command, to: Connection, defs: hyper.Defs) -> http.ClientRequest needs { std.sys.Fs, std.sys.Stdio } fails { Refused } {
+    let e = c.endpoint
+    let none = hyper.Rules {}
+    let wrong: Vec<str> = []
+    let path = e.path.clone()
+    let query = ""
+    let cookies = ""
+    let headers: Vec<(str, str)> = []
+
+    for f in c.flags {
+        let .Param(i) = f.into else { continue }
+        let p = e.params[i]
+        for text in cli.texts(m, c.id, f.key) {
+            let ty = plain_type(p.ty, defs)
+            let one: hyper.Type = match ty { .List { item } => plain_type(item.view(), defs), other => other.clone() }
+            for issue in issues_of(text, one, if ty is .List { .. } { none } else { p.rules }, defs) { wrong.push("${f.shown} $issue") }
+            match p.at {
+                .Path => {
+                    let rest: bool = path.ends_with("*${p.wire}")
+                    let .Some(safe) = path_text(text, rest) else { wrong.push("${f.shown} is not a path segment"); continue }
+                    path = path.replace(if rest { "*${p.wire}" } else { "{${p.wire}}" }, safe)
+                },
+                .Query => {
+                    query.push(if query.is_empty() { "?" } else { "&" })
+                    std.url.push_query(mut query, p.wire, text)
+                },
+                .Header => headers.push((p.wire.clone(), text.clone())),
+                .Cookie => {
+                    if !cookie_ok(text) { wrong.push("${f.shown} has a character that a cookie cannot hold"); continue }
+                    if !cookies.is_empty() { cookies.push("; ") }
+                    cookies.push("${p.wire}=$text")
+                },
+            }
+        }
+    }
+    if !cookies.is_empty() { headers.push(("Cookie", cookies)) }
+
+    let body: Vec<u8> = if e.body.media.is_empty() { [] } else { body_of(m, c, defs, mut wrong)? }
+    if wrong.len() > 0 { fail Refused { lines: wrong } }
+
+    let r = http.ClientRequest.new(e.method, "${to.url}$path$query").with_timeout(http.ClientTimeout {
+        connect_ms: std.num.min(to.timeout_ms, 10_000), headers_ms: to.timeout_ms, total_ms: to.timeout_ms, idle_ms: to.timeout_ms,
+    })
+    if !e.body.media.is_empty() {
+        r = r.with_bytes_body(move body)
+        headers.push(("Content-Type", e.body.media.clone()))
+    }
+    if !to.token.is_empty() { headers.push(("Authorization", "Bearer ${to.token}")) }
+    else if !to.user.is_empty() { headers.push(("Authorization", "Basic ${std.enc.base64_str(to.user, .Standard)}")) }
+    for line in to.headers {
+        let colon = line.find(":") ?? fail refuse("--header must look like 'Name: value'")
+        headers.push((line[0..colon].trim().clone(), line[colon + 1..].trim().clone()))
+    }
+    for (name, value) in headers {
+        try { r.headers.append(name, value)? } catch {
+            _ => fail refuse(if name == "Authorization" { "the credentials have a character that a header cannot hold" } else { "a header has a name or a value that HTTP cannot send" }),
+        }
+    }
+    r
+}
+
+/// What is wrong with the text of one flag, in the words of the server.
+priv fn issues_of(text: str, ty: hyper.Type, rules: hyper.Rules, defs: hyper.Defs) -> Vec<str> {
+    let value = try std.json.decode<std.json.Value>(hyper.internal.text_as_json(text, ty, defs))
+    let .Ok(v) = value else { return ["is not valid"] }
+    [i.message.clone() for i in hyper.internal.validate_at(v, ty, rules, defs, "")]
+}
+
+/// `text` escaped for a path. A `.` or `..` segment would name another path, so it is refused.
+priv fn path_text(text: str, rest: bool) -> Option<str> {
+    let out = ""
+    let parts: Vec<str> = if rest { text.split("/") } else { [text.clone()] }
+    for i in 0..parts.len() {
+        if parts[i].is_empty() || parts[i] == "." || parts[i] == ".." { return .None }
+        if i > 0 { out.push("/") }
+        std.url.encode_component(mut out, parts[i])
+    }
+    .Some(out)
+}
+
+priv fn cookie_ok(text: str) -> bool {
+    for b in std.bytes.of_str(text) {
+        if b <= ' ' || b >= 127 || b == ';' || b == ',' || b == '"' || b == '\\' { return false }
+    }
+    true
+}
+
+/// The most that a body may have, so that an endless input does not fill the memory.
+priv const MAX_BODY: u64 = 268_435_456
+
+/// `--body`: the text itself, `@file`, or `-` for the standard input.
+priv fn read_body(text: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { Refused } {
+    if text == "-" {
+        let buf = std.bytes.Bytes.new()
+        try {
+            while std.sys.Stdio.read_in(mut buf)? > 0 {
+                if buf.len() > MAX_BODY { fail refuse("the standard input has more than 256 MiB") }
+            }
+        } catch {
+            std.sys.IoError { .. } => fail refuse("the standard input could not be read"),
+            Refused { lines } => fail Refused { lines },
+        }
+        return buf.into_vec()
+    }
+    if !text.starts_with("@") { return std.bytes.of_str(text) }
+    let file = text[1..].clone()
+    try { std.sys.Fs.read(file)? } catch { std.sys.IoError { .. } => fail refuse("the file $file could not be read") }
+}
+
+priv fn body_of(m: cli.Matches, c: Command, defs: hyper.Defs, mut wrong: Vec<str>) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { Refused } {
+    let media = c.endpoint.body.media
+    let given = cli.texts(m, c.id, "body").get_cloned(0)
+    let raw: Option<Vec<u8>> = match given { .Some(text) => .Some(read_body(text)?), .None => .None }
+    if media != "application/json" && media != "application/x-www-form-urlencoded" {
+        return raw ?? fail refuse("--body is required")
+    }
+
+    let base: std.json.Value = .Null
+    if raw is .Some(bytes) {
+        base = try { std.json.decode_bytes<std.json.Value>(bytes)? } catch { _ => fail refuse("--body is not valid JSON") }
+    } else if c.fields.is_empty() && !is_object(c.endpoint.body.ty, defs) {
+        fail refuse("--body is required")
+    }
+    let value = with_fields(m, c, defs, raw.is_some(), base)?
+    for i in hyper.internal.validate_at(value, c.endpoint.body.ty, hyper.Rules {}, defs, "") {
+        wrong.push("${shown_of(c, i.path)} ${i.message}")
+    }
+    if media == "application/json" { std.bytes.of_str(value.encode()) } else { std.bytes.of_str(form_of(value)) }
+}
+
+priv fn is_object(ty: hyper.Type, defs: hyper.Defs) -> bool {
+    plain_type(ty, defs) is .Ref { name } && defs.find(name) is .Some(d) && d.shape is .Object { .. }
+}
+
+/// `base` with the value of each flag for a field in its place.
+priv fn with_fields(m: cli.Matches, c: Command, defs: hyper.Defs, given: bool, base: std.json.Value) -> std.json.Value fails { Refused } {
+    let set: Vec<(str, str)> = []
+    for f in c.flags {
+        let .Field(i) = f.into else { continue }
+        let texts = cli.texts(m, c.id, f.key)
+        if texts.is_empty() { continue }
+        let ty = plain_type(c.fields[i].ty, defs)
+        let json = if ty is .List { item } {
+            let one = plain_type(item.view(), defs)
+            let items = [hyper.internal.text_as_json(x, one, defs) for x in texts]
+            "[${std.text.join(items, ",")}]"
+        } else { hyper.internal.text_as_json(texts[0], ty, defs) }
+        set.push((c.fields[i].name.clone(), json))
+    }
+    if given && set.is_empty() { return base.clone() }
+    if given && !base.is_object() { fail refuse("--body must be a JSON object when a flag sets a field of it") }
+
+    let out = std.json.object()
+    if base is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if !set.any({ s => s.0 == keys[i] }) { out.push(keys[i], values[i]) }
+        }
+    }
+    for (name, json) in set {
+        out.push(name, std.json.decode<std.json.Value>(json) ?? .Null)
+    }
+    out.finish()
+}
+
+/// The flag for the place of an issue: `title` is `--title`, and `tags.0` is `--tags (0)`.
+priv fn shown_of(c: Command, path: str) -> str {
+    if path.is_empty() { return "--body" }
+    let dot = path.find(".") ?? path.len()
+    for f in c.flags {
+        if f.into is .Field(i) && c.fields[i].name == path[0..dot] {
+            return if dot == path.len() { f.shown.clone() } else { "${f.shown} (${path[dot + 1..]})" }
+        }
+    }
+    "--body ($path)"
+}
+
+priv fn form_of(value: std.json.Value) -> str {
+    let out = ""
+    if value is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if values[i] is .List { items } {
+                for j in 0..items.len() { form_pair(mut out, keys[i], items[j]) }
+            } else { form_pair(mut out, keys[i], values[i]) }
+        }
+    }
+    out
+}
+
+priv fn form_pair(mut out: str, key: str, value: std.json.Value) {
+    if value.is_null() { return }
+    if !out.is_empty() { out.push("&") }
+    std.url.push_query(mut out, key, value.as_str() ?? value.encode())
+}
