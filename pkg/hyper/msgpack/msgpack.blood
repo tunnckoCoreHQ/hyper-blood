@@ -1,0 +1,171 @@
+/// MessagePack for the callers that ask for it. The operations and their schemas do not change: a
+/// MessagePack body becomes JSON before the operation reads it, and a JSON answer becomes MessagePack.
+namespace hyper.msgpack
+
+pub const MEDIA: str = "application/msgpack"
+
+/// JSON allows this depth too.
+priv const MAX_DEPTH: u32 = 64
+
+/// The body has something that JSON cannot say.
+priv struct NoJson { why: str }
+
+priv fn is_media(kind: str) -> bool {
+    let name = std.text.ascii_lower_str(kind[0..kind.find(";") ?? kind.len()].trim())
+    name == MEDIA || name == "application/x-msgpack" || name == "application/vnd.msgpack"
+}
+
+priv fn put(v: msgpack.Value, mut out: std.bytes.Bytes) fails { NoJson } {
+    match v {
+        .Nil => out.push_str("null"),
+        .Bool(b) => out.push_str(if b { "true" } else { "false" }),
+        .Int(n) => out.push_i64(n),
+        .Uint(n) => out.push_u64(n),
+        .F32(f) => put_float(f.to_f64(), mut out)?,
+        .F64(f) => put_float(f, mut out)?,
+        .Str(s) => out.push_str(std.json.encode(s)),
+        // A field `Vec<u8>` is a list of numbers in JSON.
+        .Bin(bytes) => {
+            out.push_byte('[')
+            for i in 0..bytes.len() {
+                if i > 0 { out.push_byte(',') }
+                out.push_u64(bytes[i].to_u64())
+            }
+            out.push_byte(']')
+        },
+        .Array(items) => {
+            out.push_byte('[')
+            for i in 0..items.len() {
+                if i > 0 { out.push_byte(',') }
+                put(items[i], mut out)?
+            }
+            out.push_byte(']')
+        },
+        .Map(entries) => {
+            out.push_byte('{')
+            for i in 0..entries.len() {
+                if i > 0 { out.push_byte(',') }
+                match entries[i].key {
+                    .Str(k) => out.push_str(std.json.encode(k)),
+                    _ => fail NoJson { why: "a key is not a string" },
+                }
+                out.push_byte(':')
+                put(entries[i].value, mut out)?
+            }
+            out.push_byte('}')
+        },
+        .Timestamp(t) => {
+            let whole = t.seconds().checked_mul(1_000_000_000) ?? fail NoJson { why: "a time is out of range" }
+            let ns = whole.checked_add(t.nanoseconds().to_i64()) ?? fail NoJson { why: "a time is out of range" }
+            out.push_str(std.json.encode(std.time.format_rfc3339(std.time.Timestamp { ns })))
+        },
+        .Ext(_) => fail NoJson { why: "an extension type is not known" },
+    }
+}
+
+priv fn put_float(f: f64, mut out: std.bytes.Bytes) fails { NoJson } {
+    if f.is_nan() || f - f != 0.0 { fail NoJson { why: "a number is not finite" } }
+    out.push_str(std.json.encode(f))
+}
+
+/// `raw` as JSON.
+pub fn to_json(raw: [u8]) -> std.bytes.Bytes fails { http.Answered } {
+    let options = msgpack.Options { max_depth: MAX_DEPTH }
+    let value: msgpack.Value = try { msgpack.decode_value_with(raw, options)? } catch {
+        e => fail http.Answered { answer: hyper.problem(400, "invalid_msgpack", "The body is not valid MessagePack: byte ${e.at}.") },
+    }
+    let out = std.bytes.Bytes.with_capacity(raw.len() + raw.len() / 2)
+    try { put(value, mut out)? } catch {
+        NoJson { why } => fail http.Answered { answer: hyper.problem(400, "invalid_msgpack", "The body cannot be read: $why.") },
+    }
+    out
+}
+
+priv fn pack(v: std.json.Value, mut w: msgpack.Writer) fails { msgpack.Error } {
+    match v {
+        .Null => w.write_nil(),
+        .Bool { value } => w.write_bool(value),
+        .Number { .. } => match v.as_u64() {
+            .Some(n) => w.write_uint64(n),
+            .None => match v.as_i64() { .Some(n) => w.write_int64(n), .None => w.write_f64(v.as_f64() ?? 0.0) },
+        },
+        .Str { value } => w.write_str(value)?,
+        .List { items } => {
+            w.write_array_len(items.len().to_u32())
+            for i in 0..items.len() { pack(items.get(i), mut w)? }
+        },
+        .Object { keys, values } => {
+            w.write_map_len(keys.len().to_u32())
+            for i in 0..keys.len() {
+                w.write_str(keys.get(i))?
+                pack(values.get(i), mut w)?
+            }
+        },
+    }
+}
+
+/// JSON as MessagePack, or `None` when `text` is not JSON.
+pub fn from_json(text: [u8]) -> Option<Vec<u8>> {
+    let parsed = try std.json.Value.parse_bytes(text)
+    let .Ok(value) = parsed else { return .None }
+    let w = msgpack.Writer.with_capacity(text.len())
+    if (try pack(value, mut w)).is_err() { return .None }
+    .Some(msgpack.Writer.finish(move w))
+}
+
+/// What the request was, so the server gets it back as it sent it.
+priv struct Original {
+    head: http.RequestHead,
+    body: std.bytes.Span,
+    len: u64,
+    media: Vec<u8>,
+    at: u64,
+}
+
+/// Puts JSON behind the request and points the body at it. `application/json` fits in the place of
+/// every MessagePack type, and the spaces after it are not part of the value.
+priv fn swap_body(mut c: hyper.Ctx) -> Option<Original> fails { http.Answered } {
+    if !is_media(c.header("Content-Type") ?? "") { return .None }
+    let json = to_json(c.req.body_bytes())?
+    let span = try http.header(c.req.rx.view_of(), c.req.head, "Content-Type")
+    let .Ok(media) = span else { return .None }
+
+    let at: u64 = media.off.to_u64()
+    let to: u64 = at + media.len.to_u64()
+    let old = Original { head: c.req.head, body: c.req.body_span, len: c.req.rx.len(), media: c.req.rx.view_range(at, to).to_vec(), at }
+    let name: [u8] = "application/json"
+    for i in 0..to - at { c.req.rx.set(at + i, if i < name.len() { name[i] } else { ' ' }) }
+    c.req.rx.push_bytes(json.view_of())
+    c.req.body_span = std.bytes.Span { off: old.len.to_u32(), len: json.len().to_u32() }
+    c.req.head.content_length = json.len()
+    .Some(old)
+}
+
+priv fn restore(mut c: hyper.Ctx, old: Original) {
+    c.req.rx.truncate(old.len)
+    for i in 0..old.media.len() { c.req.rx.set(old.at + i, old.media[i]) }
+    c.req.head = old.head
+    c.req.body_span = old.body
+}
+
+pub layer Plugin: hyper.App needs { hyper.App } {
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        let accept: str = c.header("Accept") ?? ""
+        let wants: bool = hyper.internal.accepts(accept, MEDIA) || hyper.internal.accepts(accept, "application/x-msgpack") || hyper.internal.accepts(accept, "application/vnd.msgpack")
+
+        let old: Option<Original> = try { swap_body(mut c)? } catch { http.Answered { answer } => return answer }
+        let answer = hyper.App.handle(mut c)
+        if old is .Some(o) { restore(mut c, o) }
+
+        // A problem stays JSON, so a caller reads every error in the same way.
+        let kind: str = c.reply_header(answer, "Content-Type") ?? ""
+        if kind != "application/json" && !kind.starts_with("application/json;") { return answer }
+        answer = hyper.internal.vary(answer, "Accept")
+        if !wants || c.reply_header(answer, "Content-Encoding").is_some() { return answer }
+
+        let .Some(bytes) = from_json(answer.body.as_bytes()) else { return answer }
+        answer.body = .Bytes(bytes)
+        answer.with_content_type(MEDIA)
+    }
+    ..
+}

@@ -54,6 +54,8 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict, hyper.BadConfig } {
         log.Stderr(log.Stderr.Config {})
         NotesFixed
         Notes.App
+        hyper.msgpack.Plugin
+        hyper.static_files.Plugin(hyper.static_files.Config { root: "examples/plugins/public" })
         hyper.etag.Plugin(hyper.etag.Config {})
         hyper.compress.Plugin(hyper.compress.Config {})
         hyper.health.NoChecks
