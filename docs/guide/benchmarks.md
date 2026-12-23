@@ -5,108 +5,107 @@ description: hyper-blood against Hyper for Bun and against pkg/http alone, with 
 
 # Benchmarks
 
-This is the benchmark of Hyper itself, run on one laptop against Hyper, `hyper-blood` and `pkg/http` alone. The last one shows what `hyper-blood` costs on top of the HTTP package of Blood.
+This is the benchmark of Hyper itself, run on one laptop against Hyper on Bun, `hyper-blood`, and `pkg/http` of Blood alone. Each number is the median of 5 rounds, with the lowest and the highest round below it. The first four columns are requests per second.
 
-- **Pipelined plaintext:** `hyper-blood` answers about 8 times as many requests as Hyper.
-- **One request at a time:** the difference to Hyper is small, 2% to 17%. The kernel takes most of the time of such a small request.
-- **Memory:** 7 servers of `hyper-blood` use 25 MB together, and 7 servers of Hyper use 217 MB.
-- **Where `hyper-blood` loses:** `pkg/http` alone is faster on every route. And `hyper.run`, which hands each operation to another thread, is slower than Hyper for operations this small.
+| Server | Plaintext, 16 at once | JSON | JSON POST | Real world | p50 | p99 | Memory | Binary |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Hyper on Bun | **466k**<br />449k to 469k | **265k**<br />261k to 268k | **235k**<br />232k to 240k | **246k**<br />243k to 249k | **0.17 ms**<br />0.17 ms to 0.17 ms | **0.26 ms**<br />0.25 ms to 0.29 ms | 166 MB | 39.8 MB |
+| `hyper.serve` | **3.61M**<br />3.40M to 3.70M | **273k**<br />270k to 279k | **273k**<br />270k to 274k | **272k**<br />268k to 273k | **0.17 ms**<br />0.16 ms to 0.17 ms | **0.26 ms**<br />0.25 ms to 0.26 ms | 34 MB | 3.3 MB |
+| `hyper.run` | **114k**<br />112k to 116k | **101k**<br />97k to 103k | **101k**<br />97k to 105k | **101k**<br />98k to 104k | **0.27 ms**<br />0.27 ms to 0.27 ms | **0.73 ms**<br />0.68 ms to 1.47 ms | 57 MB | 3.3 MB |
+| `hyper.run`, `quick` | **2.10M**<br />2.07M to 2.11M | **264k**<br />262k to 265k | **258k**<br />256k to 264k | **256k**<br />254k to 262k | **0.17 ms**<br />0.16 ms to 0.17 ms | **0.27 ms**<br />0.26 ms to 0.27 ms | 42 MB | 3.3 MB |
+| `pkg/http` alone | **3.87M**<br />3.81M to 3.89M | **279k**<br />277k to 280k | **274k**<br />271k to 276k | **273k**<br />269k to 276k | **0.17 ms**<br />0.16 ms to 0.17 ms | **0.25 ms**<br />0.25 ms to 0.30 ms | 19 MB | 0.8 MB |
 
-## Requests per second
+- **Plaintext** sends 16 requests at once on each connection. **Real world** is the mean of `GET /users/42?name=ada` and the JSON POST, as Hyper counts it.
+- **p50 and p99** are the latency of `GET /json` while each server gets 6,000 requests per second. Under full load, a latency only says how long the queue is.
+- **Memory** is for all 7 server processes together. **Binary** is the size of one program. The three rows of `hyper-blood` are modes of the same program.
 
-The median of 5 rounds. The range is the slowest and the fastest round. "Safe headers" is the default of both libraries. The benchmark of Hyper turns them off, so the other rows are without them.
+## What it means
 
-### `GET /plaintext`, 16 requests at once on each connection
+- **`hyper.serve` wins clearly only with pipelining.** It answers 7.7 times as many plaintext requests as Hyper. Without pipelining it is 3% faster for JSON, 16% for the POST and 11% in the real world, because the kernel takes most of the time of such a small request.
+- **It needs less memory and disk.** 34 MB and not 166 MB for 7 servers, and a program of 3.3 MB and not 39.8 MB.
+- **The latency is the same**, except for `hyper.run`.
 
-| Server | Requests per second | Range | Server CPU per request |
-| --- | ---: | ---: | ---: |
-| Hyper | 438.8k | 388.8k to 464.6k | 14.98 µs |
-| Hyper, safe headers | 371.4k | 361.7k to 381.8k | 18.41 µs |
-| hyper-blood | 3474.1k | 3296.2k to 3549.4k | 1.95 µs |
-| hyper-blood, safe headers | 2996.6k | 2759.3k to 3067.5k | 2.25 µs |
-| `pkg/http` alone | 3708.0k | 3419.5k to 3819.9k | 1.79 µs |
+## Where Blood loses
 
-### `GET /json`
+- **`hyper.run` is slower than Hyper on every route.** It answers 2.3 to 4.1 times fewer requests, and its p99 is 0.73 ms and not 0.26 ms. It hands each operation to a worker thread, so that a slow one does not hold up the others. For an operation that takes less than a microsecond, waking the worker and then the server costs many times more than the work. Pipelining does not help, because a connection waits for each worker before it goes on.
+- **[`quick: true`](server.md#slow-operations) takes that back for one route.** Then `hyper.run` is as fast as Hyper for JSON, 10% faster for the POST, and 4.5 times as fast with pipelining. It stays behind `hyper.serve`, mostly because only that one uses `io_uring`.
+- **`pkg/http` alone is the fastest.** `hyper-blood` costs up to 7% on top of it, for the checks and the context of a request.
 
-| Server | Requests per second | Range | Server CPU per request |
-| --- | ---: | ---: | ---: |
-| Hyper | 256.8k | 227.4k to 266.3k | 23.66 µs |
-| Hyper, safe headers | 251.1k | 249.0k to 253.4k | 25.96 µs |
-| hyper-blood | 268.6k | 210.4k to 275.7k | 22.26 µs |
-| hyper-blood, safe headers | 269.3k | 259.3k to 272.3k | 22.55 µs |
-| `pkg/http` alone | 273.9k | 262.8k to 277.0k | 21.98 µs |
+## With the safe headers
 
-### `GET /users/42?name=ada`
+Both libraries add safe headers to each answer by default. The benchmark of Hyper turns them off, and so does the table above. With them, on both sides:
 
-| Server | Requests per second | Range | Server CPU per request |
-| --- | ---: | ---: | ---: |
-| Hyper | 253.6k | 252.7k to 259.6k | 25.12 µs |
-| Hyper, safe headers | 240.8k | 237.1k to 248.6k | 26.84 µs |
-| hyper-blood | 257.6k | 162.0k to 266.8k | 23.18 µs |
-| hyper-blood, safe headers | 264.4k | 257.8k to 265.6k | 23.94 µs |
-| `pkg/http` alone | 270.6k | 257.5k to 273.4k | 22.65 µs |
+| Server | Plaintext, 16 at once | JSON | JSON POST | Real world | p50 | p99 | Memory | Binary |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Hyper on Bun | **369k**<br />367k to 378k | **251k**<br />248k to 255k | **225k**<br />222k to 228k | **239k**<br />234k to 239k | **0.17 ms**<br />0.16 ms to 0.17 ms | **0.28 ms**<br />0.27 ms to 0.62 ms | 168 MB | 39.8 MB |
+| `hyper.serve` | **3.15M**<br />3.12M to 3.18M | **274k**<br />273k to 274k | **267k**<br />265k to 269k | **266k**<br />264k to 268k | **0.17 ms**<br />0.15 ms to 0.17 ms | **0.26 ms**<br />0.25 ms to 0.26 ms | 35 MB | 3.3 MB |
 
-### `POST /users` with JSON
+## One server process
 
-| Server | Requests per second | Range | Server CPU per request |
-| --- | ---: | ---: | ---: |
-| Hyper | 221.0k | 217.8k to 241.9k | 28.52 µs |
-| Hyper, safe headers | 207.4k | 195.4k to 227.2k | 31.12 µs |
-| hyper-blood | 259.6k | 138.8k to 265.3k | 23.04 µs |
-| hyper-blood, safe headers | 263.8k | 258.1k to 266.5k | 23.49 µs |
-| `pkg/http` alone | 270.2k | 253.0k to 275.4k | 21.88 µs |
+An app with `hyper.run` is usually one process and not seven. This is one process with 253 connections from 11 load processes:
 
-The rows of `hyper-blood` without pipelining are closer together than their ranges, so their order says nothing.
+| Server | Plaintext, 16 at once | JSON | JSON POST | Real world | p50 | p99 | Memory | Binary |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Hyper on Bun | **101k**<br />101k to 102k | **77k**<br />72k to 79k | **59k**<br />57k to 61k | **65k**<br />65k to 66k | **0.10 ms**<br />0.10 ms to 0.11 ms | **0.23 ms**<br />0.22 ms to 0.24 ms | 25 MB | 39.8 MB |
+| `hyper.serve` | **956k**<br />937k to 994k | **85k**<br />83k to 86k | **83k**<br />82k to 85k | **82k**<br />82k to 84k | **0.12 ms**<br />0.12 ms to 0.13 ms | **0.23 ms**<br />0.22 ms to 0.23 ms | 6 MB | 3.3 MB |
+| `hyper.run` | **53k**<br />53k to 55k | **55k**<br />55k to 56k | **56k**<br />54k to 57k | **56k**<br />55k to 57k | **0.14 ms**<br />0.13 ms to 0.15 ms | **0.29 ms**<br />0.27 ms to 0.31 ms | 9 MB | 3.3 MB |
+| `hyper.run`, `quick` | **598k**<br />590k to 606k | **80k**<br />77k to 80k | **77k**<br />75k to 78k | **76k**<br />75k to 77k | **0.11 ms**<br />0.09 ms to 0.12 ms | **0.23 ms**<br />0.23 ms to 0.26 ms | 7 MB | 3.3 MB |
+| `pkg/http` alone | **1.02M**<br />996k to 1.03M | **86k**<br />84k to 88k | **85k**<br />83k to 86k | **84k**<br />82k to 86k | **0.12 ms**<br />0.10 ms to 0.12 ms | **0.21 ms**<br />0.20 ms to 0.24 ms | 4 MB | 0.8 MB |
 
-## Memory
+Here Hyper has the lowest p50, 0.02 ms below `hyper.serve`. `hyper.run` without `quick` stays the slowest, but it is closer: 5% behind Hyper for the POST and 29% for JSON.
 
-The memory of all 7 servers together, after the load.
+## The cost of one request
 
-| Server | RSS |
-| --- | ---: |
-| Hyper | 217.4 MB |
-| Hyper, safe headers | 211.9 MB |
-| hyper-blood | 24.6 MB |
-| hyper-blood, safe headers | 26.1 MB |
-| `pkg/http` alone | 19.0 MB |
+The CPU time of the 7 servers for one request, with the kernel:
 
-## The cost of hyper-blood
-
-One request that is parsed, routed and answered in memory, without a socket. The time is the fastest of 15 rounds of 100,000 requests.
-
-| Server | plaintext | json | params | post |
+| Server | Plaintext, 16 at once | JSON | Path and query | JSON POST |
 | --- | ---: | ---: | ---: | ---: |
-| `pkg/http` alone | 233 ns | 273 ns | 526 ns | 361 ns |
-| hyper-blood | 373 ns | 406 ns | 839 ns | 704 ns |
-| hyper-blood, safe headers | 403 ns | 448 ns | 871 ns | 728 ns |
+| Hyper on Bun | 14.8 µs | 23.6 µs | 25.1 µs | 28.7 µs |
+| `hyper.serve` | 1.9 µs | 21.9 µs | 23.4 µs | 23.0 µs |
+| `hyper.run` | 81.5 µs | 87.7 µs | 86.5 µs | 86.7 µs |
+| `hyper.run`, `quick` | 3.3 µs | 23.8 µs | 24.9 µs | 24.2 µs |
+| `pkg/http` alone | 1.8 µs | 21.9 µs | 22.9 µs | 22.0 µs |
 
-The rows do not do the same work. `hyper-blood` also looks for headers that override the method. Hyper does that only with its safe headers. On `POST`, `hyper-blood` checks the media type and the fields of the body, and the route of Hyper takes any JSON.
+One request that is parsed, routed and answered in memory, without the kernel. The time is the fastest of 15 rounds of 100,000 requests:
 
-## hyper.run
-
-`hyper.run` runs the operations on 8 threads, so a slow one does not hold up the others. A fast one pays for that, because each request goes to another thread and back. These numbers come from one short round of 2 seconds:
-
-| Route | `hyper.serve` | `hyper.run` |
-| --- | ---: | ---: |
-| `GET /plaintext`, 16 at once | 3396k | 137k |
-| `GET /json` | 277k | 86k |
-| `GET /users/42?name=ada` | 264k | 96k |
-| `POST /users` | 263k | 96k |
-
-With `workers: 0`, `hyper.run` answers on one thread like `hyper.serve`.
+| Server | Plaintext | JSON | Path and query | JSON POST |
+| --- | ---: | ---: | ---: | ---: |
+| `hyper-blood` | 307 ns | 378 ns | 753 ns | 556 ns |
+| `pkg/http` alone | 241 ns | 278 ns | 554 ns | 389 ns |
 
 ## How it was measured
 
-- **Machine:** AMD Ryzen 5 5625U, 6 cores and 12 threads, 13 GB of memory, Linux 6.18.33. Servers and load share it.
-- **Versions:** Hyper `dd71a38` compiled by Bun 1.5.0, Blood 0.0.19, `hyper-blood` `e9e78e5`.
-- **Load:** 7 server processes with one thread each, 5 load processes and 255 connections, for 3 seconds after 1 second of warm-up. The load comes from Hyper's own script.
-- **Server:** `hyper.serve`, which answers on one thread.
-- **Noise:** other programs were also working on the laptop. Each server started only when they used less than 8% of the CPUs, but some rounds still got slower on the way. That is where the low ends of three ranges come from.
+- **Machine:** AMD Ryzen 5 5625U, 6 cores with 12 threads, 13 GB of memory, Linux 6.18.33, on mains power. The servers and the load share it.
+- **Versions:** Hyper `dd71a38` compiled by Bun 1.5.0, and Blood 0.0.19.
+- **Load:** 7 server processes, 5 load processes and 255 connections, the defaults of Hyper for 12 threads. Each measurement takes 3 seconds after 1 second of warm-up. The load process is the one of Hyper, and the latency has its own.
+- **Order:** the rows take turns, and each round goes through them the other way round.
+- **Not the same work:** `hyper-blood` checks the media type and the fields of the POST, and always looks for headers that override the method. The route of Hyper takes any JSON.
 
-Repeat it with a checkout of Hyper and the version of Bun that Hyper wants:
+A measurement starts only when other programs use less than 5% of the CPUs, and it is thrown away and repeated when they use more while it runs. That happened 50 times with 7 servers and 14 times with one. This is what other programs used right before and during the measurements that count, the highest of each round:
+
+| Server | Round 1 | Round 2 | Round 3 | Round 4 | Round 5 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Hyper on Bun | 2.9%, 4.4% | 3.7%, 4.9% | 3.3%, 4.3% | 2.5%, 4.0% | 1.9%, 3.2% |
+| `hyper.serve` | 2.3%, 1.4% | 4.4%, 4.8% | 2.2%, 2.8% | 2.1%, 4.4% | 2.0%, 4.7% |
+| `hyper.run` | 3.7%, 3.9% | 4.0%, 4.6% | 3.2%, 4.5% | 2.4%, 1.7% | 4.6%, 4.7% |
+| `hyper.run`, `quick` | 2.4%, 4.9% | 2.2%, 1.8% | 3.7%, 4.6% | 2.9%, 4.6% | 2.0%, 3.0% |
+| `pkg/http` alone | 2.1%, 1.6% | 2.9%, 4.8% | 1.9%, 3.8% | 2.4%, 3.5% | 2.7%, 1.4% |
+| Hyper on Bun, safe headers | 3.6%, 2.9% | 2.9%, 4.1% | 3.3%, 2.8% | 2.3%, 4.4% | 3.1%, 3.0% |
+| `hyper.serve`, safe headers | 3.6%, 3.1% | 1.7%, 1.6% | 2.8%, 3.8% | 2.1%, 1.8% | 2.7%, 3.1% |
+
+With one server:
+
+| Server | Round 1 | Round 2 | Round 3 | Round 4 | Round 5 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Hyper on Bun | 4.1%, 3.8% | 1.8%, 2.3% | 4.6%, 4.6% | 2.9%, 3.3% | 2.0%, 1.1% |
+| `hyper.serve` | 3.3%, 4.0% | 3.1%, 4.2% | 2.2%, 4.6% | 3.5%, 2.5% | 4.8%, 2.7% |
+| `hyper.run` | 4.5%, 4.9% | 3.2%, 2.9% | 3.2%, 3.9% | 1.9%, 4.6% | 3.6%, 3.7% |
+| `hyper.run`, `quick` | 4.7%, 4.0% | 2.8%, 4.2% | 3.7%, 4.4% | 2.7%, 1.6% | 4.7%, 2.4% |
+| `pkg/http` alone | 2.5%, 1.1% | 1.7%, 4.6% | 3.0%, 2.7% | 1.7%, 5.0% | 1.9%, 3.4% |
+
+Repeat it with a checkout of Hyper and the version of Bun that Hyper wants. The first command takes about 20 minutes on a quiet machine, and the second about 12:
 
 ```sh
 nix develop -c bun bench/run.ts --hyper ~/repos/hyper
+nix develop -c bun bench/run.ts --hyper ~/repos/hyper --servers 1 --rows hyper,serve,run,run-quick,http
 ```
-
-It takes about 12 minutes. `--rounds 1` gives a quick look, and `--rows hyper,blood` picks servers.

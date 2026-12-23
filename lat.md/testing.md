@@ -23,8 +23,10 @@ Each `expect_` returns nothing, so a test with many checks names the reply. A ch
 
 ## The benchmark
 
-The script `bench/run.ts` measures over sockets, and `bench/in_memory.blood` measures one request without them. Both are needed, because the kernel hides the cost of `hyper` in a small request.
+The script `bench/run.ts` measures over sockets, and `bench/http/in_memory.blood` measures one request without them. Both are needed, because the kernel hides the cost of `hyper` in a small request.
 
 - The load is the unchanged load process of Hyper, so the numbers compare with the ones that Hyper publishes.
 - The load and the servers share the CPUs. So the CPU time of the servers for one request says more than the requests per second when two rows are close.
-- All servers are modes of one program, because Blood takes only the `entry` of a package as a program root.
+- `hyper` and `pkg/http` alone have a program each, so the size of a binary counts only its own library. The rows of `hyper` are modes of one program.
+- The load of Hyper does not time a request, and a latency under full load only says how long the queue is. So `bench/latency.ts` measures it at a fixed rate that every row can take. A request that has to wait for its connection counts from the moment when it was due.
+- Other programs falsify a measurement in both directions. So the runner counts the CPU time of all other processes, and it repeats a measurement when they used more than 5% of the CPUs.

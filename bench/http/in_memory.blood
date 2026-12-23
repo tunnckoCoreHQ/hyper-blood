@@ -1,6 +1,6 @@
 /// What one request costs without a socket: it is parsed, routed and answered in memory. The kernel
 /// takes most of the time of a small request, so a load over sockets hardly shows the cost of `hyper`.
-namespace bench.in_memory
+namespace bench_http.in_memory
 
 const REST: str = " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n"
 const BODY: str = "Content-Type: application/json\r\nContent-Length: 29\r\n\r\n{\"name\":\"Ada\",\"role\":\"admin\"}"

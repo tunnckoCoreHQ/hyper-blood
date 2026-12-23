@@ -1,0 +1,24 @@
+/// The servers of the benchmark that use `hyper`. `bench/run.ts` starts them.
+///
+///     blood run --release bench_hyper.main -- serve-safe 8080    `hyper.serve` with its defaults
+///     blood run --release bench_hyper.main -- serve 8080         without the safe headers, as Hyper runs it
+///     blood run --release bench_hyper.main -- run 8080           `hyper.run`, whose operations run on 8 threads
+///     blood run --release bench_hyper.main -- run-quick 8080     `hyper.run` with `quick: true` on each route
+///     blood run --release bench_hyper.main -- in-memory          the cost of a request without a socket
+namespace bench_hyper
+
+pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, http.RouteConflict } {
+    let port = std.num.parse_u16(std.sys.Env.arg(1) ?? "") ?? 8080
+    match std.sys.Env.arg(0) ?? "" {
+        "serve-safe" => provide { BenchLive, Bench.App } { hyper.serve(port)? },
+        "serve" => provide { BenchLive, Bench.App, hyper.PlainHeaders } { hyper.serve(port)? },
+        "run" => provide { std.tasks.PoolTasks, BenchLive, Bench.App, hyper.PlainHeaders } { hyper.run(hyper.Serve { port })? },
+        "run-quick" => provide { std.tasks.PoolTasks, BenchLive, QuickLive, Quick.App, hyper.PlainHeaders } { hyper.run(hyper.Serve { port })? },
+        "in-memory" => {
+            provide { BenchLive, Bench.App, hyper.PlainHeaders, hyper.Http } { bench_http.in_memory.each("hyper-blood")? }
+            provide { BenchLive, Bench.App, hyper.Http } { bench_http.in_memory.each("hyper-blood, safe headers")? }
+        },
+        _ => { std.sys.Stdio.eprintln("usage: serve-safe|serve|run|run-quick PORT, or in-memory"); return 2 },
+    }
+    0
+}

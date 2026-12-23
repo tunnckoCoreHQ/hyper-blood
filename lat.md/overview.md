@@ -68,6 +68,7 @@ Blood lets only a `shareable service` cross to a thread, and every layer of it m
 - One server for each core on the same port was the other way. It keeps a layer on one thread, but a slow operation still stops the connections of its server, and each server would have its own `store.Memory`.
 - A worker cannot upgrade a connection, and an event can get lost when a worker subscribes. So a route with `stream: true` stays on the thread of the sockets.
 - A route of a plugin without `hyper.worker_route()` would run on the thread of the sockets. The builder of `pkg/http` does not list its routes, so the start cannot name it. The server answers `500` there instead, also to the first request that a developer sends.
+- A request to a worker wakes two threads, which costs several times as much as a small operation. The library cannot know which operation waits, so workers are the default and `quick: true` on a route is the promise of the app.
 - A path without a route also goes to a worker, because a plugin such as the proxy can answer it slowly. `WkFront` adds a route for every path, and the worker then finds out again whether it is `404` or `405`.
 - An app provides `std.tasks.PoolTasks` itself, because Blood refuses a library that starts threads on its own. `hyper.serve` stays without it, for the shortest start.
 

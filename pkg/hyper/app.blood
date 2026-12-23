@@ -62,9 +62,7 @@ pub shareable service App {
 pub layer Http: http.App needs { App } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { App.routes(mut b)? }
     fn handle(mut req: http.Request) -> http.Response {
-        let wire = req.wire()
-        let owned = std.mem.replace(mut req, http.Request.from_wire(wire, std.bytes.Bytes.new()))
-        let c = Ctx.new(move owned)
+        let c = Ctx.new(move req)
         c.peer = App.peer()
         let answer = hyper.internal.answer(mut c)
         if c.live is .Socket { .. } && answer.status == 101 { answer = problem(501, "no_websockets", "This server does not run WebSockets.") }

@@ -1,5 +1,5 @@
 /// The API of the benchmark of Hyper.
-namespace bench.on_hyper
+namespace bench_hyper
 
 @derive(hyper.Schema)
 pub struct Message { pub message: str }
@@ -26,6 +26,29 @@ pub shareable service Bench {
 
     @hyper.post(path: "/users")
     fn add(user: NewUser) -> Added
+}
+
+/// The same operations, which `hyper.run` then gives to no worker.
+@derive(hyper.Api)
+pub shareable service Quick {
+    @hyper.get(path: "/plaintext", quick: true)
+    fn plaintext() -> str
+
+    @hyper.get(path: "/json", quick: true)
+    fn json() -> Message
+
+    @hyper.get(path: "/users/{id}", quick: true)
+    fn user(id: str, name: str) -> User
+
+    @hyper.post(path: "/users", quick: true)
+    fn add(user: NewUser) -> Added
+}
+
+pub layer QuickLive: Quick needs { Bench } {
+    fn plaintext() -> str { Bench.plaintext() }
+    fn json() -> Message { Bench.json() }
+    fn user(id: str, name: str) -> User { Bench.user(id, name) }
+    fn add(user: NewUser) -> Added { Bench.add(user) }
 }
 
 pub layer BenchLive: Bench {

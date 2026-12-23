@@ -60,9 +60,21 @@ When every worker is busy, `queue` requests wait, and the next one gets `503` wi
 
 A route with `stream: true` runs on the thread of the sockets, because only that thread can keep an answer open. Such an operation must return quickly.
 
+The way to a worker and back takes longer than a very small operation. For one that never waits, such as a lookup in memory, write `quick: true` on the route. It then runs on the thread of the sockets too:
+
+```rust
+@derive(hyper.Api)
+pub shareable service Health {
+    @hyper.get(path: "/health", quick: true)
+    fn health() -> str
+}
+```
+
+While a quick operation runs, nobody else gets an answer. So it must not call a database, a file or another server. The plugins of the app run on the same thread for this route, so leave it out when one of them waits, such as sessions in Redis.
+
 With `workers: 0` every operation runs on the thread of the sockets, one after the other. That suits an app whose operations are very short and never wait. `hyper.serve` always works like this.
 
-A rough measurement on a laptop with 12 threads that was busy with other work, in requests per second:
+The page [Benchmarks](benchmarks.md) has the numbers for small operations. A rough measurement on a laptop with 12 threads that was busy with other work, in requests per second:
 
 | Operation | `workers: 0` | `workers: 8` |
 | --- | --- | --- |

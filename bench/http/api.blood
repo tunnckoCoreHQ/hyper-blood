@@ -1,5 +1,5 @@
-/// The same API on `pkg/http` alone, so the difference to `on_hyper.blood` is the cost of `hyper`.
-namespace bench.on_http
+/// The same API on `pkg/http` alone, so the difference to `bench/hyper` is the cost of `hyper`.
+namespace bench_http
 
 @derive(std.Json)
 pub struct Message { pub message: str }

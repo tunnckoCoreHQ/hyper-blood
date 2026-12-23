@@ -96,8 +96,7 @@ pub layer HttpLive: http.Exchange needs { App, Source, SocketHub, http.SseHub } 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { App.routes(mut b)? }
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        let owned = std.mem.replace(mut req, http.Request.from_wire(req.wire(), std.bytes.Bytes.new()))
-        let c = Ctx.new(move owned)
+        let c = Ctx.new(move req)
         c.peer = App.peer()
         let answer = hyper.internal.answer(mut c)
         let Ctx { req: back, live, .. } = move c

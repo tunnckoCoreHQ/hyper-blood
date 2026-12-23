@@ -67,6 +67,8 @@ pub struct Endpoint {
     pub hidden: bool = false,
     /// Whether the answer stays open: events, or a body that is made while it is sent.
     pub stream: bool = false,
+    /// The operation never waits, so it runs on the thread of the sockets and not on a worker.
+    pub quick: bool = false,
     /// What `@hyper.meta(..)` says, for plugins: `("cache", "60")`.
     pub meta: Vec<(str, str)> = [],
     pub params: Vec<Param> = [],

@@ -6,6 +6,7 @@ shareable service Mill {
     @hyper.get(path: "/slow/{ms}") fn slow(ms: u64) -> str
     @hyper.post(path: "/count") fn count() -> u64
     @hyper.get(path: "/forgot") fn forgot(mut c: Ctx) -> http.Response
+    @hyper.get(path: "/quick", quick: true) fn quick() -> str
     @hyper.get(path: "/live", stream: true) fn live(mut c: Ctx) -> http.Response
 }
 layer MillLive: Mill needs { std.sys.Clock, hyper.store.Store } {
@@ -13,6 +14,7 @@ layer MillLive: Mill needs { std.sys.Clock, hyper.store.Store } {
     fn slow(ms: u64) -> str { std.sys.Clock.sleep(std.time.millis(ms.to_i64())); "slow" }
     fn count() -> u64 { let (n, _) = hyper.store.Store.incr("n", 1, 0) ?? (0, 0); n }
     fn forgot(mut c: Ctx) -> http.Response { c.subscribe("t"); events(mut c, []) }
+    fn quick() -> str { "quick" }
     fn live(mut c: Ctx) -> http.Response { events(mut c, [Event { data: "one" }]) }
 }
 
@@ -89,13 +91,13 @@ test "a slow operation does not hold up the fast ones, and the state is right" {
             let caller = fork {
                 up(PORT_FAST)
                 let early = before_the_slow_one()
-                let plain: Vec<u16> = [hit(PORT_FAST, .Get, "/nope"), hit(PORT_FAST, .Delete, "/fast"), hit(PORT_FAST, .Options, "/fast"), hit(PORT_FAST, .Get, "/forgot"), hit(PORT_FAST, .Get, "/live")]
+                let plain: Vec<u16> = [hit(PORT_FAST, .Get, "/nope"), hit(PORT_FAST, .Delete, "/fast"), hit(PORT_FAST, .Options, "/fast"), hit(PORT_FAST, .Get, "/forgot"), hit(PORT_FAST, .Get, "/live"), hit(PORT_FAST, .Get, "/quick")]
                 Stop.now()
                 (early, plain)
             }
             let served: bool = (try sv_test(PORT_FAST, 4, 1000)).is_ok()
             let (early, plain) = caller.join_ok()
-            assert served && early == 100 && plain == [404, 405, 204, 500, 200]
+            assert served && early == 100 && plain == [404, 405, 204, 500, 200, 200]
         }
         assert (hyper.store.Store.get("n")?) == .Some("100")
     }
@@ -135,13 +137,13 @@ test "a full server answers 503 at once" {
     }
 }
 
-test "the operations and the paths of plugins go to the workers, and a stream does not" {
+test "the operations and the paths of plugins go to the workers, and a stream or a quick one does not" {
     provide { std.sys.Host, hyper.store.Memory(1000), MillLive, Mill.App, hyper.mcp.Mcp(hyper.mcp.Options {}), hyper.dev_mcp.DevMcp(hyper.dev_mcp.Options { enabled: true }) } {
         let router = wk_router()?
         assert goes_to_worker(router, route_id("hyper.mcp", 0)) && goes_to_worker(router, route_id("hyper.dev_mcp", 0))
         let own = App.spec().endpoints
-        assert own.len() == 5
-        for e in own { assert goes_to_worker(router, e.route) != e.path.contains("live") }
+        assert own.len() == 6
+        for e in own { assert goes_to_worker(router, e.route) != (e.path == "/live" || e.path == "/quick") }
     }
 }
 
