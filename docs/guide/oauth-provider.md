@@ -157,7 +157,7 @@ The limits need [the address of the caller](api.md#the-address-of-the-caller). W
 
 ## What it refuses
 
-- Every client needs PKCE with `S256`. There is no implicit flow and no password grant.
+- Every client needs PKCE with `S256`, and no setting turns that off. There is no implicit flow and no password grant.
 - A code works once and for a minute. A second use ends the tokens of the first one.
 - A refresh token works once. When an old one comes back, all tokens of that sign-in end. A client that lost the answer to a refresh must therefore sign in again.
 - A client on a loopback address or with a scheme of its own gets the consent page each time, because any app can take its name.

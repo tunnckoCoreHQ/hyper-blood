@@ -40,6 +40,10 @@ pub fn audit() -> Vec<Finding> needs { hyper.App } {
         out.push(if free.is_empty() { good("sec-auth-rate", "Every sign-in operation has a rate limit.") } else {
             bad("sec-auth-rate", .Fail, "Sign-in operations without a rate limit: ${some(free)}", "Add `@hyper.meta(rate_limit: ..)` and the plugin `hyper.rate_limit`, so nobody can try passwords without end.")
         })
+        let by_account = [line(e) for e in doors if e.failures.any({ f => f.status == 429 }) && e.meta_of("rate_by") != .Some("address")]
+        if by_account.len() > 0 {
+            out.push(bad("sec-auth-rate-by", .Warn, "Sign-in operations that count a signed-in caller by account: ${some(by_account)}", "Add `rate_by: \"address\"` beside `rate_limit`, so that many accounts do not give many tries."))
+        }
     }
 
     let by_cookie: bool = s.schemes.any({ x => x.proof is .ApiKey { at: .Cookie, .. } })

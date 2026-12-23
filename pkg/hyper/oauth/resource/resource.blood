@@ -175,10 +175,10 @@ pub layer Guard(move config: Config): hyper.App needs { hyper.App, Tokens } fail
     fn handle(mut c: hyper.Ctx) -> http.Response {
         if c.route() == metadata_route() { return described(ready) }
         if c.principal is .None {
-            if presented(c) is .Some((token, proven)) {
-                match (try admit(token, proven)) {
+            if checked(c) is .Some(result) {
+                match result {
                     .Ok(who) => c.principal = .Some(who.clone()),
-                    .Err(.Unavailable) => return hyper.problem(503, "auth_unavailable", "Sign-in cannot be checked right now.", "Try again shortly.").with_header("Retry-After", "5"),
+                    .Err(.Unavailable) => return unavailable(),
                     .Err(.Invalid { why }) =>
                         return hyper.problem(401, "invalid_token", why, "Send a valid token.")
                             .with_header("WWW-Authenticate", challenge(ready, "invalid_token", why, "")),
@@ -198,13 +198,21 @@ pub layer Guard(move config: Config): hyper.App needs { hyper.App, Tokens } fail
     ..
 }
 
-const PROVEN: str = "hyper.oauth.dpop"
+/// Why [[Dpop]] refused the token of this request.
+const REFUSED: str = "hyper.oauth.refused"
 
-/// The token of the request, and the key that the request proved. A token with the scheme `DPoP` and
-/// without a checked proof has the key `""`, which fits no token.
-priv fn presented(c: hyper.Ctx) -> Option<(str, Option<str>)> {
-    if hyper.auth.credential(c, "DPoP") is .Some(token) { return .Some((token, .Some(c.get(PROVEN) ?? ""))) }
-    match c.req.bearer() { .Some(token) => .Some((token, .None)), .None => .None }
+/// What the token of the request says, or `.None` without one. [[Dpop]] has already seen a token with the
+/// scheme `DPoP`: a good one made the caller. Without `Dpop`, such a token has no proof.
+priv fn checked(c: hyper.Ctx) -> Option<Result<hyper.Principal, Refused>> needs { Tokens } {
+    if hyper.auth.credential(c, "DPoP") is .Some(token) {
+        if c.get(REFUSED) is .Some(why) { return .Some(.Err(invalid(why))) }
+        return .Some(try admit(token, .Some("")))
+    }
+    match c.req.bearer() { .Some(token) => .Some(try admit(token, .None)), .None => .None }
+}
+
+priv fn unavailable() -> http.Response {
+    hyper.problem(503, "auth_unavailable", "Sign-in cannot be checked right now.", "Try again shortly.").with_header("Retry-After", "5")
 }
 
 priv fn admit(token: str, proven: Option<str>) -> hyper.Principal needs { Tokens } fails { Refused } {

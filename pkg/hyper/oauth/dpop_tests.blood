@@ -31,10 +31,11 @@ test "a proof works once, and only with a public key of its own" {
         let s = hyper.jose.Signer.from_jwk(jwk)?
         defer hyper.jose.Signer.wipe(move s)
         let made = proof(s, "GET", "https://a.example/b?c=d", "at", "n1")?
-        let p = check_proof(made, "GET", "https://a.example/b", "at")?
+        let p = read_proof(made, "GET", "https://a.example/b", "at", hyper.jose.now())?
+        use_proof(p)?
         assert p.nonce == "n1" && p.jkt == s.verifier().thumbprint()
         assert (try read_proof(made, "GET", "https://a.example/b", "at", hyper.jose.now())).is_ok()
-        let again: Option<Proof> = try check_proof(made, "GET", "https://a.example/b", "at")
+        let again: Option<()> = try use_proof(p)
         assert again is .None
 
         let public = s.verifier().to_jwk()?

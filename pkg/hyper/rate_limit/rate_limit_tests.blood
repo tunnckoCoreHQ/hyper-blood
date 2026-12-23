@@ -10,11 +10,15 @@ service Shop {
     @hyper.post(path: "/reset")
     @hyper.meta(rate_limit: "2/1m")
     fn reset() -> str
+    @hyper.post(path: "/sign-in")
+    @hyper.meta(rate_limit: "2/1m", rate_by: "address")
+    fn sign_in() -> str
 }
 layer ShopLive: Shop {
     fn a() -> str { "a" }
     fn login() -> str { "in" }
     fn reset() -> str { "ok" }
+    fn sign_in() -> str { "in" }
 }
 
 @derive(hyper.Api)
@@ -74,6 +78,30 @@ test "each caller has a limit: the subject, else the address, and a /64 of IPv6 
     }
 }
 
+test "a limit by address does not start over with another account" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), ShopLive, Shop.App, Plugin(Config {}), Fake() } {
+        for (user, code) in [("a", 200u16), ("b", 200u16), ("c", 429u16)] { assert status(.Post, "/sign-in", "X-User: $user\r\n") == code }
+        assert status(.Post, "/sign-in") == 429 && status(.Post, "/sign-in", "X-User: a\r\nX-Peer: 8.8.8.8\r\n") == 200
+        for user in ["a", "b", "c"] { assert status(.Post, "/login", "X-User: $user\r\n") == 200 }
+    }
+}
+
+@derive(hyper.Api)
+service Vague {
+    @hyper.get(path: "/v")
+    @hyper.meta(rate_limit: "2/1m", rate_by: "ip")
+    fn v() -> str
+}
+layer VagueLive: Vague { fn v() -> str { "v" } }
+
+@derive(hyper.Api)
+service Alone {
+    @hyper.get(path: "/v")
+    @hyper.meta(rate_by: "address")
+    fn v() -> str
+}
+layer AloneLive: Alone { fn v() -> str { "v" } }
+
 test "an operation has a limit of its own, beside the one of the app" {
     provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), ShopLive, Shop.App, Plugin(Config { limit: 5 }), Fake() } {
         let first = hyper.call(.Post, "/login")
@@ -104,6 +132,9 @@ test "a limit that makes no sense stops the start" {
     }
     let ok = try { provide { Down, WrongLive, Wrong.App, Plugin(Config {}) } { true } } catch { hyper.BadConfig { reason, .. } => reason.contains("wrong_w") == false }
     assert !ok
+    let vague = try { provide { Down, VagueLive, Vague.App, Plugin(Config {}) } { "" } } catch { hyper.BadConfig { reason, .. } => reason.clone() }
+    let alone = try { provide { Down, AloneLive, Alone.App, Plugin(Config { limit: 5 }) } { "" } } catch { hyper.BadConfig { reason, .. } => reason.clone() }
+    assert vague.contains("`ip`") && vague.contains("vague_v") && alone.contains("alone_v")
 }
 
 test "the description says which operations answer 429" {

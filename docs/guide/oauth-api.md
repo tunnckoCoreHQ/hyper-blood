@@ -77,4 +77,4 @@ The metadata of RFC 9728 is at `/.well-known/oauth-protected-resource`, followed
 
 - A token that is bound to a TLS certificate is refused.
 - The answer of an introspection is not kept.
-- `Dpop` checks a proof before the token, so anybody can write used proofs into the store. A full [memory store](store.md) then forgets old ones, and a stolen token with a stolen proof works again for up to a minute. Use Redis or SQLite when that matters.
+- A proof is remembered only when its token is good, so a stranger cannot fill the [store](store.md) with proofs. A client with a good token still can, and a full store in memory then forgets old proofs.

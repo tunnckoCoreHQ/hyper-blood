@@ -168,10 +168,14 @@ service Login {
     @hyper.post(path: "/reset")
     @hyper.meta(auth_endpoint: true, rate_limit: "5/1m", csrf: "off")
     fn reset() -> str
+    @hyper.post(path: "/enter")
+    @hyper.meta(auth_endpoint: true, rate_limit: "5/1m", rate_by: "address")
+    fn enter() -> str
 }
 layer LoginLive: Login {
     fn login(sid: Option<str>) -> str { "" }
     fn reset() -> str { "" }
+    fn enter() -> str { "" }
 }
 
 fn level(all: Vec<Finding>, id: str) -> Option<Level> {
@@ -227,7 +231,9 @@ test "the security check sees the plugins that guard an operation" {
     provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), LoginLive, Login.App, hyper.rate_limit.Plugin(hyper.rate_limit.Config {}), hyper.session.Sessions(hyper.session.Config {}) } {
         let found = audit()
         let .Some(rate) = found.find({ f => f.id == "sec-auth-rate" }) else { assert false; return }
-        assert rate.level is .Fail && rate.message.contains("POST /login") && !rate.message.contains("/reset")
+        assert rate.level is .Fail && rate.message.contains("POST /login") && !rate.message.contains("/reset") && !rate.message.contains("/enter")
+        let .Some(by) = found.find({ f => f.id == "sec-auth-rate-by" }) else { assert false; return }
+        assert by.level is .Warn && by.message.contains("POST /reset") && !by.message.contains("/login") && !by.message.contains("/enter")
         let .Some(csrf) = found.find({ f => f.id == "sec-csrf" }) else { assert false; return }
         assert csrf.level is .Warn && csrf.message.contains("POST /reset") && !csrf.message.contains("/login")
     }
