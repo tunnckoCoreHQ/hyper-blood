@@ -18,7 +18,7 @@ pub fn variants() -> Vec<hyper.Variant> { [] }
 pub fn ref_to(o: (str, bool)) -> hyper.Type { .Ref { name: o.0.clone() } }
 
 /// `has` says which of the four limits are set, one bit each.
-pub fn rules(has: u64, min: i64, max: i64, min_len: u64, max_len: u64, pattern: str, format: str) -> hyper.Rules {
+pub fn rules(has: u64, min: i64, max: i64, min_len: u64, max_len: u64, pattern: str, format: str, own: str) -> hyper.Rules {
     hyper.Rules {
         min: if has & 1 != 0 { .Some(min) } else { .None },
         max: if has & 2 != 0 { .Some(max) } else { .None },
@@ -26,6 +26,7 @@ pub fn rules(has: u64, min: i64, max: i64, min_len: u64, max_len: u64, pattern: 
         max_len: if has & 8 != 0 { .Some(max_len) } else { .None },
         pattern: pattern.clone(),
         format: format.clone(),
+        own: own.clone(),
     }
 }
 
@@ -34,8 +35,8 @@ pub fn add_field<T: hyper.Schema>(mut d: hyper.Defs, mut out: Vec<hyper.Field>, 
     out.push(hyper.Field { name: name.clone(), ty, required, doc: doc.clone(), rules: r, default_json: default_json.clone(), example: example.clone(), alias: alias.clone() })
 }
 
-pub fn add_variant(mut out: Vec<hyper.Variant>, name: str, doc: str, move fs: Vec<hyper.Field>) {
-    out.push(hyper.Variant { name: name.clone(), doc: doc.clone(), fields: fs })
+pub fn add_variant(mut out: Vec<hyper.Variant>, name: str, doc: str, move fs: Vec<hyper.Field>, closed: bool) {
+    out.push(hyper.Variant { name: name.clone(), doc: doc.clone(), fields: fs, closed })
 }
 
 pub fn close_object(mut d: hyper.Defs, o: (str, bool), move fs: Vec<hyper.Field>, closed: bool) {

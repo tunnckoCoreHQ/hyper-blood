@@ -72,3 +72,27 @@ test "a schema that stands alone holds only the types it reaches" {
     assert text.starts_with(r##"{"$ref":"#/$defs/SampleThing","$defs":{"SampleThing":"##)
     assert text.contains(r#""SampleKind":{"#) && !text.contains("SampleShape")
 }
+
+fn is_even(x: u32) -> bool { x % 2 == 0 }
+
+@derive(hyper.Schema)
+@hyper.Schema(tag: "type", deny_unknown_fields: true)
+enum StrictShape {
+    Circle {
+        /// The radius.
+        @hyper.Schema(valid: is_even, message: "must be even") r: u32,
+        @hyper.Schema(valid: is_even) d: u32 = 0,
+    },
+    Dot,
+}
+
+test "a strict union and a rule that is a function are in the schema" {
+    let (ty, defs) = hyper.describe<StrictShape>()
+    let text = std.json.encode(def_schema(defs.items[0], defs, "#/"))
+    assert text.contains(r#""description":"The radius.\n\nRule: must be even.""#) && text.contains(r#""description":"The server checks one more rule.""#)
+    assert text.contains(r#""required":["type","r"],"additionalProperties":false}"#) && text.contains(r#""required":["type"],"additionalProperties":false}"#)
+    for (json, good) in [(r#"{"type":"Dot"}"#, true), (r#"{"type":"Dot","x":1}"#, false), (r#"{"type":"Circle","r":2}"#, true), (r#"{"type":"Circle","r":2,"x":1}"#, false)] {
+        assert (try std.json.decode<StrictShape>(json)).is_ok() == good
+        assert (hyper.validate(std.json.Value.parse(json)?, ty, defs).len() == 0) == good
+    }
+}

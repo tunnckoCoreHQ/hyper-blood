@@ -49,11 +49,13 @@ pub struct Rules {
     pub pattern: str = "",
     /// `email`, `uuid`, `uri`, `date`, `date-time`, `ipv4` or `hostname` is checked. Any other name is only described.
     pub format: str = "",
+    /// What the function of `valid: f` asks for, in words, or `""` without one. No output can check it.
+    pub own: str = "",
 }
 
 pub fn Rules.is_empty(r: Rules) -> bool {
     r.min.is_none() && r.max.is_none() && r.min_len.is_none() && r.max_len.is_none()
-        && r.pattern.is_empty() && r.format.is_empty()
+        && r.pattern.is_empty() && r.format.is_empty() && r.own.is_empty()
 }
 
 @derive(Eq, Show)
@@ -77,6 +79,8 @@ pub struct Variant {
     pub name: str,
     pub doc: str = "",
     pub fields: Vec<Field> = [],
+    /// Whether the codec refuses a key that is no field.
+    pub closed: bool = false,
 }
 
 @derive(Eq, Show)
