@@ -25,6 +25,7 @@ The core is small, and every output and plugin reads it. The decision is in [[00
 - [[pkg/hyper/problem.blood]] is every error on the wire.
 - [[pkg/hyper/validate.blood]] checks a JSON value against a description. The codec stops at the first problem, so the answer to a body that does not decode comes from here.
 - [[pkg/hyper/client_ip.blood]] is the address of the caller.
+- [[pkg/hyper/env.blood]] reads the configuration of an app from the environment.
 - [[pkg/hyper/reply.blood]] is what holds for every answer. [[pkg/hyper/server.blood]] listens and stops.
 - [[pkg/hyper/live.blood]] keeps an answer open, for events and for a body in parts.
 - [[pkg/hyper/socket.blood]] runs the WebSockets in a task beside the server, because a connection that `pkg/http` hands over leaves its loop.
