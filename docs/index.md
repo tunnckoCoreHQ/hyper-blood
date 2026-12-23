@@ -16,4 +16,5 @@ Blood is a pre-alpha language and its cryptography is unaudited, so do not use t
 - [Store](guide/store.md): what plugins keep between requests
 - [OpenAPI and JSON Schema](guide/openapi.md): the schemas from your types
 - [HTTP plugins](guide/http-plugins.md): CORS, security headers, ETags, compression, timing and health probes
+- [Typed clients](guide/clients.md): a client in TypeScript and Python
 - [Glossary](reference/glossary.md): the terms, one meaning each

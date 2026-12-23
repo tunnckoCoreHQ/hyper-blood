@@ -1,0 +1,100 @@
+namespace hyper.client
+
+@derive(hyper.Schema)
+struct Order {
+    /// Ends the comment */ early.
+    id: u64,
+    @hyper.Schema(rename: "class") kind: Option<str>,
+    @hyper.Schema(rename: "a-b") first: u8 = 3,
+    @hyper.Schema(rename: "a_b") second: u8,
+    @hyper.Schema(rename: "2nd") third: bool,
+}
+
+/// It has the name of a type that the clients bring.
+@derive(hyper.Schema)
+@hyper.Schema(name: "ApiError")
+struct Mine { x: u8 }
+
+@derive(hyper.Schema)
+struct Secret { x: u8 }
+
+@derive(hyper.Failure)
+enum OrderError {
+    /// Gone.
+    @hyper.Failure(status: 404) OrderMissing,
+}
+
+@derive(hyper.Api)
+@hyper.api(prefix: "/v1", title: "My Orders")
+service Orders {
+    @hyper.get(path: "/orders/{id}/files/*rest")
+    fn file(limit: Option<u32>, id: u64, rest: str, q: str) -> Order fails { OrderError }
+    @hyper.post(path: "/orders")
+    @hyper.headers(body: "X-Body")
+    fn add(body: str, order: Order) -> Mine
+    @hyper.head(path: "/orders")
+    fn probe() -> Order
+    @hyper.get(path: "/secret", hidden: true)
+    fn secret() -> Secret
+}
+
+fn orders() -> Plan { plan(Orders.spec(), Options {}, Style { reserved: "class", types_taken: "ApiError" }) }
+
+test "names are words of the language, and no two in a scope are the same" {
+    let p = orders()
+    assert p.package == "my_orders"
+    let .Object { fields } = p.types[0].shape else { assert false; return }
+    assert [f.id.clone() for f in fields] == ["id", "class_", "aB", "aB2", "n2nd"]
+    assert [f.wire.clone() for f in fields] == ["id", "class", "a-b", "a_b", "2nd"]
+    assert p.type_id("ApiError") == "ApiError2"
+}
+
+test "any text becomes a name" (seed: u64) {
+    let r = seed + 1
+    let text: str = ""
+    for _ in 0..12 {
+        r = (r * 48271) % 2147483647
+        text.push(["a", "B", "_", "-", " ", "9", "é", "\"", "\n", "$$", "class", ""][r % 12])
+    }
+    let names = Names.new("")
+    for case in ["snake_case", "camelCase", "PascalCase", "SCREAMING_SNAKE_CASE"] {
+        let id = names.give(text, case, Style { reserved: "class" })
+        assert !id.is_empty() && !(id.byte(0) >= '0' && id.byte(0) <= '9')
+        assert hyper.internal.safe_name(id) == id && id != "class"
+    }
+}
+
+test "the arguments have the required ones first, and the path names its own" {
+    let op = orders().groups[0].ops[0]
+    assert [a.id.clone() for a in op.args] == ["id", "rest", "q", "limit"]
+    assert op.args[3].optional && op.args[3].place is .Query
+    assert op.parts.len() == 4
+    assert op.parts[0] is .Text { text } && text == "/v1/orders/"
+    assert op.parts[1] is .Arg { id, rest } && id == "id" && !rest
+    assert op.parts[3] is .Arg { id, rest } && id == "rest" && rest
+    assert op.failures.len() == 1 && op.failures[0].id == "OrderMissingError"
+}
+
+test "a parameter with the name `body` leaves the body its own name" {
+    let op = orders().groups[0].ops[1]
+    assert [a.id.clone() for a in op.args] == ["body", "body2"]
+    assert op.args[0].place is .Header && op.args[1].place is .Body
+}
+
+test "a hidden operation and its types stay out of every client" {
+    for language in languages() {
+        for f in generate(Orders.spec(), language)? {
+            assert !f.text.contains("Secret") && !f.text.contains("/secret")
+        }
+    }
+}
+
+test "text of the definition can't end a comment" {
+    let made = typescript(Orders.spec())[0]
+    assert made.path == "my_orders.ts"
+    assert !made.text.contains("comment */") && made.text.contains("comment *\\/ early.")
+}
+
+test "a language without a client is a failure" {
+    assert (try generate(Orders.spec(), "cobol")).is_err()
+}

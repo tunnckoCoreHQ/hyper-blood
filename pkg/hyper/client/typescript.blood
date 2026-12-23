@@ -1,0 +1,433 @@
+/// The TypeScript client: one file over `fetch`, for browsers, Node, Bun and Deno.
+namespace hyper.client
+
+priv const TS_RESERVED: str = "break case catch class const continue debugger default delete do else enum export extends false finally for function if import in instanceof new null return super switch this throw true try typeof var void while with yield let static implements interface package private protected public await async arguments eval undefined"
+priv const TS_TYPES: str = "ApiError Auth Client ClientOptions Call CallOptions Core Issue Record Promise Response Error Uint8Array Blob Headers URL AbortSignal Array Object String Number Boolean BigInt JSON Map Set Date Function Symbol RegExp"
+
+priv const TS_RUNTIME: str = r#"
+/** One broken rule in the input. */
+export interface Issue {
+  path: string
+  code: string
+  message: string
+}
+
+/** Every failure that the server answers with. Each `code` has a subclass. */
+export class ApiError extends Error {
+  readonly status: number
+  /** The stable name of the failure, or `"unknown"`. */
+  readonly code: string
+  /** What the caller can do about it. */
+  readonly fix: string | undefined
+  readonly issues: Issue[]
+  /** The body as text. */
+  readonly body: string
+
+  constructor(status: number, code: string, message: string, fix: string | undefined, issues: Issue[], body: string) {
+    super(message)
+    this.name = new.target.name
+    this.status = status
+    this.code = code
+    this.fix = fix
+    this.issues = issues
+    this.body = body
+  }
+}
+
+/** The credentials of the caller. Those that are set go with every request. */
+export interface Auth {
+  bearer?: string | undefined
+  basic?: { username: string; password: string } | undefined
+  /** `header` is `X-API-Key` when it is left out. */
+  apiKey?: { value: string; header?: string | undefined } | undefined
+  /** A browser sends its own cookies and ignores these. */
+  cookies?: Record<string, string> | undefined
+}
+
+export interface ClientOptions {
+  baseUrl?: string | undefined
+  /** Pass a function for credentials that change. */
+  auth?: Auth | (() => Auth | Promise<Auth>) | undefined
+  headers?: Record<string, string> | undefined
+  /** Milliseconds until a request gives up: 30000 when it is left out, and 0 for no limit. */
+  timeout?: number | undefined
+  /** Sends the request in place of the global `fetch`. */
+  fetch?: ((url: string, init: RequestInit) => Promise<Response>) | undefined
+}
+
+export interface CallOptions {
+  headers?: Record<string, string> | undefined
+  timeout?: number | undefined
+  signal?: AbortSignal | undefined
+}
+
+interface Call {
+  method: string
+  path: string
+  query?: [string, unknown][]
+  headers?: [string, unknown][]
+  cookies?: [string, unknown][]
+  body?: BodyInit
+  media?: string
+}
+
+class Core {
+  readonly #options: ClientOptions
+
+  constructor(options: ClientOptions) {
+    this.#options = options
+  }
+
+  async send(call: Call, options: CallOptions = {}): Promise<Response> {
+    const headers = new Headers(this.#options.headers)
+    const given = this.#options.auth
+    const auth = typeof given === "function" ? await given() : (given ?? {})
+    if (auth.basic) {
+      const pair = new TextEncoder().encode(`${auth.basic.username}:${auth.basic.password}`)
+      headers.set("Authorization", `Basic ${btoa(String.fromCharCode(...pair))}`)
+    }
+    if (auth.bearer !== undefined) headers.set("Authorization", `Bearer ${auth.bearer}`)
+    if (auth.apiKey) headers.set(auth.apiKey.header ?? "X-API-Key", auth.apiKey.value)
+    if (call.media) headers.set("Content-Type", call.media)
+    for (const [name, value] of call.headers ?? []) {
+      if (value !== undefined) headers.set(name, text(value))
+    }
+    const cookies = { ...auth.cookies }
+    for (const [name, value] of call.cookies ?? []) {
+      if (value !== undefined) cookies[name] = text(value)
+    }
+    const pairs = Object.entries(cookies).map(([name, value]) => {
+      if (/[;\s,"\\]/.test(value)) throw new TypeError(`the cookie ${name} has a character that a cookie can't hold`)
+      return `${name}=${value}`
+    })
+    if (pairs.length > 0) headers.set("Cookie", pairs.join("; "))
+    for (const [name, value] of Object.entries(options.headers ?? {})) headers.set(name, value)
+
+    const search = encodePairs(call.query ?? [])
+    const base = (this.#options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "")
+    const timeout = options.timeout ?? this.#options.timeout ?? 30_000
+    const signals = [options.signal, timeout > 0 ? AbortSignal.timeout(timeout) : undefined].filter((s) => s !== undefined)
+    // A redirect is not followed, so the credentials never reach another host.
+    const init: RequestInit = { method: call.method, headers, redirect: "manual", signal: AbortSignal.any(signals) }
+    if (call.body !== undefined) init.body = call.body
+    const send = this.#options.fetch ?? ((url, how) => fetch(url, how))
+    const response = await send(`${base}${call.path}${search === "" ? "" : `?${search}`}`, init)
+    if (response.status < 200 || response.status >= 400) throw await failure(response)
+    return response
+  }
+}
+
+async function failure(response: Response): Promise<ApiError> {
+  const body = await response.text()
+  let problem: Record<string, unknown> = {}
+  try {
+    const value: unknown = parse(body)
+    if (value !== null && typeof value === "object") problem = value as Record<string, unknown>
+  } catch {
+    // The body of an error page is not JSON. The status still says what happened.
+  }
+  const string = (value: unknown): string | undefined => (typeof value === "string" && value !== "" ? value : undefined)
+  const code = string(problem["code"]) ?? "unknown"
+  const message = string(problem["detail"]) ?? string(problem["title"]) ?? `HTTP ${response.status}`
+  const issues = Array.isArray(problem["issues"]) ? (problem["issues"] as Issue[]) : []
+  const Kind = FAILURES.get(code) ?? ApiError
+  return new Kind(response.status, code, message, string(problem["fix"]), issues, body)
+}
+
+/** `JSON.parse`, where an integer that a `number` can't hold is a `bigint`. */
+function parse(body: string): unknown {
+  if (!/\d{16}/.test(body)) return JSON.parse(body)
+  const read = (_key: string, value: unknown, context?: { source?: string }): unknown => {
+    if (typeof value !== "number" || !Number.isInteger(value) || Number.isSafeInteger(value)) return value
+    if (context?.source === undefined) throw new Error("this runtime can't read a 64-bit integer from JSON")
+    return /^-?\d+$/.test(context.source) ? BigInt(context.source) : value
+  }
+  return JSON.parse(body, read as (key: string, value: unknown) => unknown)
+}
+
+/** `JSON.stringify`, which also writes a `bigint`. */
+function stringify(value: unknown): string {
+  if (typeof value === "bigint") return value.toString()
+  if (Array.isArray(value)) return `[${value.map((item) => stringify(item ?? null)).join(",")}]`
+  if (value !== null && typeof value === "object") {
+    const fields = Object.entries(value).filter(([, field]) => field !== undefined)
+    return `{${fields.map(([name, field]) => `${JSON.stringify(name)}:${stringify(field)}`).join(",")}}`
+  }
+  return JSON.stringify(value)
+}
+
+/** A value outside JSON: a string stays as it is. */
+function text(value: unknown): string {
+  return typeof value === "string" ? value : stringify(value)
+}
+
+/** A list repeats its key. */
+function encodePairs(pairs: [string, unknown][]): string {
+  const out: string[] = []
+  for (const [name, value] of pairs) {
+    for (const item of Array.isArray(value) ? value : [value]) {
+      if (item !== undefined && item !== null) out.push(`${encodeURIComponent(name)}=${encodeURIComponent(text(item))}`)
+    }
+  }
+  return out.join("&")
+}
+
+/** One segment of a path. A URL drops `.` and `..`, so they would reach another operation. */
+function segment(value: unknown): string {
+  const item = text(value)
+  if (item === "" || item === "." || item === "..") throw new TypeError(`a path parameter can't be ${JSON.stringify(item)}`)
+  return encodeURIComponent(item)
+}
+
+/** The rest of a path, which keeps its slashes. */
+function rest(value: unknown): string {
+  return text(value).split("/").map(segment).join("/")
+}
+"#
+
+priv fn ts_type(p: Plan, ty: hyper.Type) -> str {
+    match ty {
+        .Any => "unknown",
+        .Nothing => "void",
+        .Bool => "boolean",
+        .Int { bits, .. } => if bits == 64 { "bigint" } else { "number" },
+        .Float { .. } => "number",
+        .Text => "string",
+        .Bytes => "Uint8Array",
+        .List { item } => {
+            let inner = ts_type(p, std.Box.get(item))
+            if inner.contains(" ") { "($inner)[]" } else { "$inner[]" }
+        },
+        .Dict { value } => "Record<string, ${ts_type(p, std.Box.get(value))}>",
+        .Maybe { inner } => "${ts_type(p, std.Box.get(inner))} | null",
+        .Ref { name } => p.type_id(name),
+    }
+}
+
+/// The expression that turns the parsed JSON `at` into a value of `ty`.
+priv fn ts_read(p: Plan, ty: hyper.Type, at: str) -> str {
+    match ty {
+        .Int { bits, .. } => if bits == 64 { "BigInt($at)" } else { at.clone() },
+        .List { item } => {
+            let inner = ts_read(p, std.Box.get(item), "x")
+            if inner == "x" { at.clone() } else { "$at.map((x: any) => $inner)" }
+        },
+        .Dict { value } => {
+            let inner = ts_read(p, std.Box.get(value), "x")
+            if inner == "x" { at.clone() } else { "Object.fromEntries(Object.entries($at).map(([k, x]: [string, any]) => [k, $inner]))" }
+        },
+        .Maybe { inner } => {
+            let read = ts_read(p, std.Box.get(inner), at)
+            if read == at { read } else { "$at === null ? null : $read" }
+        },
+        .Ref { name } => if p.shape_of(name) is .Some(s) && s is .Choice { .. } { at.clone() } else { "read${p.type_id(name)}($at)" },
+        _ => at.clone(),
+    }
+}
+
+/// `name` as the key of an object, quoted only when it has to be.
+priv fn ts_key(name: str) -> str {
+    if hyper.internal.safe_name(name) == name && !name.is_empty() && !(name.byte(0) >= '0' && name.byte(0) <= '9') { name.clone() } else { lit(name) }
+}
+
+priv fn ts_fields(p: Plan, mut c: Code, fields: Vec<PlanField>) {
+    for f in fields {
+        c.doc(f.doc)
+        c.line(if f.optional { "${ts_key(f.wire)}?: ${ts_type(p, f.ty)} | undefined" } else { "${ts_key(f.wire)}: ${ts_type(p, f.ty)}" })
+    }
+}
+
+priv fn ts_read_fields(p: Plan, mut c: Code, fields: Vec<PlanField>, from: str) {
+    for f in fields {
+        let at = "$from[${lit(f.wire)}]"
+        let read = ts_read(p, f.ty, at)
+        c.line(if f.optional { "${ts_key(f.wire)}: ${if read == at { "$at ?? undefined" } else { "$at == null ? undefined : $read" }}," } else { "${ts_key(f.wire)}: $read," })
+    }
+}
+
+priv fn ts_declare(p: Plan, mut c: Code, t: PlanType) {
+    c.line("")
+    match t.shape {
+        .Object { fields } => {
+            c.doc(t.doc)
+            c.open("export interface ${t.id} {")
+            ts_fields(p, mut c, fields)
+            c.close("}")
+        },
+        .Choice { values } => {
+            let docs = [ "- `${v.wire}`: ${v.doc}" for v in values if !v.doc.is_empty()]
+            c.doc(std.text.join([x.clone() for x in [t.doc.clone(), std.text.join(docs, "\n")] if !x.is_empty()], "\n\n"))
+            c.line("export type ${t.id} = ${std.text.join([lit(v.wire) for v in values], " | ")}")
+        },
+        .Union { tag, variants } => {
+            for v in variants {
+                c.doc(v.doc)
+                if tag.is_empty() && v.fields.len() == 0 {
+                    c.line("export type ${v.type_id} = ${lit(v.wire)}")
+                } else {
+                    c.open("export interface ${v.type_id} {")
+                    if tag.is_empty() { c.open("${ts_key(v.wire)}: {") } else { c.line("${ts_key(tag)}: ${lit(v.wire)}") }
+                    ts_fields(p, mut c, v.fields)
+                    if tag.is_empty() { c.close("}") }
+                    c.close("}")
+                }
+                c.line("")
+            }
+            c.doc(t.doc)
+            c.line("export type ${t.id} = ${std.text.join([v.type_id.clone() for v in variants], " | ")}")
+        },
+    }
+}
+
+priv fn ts_reader(p: Plan, mut c: Code, t: PlanType) {
+    match t.shape {
+        .Object { fields } => {
+            c.line("")
+            c.open("function read${t.id}(v: any): ${t.id} {")
+            c.open("return {")
+            ts_read_fields(p, mut c, fields, "v")
+            c.close("}")
+            c.close("}")
+        },
+        .Union { tag, variants } => {
+            c.line("")
+            c.open("function read${t.id}(v: any): ${t.id} {")
+            for v in variants {
+                let name = lit(v.wire)
+                if !tag.is_empty() {
+                    c.open("if (v[${lit(tag)}] === $name) {")
+                    c.open("return {")
+                    c.line("${ts_key(tag)}: $name,")
+                    ts_read_fields(p, mut c, v.fields, "v")
+                    c.close("}")
+                    c.close("}")
+                } else if v.fields.len() == 0 {
+                    c.line("if (v === $name) return $name")
+                } else {
+                    c.open("if (typeof v === \"object\" && v !== null && $name in v) {")
+                    c.line("const f = v[$name]")
+                    c.open("return {")
+                    c.open("${ts_key(v.wire)}: {")
+                    ts_read_fields(p, mut c, v.fields, "f")
+                    c.close("},")
+                    c.close("}")
+                    c.close("}")
+                }
+            }
+            c.line("throw new TypeError(`${t.name} has no such variant: $${stringify(v)}`)")
+            c.close("}")
+        },
+        .Choice { .. } => (),
+    }
+}
+
+/// `a.b` as pairs for a query, the headers or the cookies.
+priv fn ts_pairs(op: PlanOp, place: Place) -> str {
+    std.text.join(["[${lit(a.wire)}, input.${a.id}]" for a in op.args if a.place == place], ", ")
+}
+
+priv fn ts_method(p: Plan, mut c: Code, op: PlanOp) {
+    let required: bool = op.args.any { a => !a.optional }
+    let fails = ["@throws {${f.id}} ${f.message}" for f in op.failures]
+    let doc = std.text.join([x.clone() for x in [op.doc.clone(), if op.deprecated { "@deprecated" } else { "" }, std.text.join(fails, "\n")] if !x.is_empty()], "\n\n")
+    let result = if op.reply == "*/*" { "Response" } else { ts_type(p, op.reply_ty) }
+    c.line("")
+    c.doc(doc)
+    if op.args.len() == 0 {
+        c.open("async ${op.id}(options?: CallOptions): Promise<$result> {")
+    } else {
+        c.line("async ${op.id}(")
+        c.depth += 1
+        c.open("input: {")
+        for a in op.args {
+            c.doc(a.doc)
+            c.line(if a.optional { "${a.id}?: ${ts_type(p, a.ty)} | undefined" } else { "${a.id}: ${ts_type(p, a.ty)}" })
+        }
+        c.close(if required { "}," } else { "} = {}," })
+        c.line("options?: CallOptions,")
+        c.depth -= 1
+        c.open("): Promise<$result> {")
+    }
+
+    let path: str = "`"
+    for part in op.parts {
+        match part {
+            .Text { text } => path.push(text.replace("`", "%60")),
+            .Arg { id, rest } => path.push("$${${if rest { "rest" } else { "segment" }}(input.$id)}"),
+        }
+    }
+    path.push("`")
+    let call: Vec<str> = ["method: ${lit(op.method)}", "path: $path"]
+    for (key, place) in [("query", Place.Query), ("headers", Place.Header), ("cookies", Place.Cookie)] {
+        let pairs = ts_pairs(op, place)
+        if !pairs.is_empty() { call.push("$key: [$pairs]") }
+    }
+    if op.args.find({ a => a.place is .Body }) is .Some(body) {
+        call.push(match op.body {
+            "application/json" => "body: stringify(input.${body.id})",
+            "application/x-www-form-urlencoded" => "body: encodePairs(Object.entries(input.${body.id}))",
+            _ => "body: input.${body.id} as Uint8Array<ArrayBuffer>",
+        })
+        call.push("media: ${lit(op.body)}")
+    }
+    let send = "await this.#core.send({ ${std.text.join(call, ", ")} }, options)"
+    match op.reply {
+        "" => c.line(send),
+        "*/*" => c.line("return $send"),
+        "text/plain" => { c.line("const response = $send"); c.line("return await response.text()") },
+        "application/octet-stream" => { c.line("const response = $send"); c.line("return new Uint8Array(await response.arrayBuffer())") },
+        _ => {
+            c.line("const response = $send")
+            c.line("const v = parse(await response.text()) as any")
+            c.line("return ${ts_read(p, op.reply_ty, "v")}")
+        },
+    }
+    c.close("}")
+}
+
+/// One file, `<package>.ts`.
+pub fn typescript(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
+    let p = plan(spec, options, Style {
+        types_taken: "$TS_TYPES $TS_RESERVED", methods_taken: "constructor", args_taken: "options",
+    })
+    let c = Code { unit: "  " }
+    c.line("/* eslint-disable */")
+    c.doc(std.text.join([x.clone() for x in [p.banner(), p.description.clone()] if !x.is_empty()], "\n\n"))
+    c.line("")
+    c.line("const DEFAULT_BASE_URL = ${lit(p.base_url)}")
+    for t in p.types { ts_declare(p, mut c, t) }
+    c.block(TS_RUNTIME)
+    for f in p.failures {
+        c.line("")
+        c.doc(std.text.join([x.clone() for x in ["`${f.code}`: ${f.message}", f.fix.clone()] if !x.is_empty()], " "))
+        c.line("export class ${f.id} extends ApiError {}")
+    }
+    c.line("")
+    c.open("const FAILURES = new Map<string, typeof ApiError>([")
+    for f in p.failures { c.line("[${lit(f.code)}, ${f.id}],") }
+    c.close("])")
+    for t in p.types { if t.read { ts_reader(p, mut c, t) } }
+
+    for g in p.groups {
+        c.line("")
+        c.open("export class ${g.type_id} {")
+        c.line("readonly #core: Core")
+        c.line("")
+        c.open("constructor(core: Core) {")
+        c.line("this.#core = core")
+        c.close("}")
+        for op in g.ops { ts_method(p, mut c, op) }
+        c.close("}")
+    }
+    c.line("")
+    c.doc("Every operation of ${p.title}, grouped by API.")
+    c.open("export class Client {")
+    for g in p.groups { c.line("readonly ${g.id}: ${g.type_id}") }
+    c.line("")
+    c.open("constructor(options: ClientOptions = {}) {")
+    c.line("const core = new Core(options)")
+    for g in p.groups { c.line("this.${g.id} = new ${g.type_id}(core)") }
+    c.close("}")
+    c.close("}")
+    [File { path: "${p.package}.ts", text: c.text }]
+}
