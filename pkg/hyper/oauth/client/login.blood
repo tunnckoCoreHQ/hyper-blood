@@ -1,0 +1,423 @@
+/// The routes of a client, and what a request of a signed-in person gets.
+namespace hyper.oauth.client
+
+/// How long a person has for the page of the provider.
+const FLOW_MS: u64 = 600_000
+/// As long as a session can live.
+const ENDED_MS: u64 = 34_560_000_000
+const SESSION_KEY: str = "oauth"
+
+/// One sign-in on its way, in the store under the hash of its `state`.
+@derive(std.Json)
+struct Flow {
+    client: str,
+    /// The hash of the cookie of the browser that started it.
+    browser: str,
+    nonce: str,
+    verifier: str,
+    return_to: str,
+}
+
+/// What the session keeps about the sign-in.
+@derive(std.Json, Eq)
+struct Kept {
+    client: str,
+    sub: str,
+    sid: str = "",
+    /// Milliseconds since 1970.
+    since: u64,
+    /// The provider asks for it at the sign-out.
+    id_token: str = "",
+    access: str = "",
+    refresh: str = "",
+    expires: i64 = 0,
+}
+
+priv fn flow_key(state: str) -> str { "oauth:flow:${hyper.oauth.digest(state)}" }
+priv fn sid_key(c: Client, sid: str) -> str { "oauth:ended:${c.name}:sid:${hyper.oauth.digest(sid)}" }
+priv fn sub_key(c: Client, sub: str) -> str { "oauth:ended:${c.name}:sub:${hyper.oauth.digest(sub)}" }
+
+priv fn no_store(e: hyper.store.Unavailable) -> Error { unavailable("the store: ${e.why}") }
+
+/// An answer that sends the browser on. The address can hold a code, so nothing keeps it or passes it on.
+priv fn go(url: str) -> http.Response {
+    http.Response { status: 303, content_type: "text/plain", headers: "", body: http.Body.Text("") }
+        .with_header("Location", url).with_header("Cache-Control", "no-store").with_header("Referrer-Policy", "no-referrer")
+}
+
+// ── The start ───────────────────────────────────────────────────────────────────────────────
+
+priv fn cookie_name(c: Client) -> str { if c.insecure { "oauth" } else { "__Host-oauth" } }
+
+/// The cookie that ties a sign-in to one browser. Two tabs share it.
+priv fn browser_of(c: Client, ctx: hyper.Ctx) -> Option<str> {
+    let given = http.cookie_str_opt(ctx.req.wire(), ctx.req.rx.view_of(), cookie_name(c)) ?? return .None
+    if hyper.oauth.is_challenge(given) { .Some(given) } else { .None }
+}
+
+priv fn begin(c: Client, m: hyper.oauth.Metadata, ctx: hyper.Ctx) -> http.Response needs { hyper.store.Store, http.Client, std.sys.Clock, std.sys.Random } fails { Error } {
+    if m.authorization_endpoint.is_empty() { fail Error.Misconfigured { why: "the provider has no authorization endpoint" } }
+    let query = hyper.oauth.Params.from_query(ctx) catch { e => fail Error.BadRequest { why: e.error_description.clone() } }
+    let browser = browser_of(c, ctx) ?? secret()?
+    let (state, nonce, verifier) = (secret()?, secret()?, secret()?)
+    let flow = Flow {
+        client: c.name.clone(), browser: hyper.oauth.digest(browser), nonce: nonce.clone(), verifier: verifier.clone(),
+        return_to: hyper.oauth.local_path(query.get("return_to") ?? "", c.after_login),
+    }
+    let kept = hyper.store.Store.add(flow_key(state), std.json.encode(flow), FLOW_MS) catch { e => fail no_store(e) }
+    if !kept { fail unavailable("a new state was taken") }
+
+    let p = hyper.oauth.Params.new()
+    p.add("response_type", "code")
+    p.add("redirect_uri", c.redirect_uri)
+    p.add("scope", std.text.join(c.scopes, " "))
+    p.add("state", state)
+    p.add("code_challenge", hyper.oauth.challenge(verifier))
+    p.add("code_challenge_method", "S256")
+    if is_openid(c) { p.add("nonce", nonce) }
+    if c.form_post { p.add("response_mode", "form_post") }
+    if c.max_age is .Some(n) { p.add("max_age", "$n") }
+    p.add("acr_values", std.text.join(c.acr, " "))
+    for (k, v) in c.params { p.add(k, v) }
+
+    let options = http.CookieOptions { secure: !c.insecure, max_age: .Some(FLOW_MS / 1000) }
+    let cookie = http.Cookie.format(cookie_name(c), browser, options) ?? fail Error.Misconfigured { why: "the cookie has a bad name" }
+    let answer = go(authorize_url(c, m, move p)?)
+    answer.with_added_header("Set-Cookie", cookie)
+}
+
+priv fn secret() -> str needs { std.sys.Random } fails { Error } { hyper.oauth.random_text() catch { _ => fail unavailable("no random bytes") } }
+
+/// The address of the page of the provider. A provider that wants it gets the parameters directly
+/// first (RFC 9126), and the browser carries only a reference.
+priv fn authorize_url(c: Client, m: hyper.oauth.Metadata, move p: hyper.oauth.Params) -> str needs { http.Client, std.sys.Clock, std.sys.Random } fails { Error } {
+    if m.require_pushed_authorization_requests {
+        let full = p.clone()
+        if c.auth is .SecretBasic { full.add("client_id", c.client_id) }
+        let (status, body) = post_form(c, m.pushed_authorization_request_endpoint, move full)?
+        let uri = text_in(body, "request_uri")
+        if status != 201 || uri.is_empty() { fail unavailable("the pushed request answered $status") }
+        p = hyper.oauth.Params.new()
+        p.add("request_uri", uri)
+    }
+    p.add("client_id", c.client_id)
+    p.onto(m.authorization_endpoint)
+}
+
+// ── The answer of the provider ──────────────────────────────────────────────────────────────
+
+/// Turns the `POST` of a provider into a `GET` of the same route. The browser sends no `Lax` cookie
+/// with a `POST` of another site, and the cookies stay `Lax`.
+priv fn repost(paths: Paths, ctx: hyper.Ctx) -> http.Response fails { Error } {
+    let form = hyper.oauth.Params.from_form(ctx) catch { e => fail Error.BadRequest { why: e.error_description.clone() } }
+    let p = hyper.oauth.Params.new()
+    for name in ["code", "state", "iss", "error", "error_description"] { p.add(name, form.get(name) ?? "") }
+    go(p.onto(paths.callback))
+}
+
+/// Takes the sign-in of this `state` out of the store. It works once, and only in the browser that started it.
+priv fn take_flow(c: Client, ctx: hyper.Ctx, state: str) -> Flow needs { hyper.store.Store } fails { Error } {
+    let text = hyper.store.Store.get(flow_key(state)) catch { e => fail no_store(e) }
+    let flow = std.json.decode<Flow>(text ?? fail .BadState) catch { _ => fail .BadState }
+    let browser = browser_of(c, ctx) ?? fail .BadState
+    if flow.client != c.name || !hyper.oauth.same(flow.browser, hyper.oauth.digest(browser)) { fail .BadState }
+    let mine = hyper.store.Store.delete(flow_key(state)) catch { e => fail no_store(e) }
+    if !mine { fail .BadState }
+    flow
+}
+
+priv struct SignedIn { who: Identity, kept: Kept, return_to: str }
+
+priv fn finish(c: Client, m: hyper.oauth.Metadata, keys: std.sync.Shared<std.sync.Mutex<hyper.jose.RemoteState>>, ctx: hyper.Ctx) -> SignedIn needs { hyper.store.Store, http.Client, std.sys.Clock, std.sys.Random } fails { Error } {
+    let p = hyper.oauth.Params.from_query(ctx) catch { e => fail Error.BadRequest { why: e.error_description.clone() } }
+    let state = p.get("state") ?? fail .BadState
+    let flow = take_flow(c, ctx, state)?
+
+    // Before the code goes anywhere: does this answer come from the provider that was asked (RFC 9207)?
+    let iss = p.get("iss")
+    if iss is .Some(from) {
+        if from != c.issuer { fail .WrongIssuer }
+    } else if m.authorization_response_iss_parameter_supported {
+        fail .WrongIssuer
+    }
+    if p.get("error") is .Some(code) { fail Error.Denied { why: hyper.oauth.plain(code) } }
+    let code = p.get("code") ?? fail Error.BadRequest { why: "the code is missing" }
+
+    let form = hyper.oauth.Params.new()
+    form.add("grant_type", "authorization_code")
+    form.add("code", code)
+    form.add("redirect_uri", c.redirect_uri)
+    form.add("code_verifier", flow.verifier)
+    let tokens = ask_tokens(c, m, move form) catch {
+        NoTokens.Refused { code: why } => fail Error.Denied { why: why.clone() },
+        NoTokens.Other(e) => fail e.clone(),
+    }
+
+    let who = Identity { provider: c.name.clone(), issuer: c.issuer.clone(), subject: "" }
+    let sid: str = ""
+    if is_openid(c) {
+        if tokens.id_token.is_empty() { fail bad_token("the answer has no id_token") }
+        let token = signed(c, m, keys, tokens.id_token)?
+        let claims = id_claims(c, token, Wanted { nonce: .Some(flow.nonce.clone()), access: tokens.access.clone() }, hyper.jose.now())?
+        who.subject = claims.sub.clone()
+        who.claims = claims.json.clone()
+        sid = claims.text("sid") ?? ""
+    }
+    if c.userinfo {
+        let info = ask_userinfo(c, m, tokens.access)?
+        let field = if is_openid(c) { "sub" } else { c.subject_field.clone() }
+        let subject = match member(info, field) {
+            .Some(x) => if x.kind is .Number { x.raw.clone() } else { x.text() ?? "" },
+            .None => "",
+        }
+        if subject.is_empty() { fail bad_token("the userinfo names no person") }
+        if is_openid(c) && subject != who.subject { fail bad_token("the userinfo is about another person") }
+        who.subject = subject
+        who.userinfo = info
+    }
+
+    let kept = Kept { client: c.name.clone(), sub: who.subject.clone(), sid, since: now_ms(), id_token: tokens.id_token.clone() }
+    if c.keep_tokens { kept = Kept { access: tokens.access.clone(), refresh: tokens.refresh.clone(), expires: tokens.expires, ..kept } }
+    SignedIn { who, kept, return_to: flow.return_to.clone() }
+}
+
+priv fn now_ms() -> u64 needs { std.sys.Clock } { std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / 1_000_000 }
+
+priv fn sign_in(c: Client, m: hyper.oauth.Metadata, keys: std.sync.Shared<std.sync.Mutex<hyper.jose.RemoteState>>, mut ctx: hyper.Ctx) -> http.Response needs { Accounts, hyper.store.Store, http.Client, std.sys.Clock, std.sys.Random } fails { Error } {
+    if ctx.get("hyper.session") is .None { fail Error.Misconfigured { why: "put hyper.session.Sessions after Login in provide" } }
+    let done = finish(c, m, keys, ctx)?
+    let found = Accounts.find(done.who) catch { e => fail no_store(e) }
+    let account = found ?? fail .NoAccount
+    if account.subject.is_empty() { fail .NoAccount }
+    hyper.session.sign_in(mut ctx, account.subject, account.scopes)
+    hyper.session.set(mut ctx, SESSION_KEY, std.json.encode(done.kept))
+    go(done.return_to)
+}
+
+// ── While the person is signed in ───────────────────────────────────────────────────────────
+
+priv fn kept_of(c: Client, mut ctx: hyper.Ctx) -> Option<Kept> {
+    if ctx.get("hyper.session") is .None { return .None }
+    let text = hyper.session.get(mut ctx, SESSION_KEY) ?? return .None
+    let kept = std.json.decode<Kept>(text) ?? return .None
+    if kept.client == c.name { .Some(kept) } else { .None }
+}
+
+/// Whether the provider ended this sign-in since it began.
+priv fn was_ended(c: Client, kept: Kept) -> bool needs { hyper.store.Store } fails { hyper.store.Unavailable } {
+    let marks: Vec<str> = [sub_key(c, kept.sub)]
+    if !kept.sid.is_empty() { marks.push(sid_key(c, kept.sid)) }
+    for key in marks {
+        if hyper.store.Store.get(key)? is .Some(at) {
+            if kept.since <= (std.num.parse_u64(at) ?? std.u64.MAX) { return true }
+        }
+    }
+    false
+}
+
+/// What the store holds for a refresh token that was used.
+@derive(std.Json)
+struct Spent {
+    /// `busy`, `gone` or `ok`.
+    state: str,
+    at: u64 = 0,
+    tokens: Option<Tokens> = .None,
+}
+
+const REFRESH_LOCK_MS: u64 = 30_000
+const SPENT_MS: u64 = 600_000
+
+/// New tokens for a refresh token. Only one request sends it, because a provider that rotates it
+/// takes a second use for theft and ends the whole grant (RFC 9700 §4.14.2). The others wait for
+/// the result, which stays under the hash of the old token.
+priv fn refreshed(c: Client, m: hyper.oauth.Metadata, keys: std.sync.Shared<std.sync.Mutex<hyper.jose.RemoteState>>, kept: Kept) -> Spent needs { hyper.store.Store, http.Client, std.sys.Clock, std.sys.Random } fails { Error, hyper.store.Unavailable } {
+    let key = "oauth:refresh:${hyper.oauth.digest(kept.refresh)}"
+    let turns = c.timeout_ms / 50 + 1
+    for _ in 0..turns {
+        if hyper.store.Store.get(key)? is .Some(text) {
+            let spent = std.json.decode<Spent>(text) catch { _ => fail unavailable("the store holds something else") }
+            if spent.state != "busy" { return spent }
+            std.sys.Clock.sleep(std.time.millis(50))
+            continue
+        }
+        if !hyper.store.Store.add(key, std.json.encode(Spent { state: "busy" }), REFRESH_LOCK_MS)? { continue }
+
+        let result = try refresh_once(c, m, keys, kept)
+        let spent = match result {
+            .Ok(t) => Spent { state: "ok", at: now_ms(), tokens: .Some(t.clone()) },
+            .Err(.Refused { .. }) => Spent { state: "gone", at: now_ms() },
+            .Err(.Other(e)) => {
+                let _ = hyper.store.Store.delete(key)?
+                fail e.clone()
+            },
+        }
+        hyper.store.Store.set(key, std.json.encode(spent), SPENT_MS)?
+        return Spent { at: 0, ..spent }
+    }
+    fail unavailable("another request still refreshes the token")
+}
+
+priv fn refresh_once(c: Client, m: hyper.oauth.Metadata, keys: std.sync.Shared<std.sync.Mutex<hyper.jose.RemoteState>>, kept: Kept) -> Tokens needs { http.Client, std.sys.Clock, std.sys.Random } fails { NoTokens } {
+    let form = hyper.oauth.Params.new()
+    form.add("grant_type", "refresh_token")
+    form.add("refresh_token", kept.refresh)
+    let t = ask_tokens(c, m, move form)?
+    if !t.id_token.is_empty() {
+        try {
+            let claims = id_claims(c, signed(c, m, keys, t.id_token)?, Wanted { nonce: .None, access: t.access.clone() }, hyper.jose.now())?
+            if claims.sub != kept.sub { fail bad_token("the new ID token is about another person") }
+        } catch { e => fail NoTokens.Other(e) }
+    }
+    // A provider that does not rotate sends no new refresh token, and the old one stays.
+    if t.refresh.is_empty() { t.refresh = kept.refresh.clone() }
+    if t.id_token.is_empty() { t.id_token = kept.id_token.clone() }
+    t
+}
+
+/// Puts a fresh access token into the request.
+priv fn attach_token(c: Client, found: std.sync.Shared<std.sync.Mutex<Found>>, keys: std.sync.Shared<std.sync.Mutex<hyper.jose.RemoteState>>, mut ctx: hyper.Ctx, kept: Kept) needs { hyper.store.Store, http.Client, std.sys.Clock, std.sys.Random } fails { Error, hyper.store.Unavailable } {
+    if kept.access.is_empty() { return }
+    let now = hyper.jose.now()
+    if kept.expires == 0 || now + 30 < kept.expires { ctx.set(TOKEN_SLOT, kept.access); return }
+    if kept.refresh.is_empty() { return }
+
+    let spent = refreshed(c, discover(c, found)?, keys, kept)?
+    let next = match spent.tokens {
+        .Some(t) => Kept { access: t.access.clone(), refresh: t.refresh.clone(), expires: t.expires, id_token: t.id_token.clone(), ..kept.clone() },
+        .None => Kept { access: "", refresh: "", expires: 0, ..kept.clone() },
+    }
+    // The request that sent the token writes the session. Another one writes it only when that request
+    // is long over, because two writers at once would answer `409`.
+    if spent.at == 0 || now_ms().saturating_sub(spent.at) > 10_000 { hyper.session.set(mut ctx, SESSION_KEY, std.json.encode(next)) }
+    if !next.access.is_empty() { ctx.set(TOKEN_SLOT, next.access) }
+}
+
+// ── The end ─────────────────────────────────────────────────────────────────────────────────
+
+/// Signs the person out here first, so it holds also when the provider cannot be reached. Then the
+/// tokens are revoked, and the browser goes to the provider to end the sign-in there.
+priv fn sign_out(c: Client, found: std.sync.Shared<std.sync.Mutex<Found>>, mut ctx: hyper.Ctx) -> http.Response needs { http.Client, std.sys.Clock, std.sys.Random, std.Log } {
+    let kept = kept_of(c, mut ctx)
+    hyper.session.sign_out(mut ctx)
+    let .Some(k) = kept else { return go(c.after_logout) }
+    let m = discover(c, found) catch { e => { note(c, e); return go(c.after_logout) } }
+
+    let token = if k.refresh.is_empty() { k.access.clone() } else { k.refresh.clone() }
+    if !token.is_empty() && !m.revocation_endpoint.is_empty() {
+        let form = hyper.oauth.Params.new()
+        form.add("token", token)
+        form.add("token_type_hint", if k.refresh.is_empty() { "access_token" } else { "refresh_token" })
+        match (try post_form(c, m.revocation_endpoint, move form)) {
+            .Ok((status, _)) => if status != 200 { note(c, unavailable("the revocation answered $status")) },
+            .Err(e) => note(c, e),
+        }
+    }
+    if m.end_session_endpoint.is_empty() { return go(c.after_logout) }
+    let p = hyper.oauth.Params.new()
+    p.add("id_token_hint", k.id_token)
+    p.add("client_id", c.client_id)
+    p.add("post_logout_redirect_uri", c.post_logout_redirect_uri)
+    go(p.onto(m.end_session_endpoint))
+}
+
+/// The provider says that a person signed out (OpenID Connect Back-Channel Logout). The mark in the
+/// store ends every session that began before it.
+priv fn backchannel(c: Client, m: hyper.oauth.Metadata, keys: std.sync.Shared<std.sync.Mutex<hyper.jose.RemoteState>>, ctx: hyper.Ctx) -> http.Response needs { hyper.store.Store, http.Client, std.sys.Clock } fails { Error } {
+    let form = hyper.oauth.Params.from_form(ctx) catch { e => fail Error.BadRequest { why: e.error_description.clone() } }
+    let text = form.need("logout_token") catch { e => fail Error.BadRequest { why: e.error_description.clone() } }
+    let claims = logout_claims(c, signed(c, m, keys, text)?, hyper.jose.now())?
+
+    let sid = claims.text("sid") ?? ""
+    try {
+        if !hyper.store.Store.add("oauth:logout:${c.name}:${hyper.oauth.digest(claims.jti)}", "1", 1_800_000)? { fail bad_token("the logout token was used before") }
+        let key = if sid.is_empty() { sub_key(c, claims.sub) } else { sid_key(c, sid) }
+        hyper.store.Store.set(key, "${now_ms()}", ENDED_MS)?
+    } catch { hyper.store.Unavailable { why } => fail unavailable("the store: $why"), e => fail e }
+    http.Response.no_content().with_header("Cache-Control", "no-store")
+}
+
+/// The reason for the log. It never holds a token, a code or a secret.
+priv fn note(c: Client, e: Error) needs { std.Log } {
+    let why = match e {
+        .Denied { why } | .BadRequest { why } | .BadToken { why } | .Unavailable { why } | .Misconfigured { why } => why.clone(),
+        .BadState => "the state is unknown, used, or of another browser",
+        .WrongIssuer => "the answer names another issuer",
+        .NoAccount => "the app has no account for this person",
+    }
+    std.Log.warn("sign-in failed", [std.log.Field.Str("provider", c.name), std.log.Field.Str("why", why)])
+}
+
+priv fn refusal(c: Client, e: Error) -> http.Response {
+    let spec = hyper.Failure.one<Error>(e)
+    if c.error_page.is_empty() { return spec.response().with_header("Cache-Control", "no-store").with_header("Referrer-Policy", "no-referrer") }
+    let p = hyper.oauth.Params.new()
+    p.add("error", spec.code)
+    go(p.onto(c.error_page))
+}
+
+/// The provider reads this answer, not a person: `400` for a token that is not right (§2.8).
+priv fn ended_by_provider(c: Client, found: std.sync.Shared<std.sync.Mutex<Found>>, keys: std.sync.Shared<std.sync.Mutex<hyper.jose.RemoteState>>, ctx: hyper.Ctx) -> http.Response needs { hyper.store.Store, http.Client, std.sys.Clock, std.Log } {
+    try { backchannel(c, discover(c, found)?, keys, ctx)? } catch { e => {
+        note(c, e)
+        if e is .Unavailable { .. } | .Misconfigured { .. } { return refusal(Client { error_page: "", ..c.clone() }, e) }
+        hyper.oauth.invalid_request("the logout token is not valid").response()
+    } }
+}
+
+priv fn first_route(c: Client) -> u32 { hyper.route_id("hyper.oauth.client.${c.name}", 0) }
+
+/// Adds the routes of one provider:
+///
+/// - `GET /auth/<name>/login` sends the person to the provider. `?return_to=/path` is where they come back to.
+/// - The path of `redirect_uri` takes the answer, and starts a session.
+/// - `POST /auth/<name>/logout` ends the session here and at the provider.
+/// - `POST /auth/<name>/backchannel` takes the logout tokens of the provider, with `backchannel_logout`.
+///
+/// For more than one provider, write one `Login` for each.
+pub layer Login(move config: Client): hyper.App needs { hyper.App, Accounts, hyper.store.Store, http.Client, std.sys.Clock, std.sys.Random, std.Log } fails { hyper.BadConfig } {
+    let paths: Paths = paths_of(config)?
+    let first: u32 = first_route(config)
+    let found: std.sync.Shared<std.sync.Mutex<Found>> = nothing_found()
+    let keys: std.sync.Shared<std.sync.Mutex<hyper.jose.RemoteState>> = no_keys()
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        hyper.App.routes(mut b)?
+        b.add(.Get, paths.login, first)?
+        b.add(.Get, paths.callback, first + 1)?
+        b.add(.Post, paths.logout, first + 2)?
+        if config.form_post { b.add(.Post, paths.callback, first + 3)? }
+        if config.backchannel_logout { b.add(.Post, paths.backchannel, first + 4)? }
+    }
+
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        let route = c.route()
+        if route < first || route > first + 4 {
+            let watches: bool = config.keep_tokens || config.backchannel_logout
+            let signed_in: Option<Kept> = if watches { kept_of(config, mut c) } else { .None }
+            if signed_in is .Some(kept) {
+                let ended = if config.backchannel_logout { was_ended(config, kept) catch { e => return hyper.Failure.one<hyper.store.Unavailable>(e).response() } } else { false }
+                if ended {
+                    hyper.session.sign_out(mut c)
+                } else {
+                    try { attach_token(config, found, keys, mut c, kept)? } catch {
+                        hyper.store.Unavailable { why } => note(config, unavailable("the store: $why")),
+                        e => note(config, e),
+                    }
+                }
+            }
+            return hyper.App.handle(mut c)
+        }
+        if route == first + 2 { return sign_out(config, found, mut c) }
+        if route == first + 4 { return ended_by_provider(config, found, keys, c) }
+        try {
+            if route == first + 3 { return repost(paths, c)? }
+            let m = discover(config, found)?
+            if route == first { return begin(config, m, c)? }
+            sign_in(config, m, keys, mut c)?
+        } catch { e => {
+            note(config, e)
+            refusal(config, e)
+        } }
+    }
+    ..
+}

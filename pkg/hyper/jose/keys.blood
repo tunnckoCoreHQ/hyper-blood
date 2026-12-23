@@ -31,13 +31,17 @@ pub struct RemoteKeys {
     pub rsa: Alg = .RS256,
 }
 
-struct RemoteState {
-    set: KeySet,
+/// The keys that came from an issuer. [[Keys.Remote]] holds one, and a plugin that learns the address of
+/// the keys while it runs holds its own and calls [[RemoteKeys.verify]].
+pub struct RemoteState {
+    priv set: KeySet,
     /// When the keys came, on the clock of `std.sys.Clock.now`.
-    fetched: Option<u64>,
+    priv fetched: Option<u64>,
     /// No fetch before this.
-    next: u64,
+    priv next: u64,
 }
+
+pub fn RemoteState.new() -> RemoteState { RemoteState { set: KeySet.new(), fetched: .None, next: 0 } }
 
 const SECOND: u64 = 1_000_000_000
 
@@ -48,43 +52,46 @@ const SECOND: u64 = 1_000_000_000
 pub layer Keys.Remote(move config: RemoteKeys): Keys needs { http.Client, std.sys.Clock } fails { Error } {
     let state: std.sync.Shared<std.sync.Mutex<RemoteState>> = remote_state(config)?
 
-    fn verify(token: str) -> Jws fails { Error } {
-        let head = peek(token)?
-        if head.alg.is_symmetric() { fail .WrongAlg }
-        let now = std.sys.Clock.now()
+    fn verify(token: str) -> Jws fails { Error } { config.verify(state, token)? }
+}
 
-        let due = std.sync.Shared.with_mutex(state, { mut s =>
-            let age = now.saturating_sub(s.fetched ?? 0)
-            let fresh = s.fetched is .Some(_) && age < config.max_age.to_u64() * SECOND && s.set.pick(head.alg, head.kid) is .Some(_)
-            let fetch = !fresh && now >= s.next
-            if fetch { s.next = now.saturating_add(config.cooldown.to_u64() * SECOND) }
-            fetch
-        })
-        if due {
-            let fetched = try fetch_keys(config)
-            let after = std.sys.Clock.now()
-            std.sync.Shared.with_mutex(state, { mut s =>
-                if fetched is .Ok(set) {
-                    s.set = set.clone()
-                    s.fetched = .Some(after)
-                }
-                let pause = if s.fetched is .Some(_) { config.cooldown } else { config.retry }
-                s.next = after.saturating_add(pause.to_u64() * SECOND)
-            })
-        }
+/// The token, when a key of the issuer signed it. It fetches the keys when it needs them.
+pub fn RemoteKeys.verify(config: RemoteKeys, state: std.sync.Shared<std.sync.Mutex<RemoteState>>, token: str) -> Jws needs { http.Client, std.sys.Clock } fails { Error } {
+    let head = peek(token)?
+    if head.alg.is_symmetric() { fail .WrongAlg }
+    let now = std.sys.Clock.now()
 
+    let due = std.sync.Shared.with_mutex(state, { mut s =>
+        let age = now.saturating_sub(s.fetched ?? 0)
+        let fresh = s.fetched is .Some(_) && age < config.max_age.to_u64() * SECOND && s.set.pick(head.alg, head.kid) is .Some(_)
+        let fetch = !fresh && now >= s.next
+        if fetch { s.next = now.saturating_add(config.cooldown.to_u64() * SECOND) }
+        fetch
+    })
+    if due {
+        let fetched = try fetch_keys(config)
+        let after = std.sys.Clock.now()
         std.sync.Shared.with_mutex(state, { mut s =>
-            let .Some(at) = s.fetched else { fail .Unavailable }
-            let limit = (config.max_age.to_u64() + config.max_stale.to_u64()) * SECOND
-            if now.saturating_sub(at) >= limit { fail .Unavailable }
-            s.set.verify(token)?
+            if fetched is .Ok(set) {
+                s.set = set.clone()
+                s.fetched = .Some(after)
+            }
+            let pause = if s.fetched is .Some(_) { config.cooldown } else { config.retry }
+            s.next = after.saturating_add(pause.to_u64() * SECOND)
         })
     }
+
+    std.sync.Shared.with_mutex(state, { mut s =>
+        let .Some(at) = s.fetched else { fail .Unavailable }
+        let limit = (config.max_age.to_u64() + config.max_stale.to_u64()) * SECOND
+        if now.saturating_sub(at) >= limit { fail .Unavailable }
+        s.set.verify(token)?
+    })
 }
 
 priv fn remote_state(c: RemoteKeys) -> std.sync.Shared<std.sync.Mutex<RemoteState>> fails { Error } {
     if !is_safe_url(c.url) { fail .BadKey { why: "the URL of the keys must use https" } }
-    std.sync.Shared.new_mutex(RemoteState { set: KeySet.new(), fetched: .None, next: 0 })
+    std.sync.Shared.new_mutex(RemoteState.new())
 }
 
 /// Whether nobody on the way can change what the URL answers.

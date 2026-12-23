@@ -1,0 +1,80 @@
+/// The checks of an ID token (OpenID Connect Core §3.1.3.7) and of a logout token (Back-Channel Logout §2.6).
+namespace hyper.oauth.client
+
+/// What the sign-in knows about the ID token that it waits for.
+struct Wanted {
+    /// The nonce of this sign-in, or `.None` for the token of a refresh.
+    nonce: Option<str>,
+    /// The access token that came with it.
+    access: str,
+}
+
+priv fn remote_keys(c: Client, m: hyper.oauth.Metadata) -> hyper.jose.RemoteKeys {
+    let rsa: hyper.jose.Alg = if c.id_token_alg.kty() is .Rsa { c.id_token_alg } else { .RS256 }
+    hyper.jose.RemoteKeys { url: m.jwks_uri.clone(), timeout_ms: c.timeout_ms.to_u32(), rsa }
+}
+
+/// The token, when the provider signed it with the algorithm of the client.
+priv fn signed(c: Client, m: hyper.oauth.Metadata, keys: std.sync.Shared<std.sync.Mutex<hyper.jose.RemoteState>>, token: str) -> hyper.jose.Jws needs { http.Client, std.sys.Clock } fails { Error } {
+    if m.jwks_uri.is_empty() { fail Error.Misconfigured { why: "the provider has no jwks_uri" } }
+    let head = hyper.jose.peek(token) catch { e => fail bad_token(e.message()) }
+    if head.alg != c.id_token_alg { fail bad_token("the token uses ${head.alg.name()} and the client is registered for ${c.id_token_alg.name()}") }
+    remote_keys(c, m).verify(keys, token) catch {
+        hyper.jose.Error.Unavailable => fail unavailable("the keys of the provider are not there"),
+        e => fail bad_token(e.message()),
+    }
+}
+
+priv fn id_claims(c: Client, token: hyper.jose.Jws, want: Wanted, now: i64) -> hyper.jose.Claims fails { Error } {
+    // An access token of the same issuer says `at+jwt`, and it is no proof of a sign-in.
+    let kind = std.text.ascii_lower_str(token.header.typ)
+    if !kind.is_empty() && kind != "jwt" { fail bad_token("the token is not an ID token") }
+    let expect = hyper.jose.Expect { issuer: .Some(c.issuer.clone()), audience: .Some(c.client_id.clone()), required: ["sub", "iat"] }
+    let claims = token.claims(expect, now) catch { e => fail bad_token(e.message()) }
+    if claims.sub.is_empty() || claims.sub.len() > 255 { fail bad_token("the sub has a wrong length") }
+
+    for aud in claims.aud {
+        if aud != c.client_id && !c.other_audiences.contains(aud) { fail bad_token("the token names an audience that the client does not know") }
+    }
+    let azp = member(claims.json, "azp")
+    if claims.aud.len() > 1 && azp is .None { fail bad_token("the token has many audiences and no azp") }
+    if azp is .Some(m) {
+        if m.text() != .Some(c.client_id.clone()) { fail bad_token("the token was issued to another client") }
+    }
+
+    let nonce = claims.text("nonce")
+    if want.nonce is .Some(n) {
+        if !hyper.oauth.same(nonce ?? "", n) { fail bad_token("the nonce is not the one of this sign-in") }
+    }
+    if member(claims.json, "at_hash") is .Some(m) {
+        let hash = m.text() ?? ""
+        if !hyper.oauth.same(hash, hyper.oauth.half_hash(token.header.alg, want.access)) { fail bad_token("the at_hash does not fit the access token") }
+    }
+
+    if want.nonce is .Some(_) {
+        if c.max_age is .Some(most) {
+            let at = number(claims.json, "auth_time") ?? fail bad_token("the token has no auth_time")
+            if now - at > most.to_i64() + 30 { fail bad_token("the sign-in at the provider is too old") }
+            if at > now + 30 { fail bad_token("the auth_time is in the future") }
+        }
+        if !c.acr.is_empty() && !c.acr.contains(claims.text("acr") ?? "") { fail bad_token("the acr is not one that the client asked for") }
+    }
+    claims
+}
+
+const LOGOUT_EVENT: str = "http://schemas.openid.net/event/backchannel-logout"
+
+priv fn logout_claims(c: Client, token: hyper.jose.Jws, now: i64) -> hyper.jose.Claims fails { Error } {
+    let kind = std.text.ascii_lower_str(token.header.typ)
+    let typ = if kind.ends_with("logout+jwt") { "logout+jwt" } else if kind.is_empty() || kind == "jwt" { "" } else { fail bad_token("the token is not a logout token") }
+    let expect = hyper.jose.Expect {
+        issuer: .Some(c.issuer.clone()), audience: .Some(c.client_id.clone()), typ: typ.clone(), max_age: .Some(600), required: ["iat", "jti", "events"],
+    }
+    let claims = token.claims(expect, now) catch { e => fail bad_token(e.message()) }
+    if member(claims.json, "nonce") is .Some(_) { fail bad_token("a logout token has no nonce") }
+    let events = member(claims.json, "events") ?? fail bad_token("the token has no events")
+    let event = member(events.raw, LOGOUT_EVENT) ?? fail bad_token("the token is not about a logout")
+    if !(event.kind is .Object) { fail bad_token("the token is not about a logout") }
+    if claims.sub.is_empty() && (claims.text("sid") ?? "").is_empty() { fail bad_token("the token names no session") }
+    claims
+}

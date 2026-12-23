@@ -27,3 +27,26 @@ The plugin [[pkg/hyper/oauth/resource/resource.blood]] does not use `hyper.jwt`,
 - The type `at+jwt` is required by default. Without it, an ID token of the same issuer could open the API.
 - A token with `cnf` is refused. To take it as a bearer token would make a stolen one useful.
 - An answer of an introspection gets the same checks of issuer, audience and time as a JWT. A provider that serves many APIs says `active` for a token of any of them.
+
+## The sign-in
+
+The plugin [[pkg/hyper/oauth/client/login.blood]] starts a session of `hyper.session` and keeps none of its own. It stands inside the session plugin, because the session is written after the answer.
+
+- **The browser.** A `state` in the store belongs to the hash of a cookie. Without that, an attacker could send the link of their own sign-in to a victim, who then works in the attacker's account.
+- **The verifier stays on the server.** The cookie holds only a random value, so a stolen cookie does not give the code away.
+- **A posted answer.** Apple answers with a `POST` from its own site, which carries no `Lax` cookie. The route turns it into a `GET` of itself, so no cookie has to be `SameSite=None`.
+- **The account.** `sub` is unique at one issuer only, so the default account starts with the name of the provider.
+
+### One refresh
+
+A provider that rotates refresh tokens takes a second use for theft and ends the grant. The first request marks the hash of the token in the store, and the others wait for the result.
+
+The result stays there for ten minutes. A request whose session was not written, because the operation failed with `500`, finds it and does not send the old token again.
+
+### The end of a session from outside
+
+A logout token names the session of the provider, and the app does not know which of its sessions that is. So the token leaves a mark with a time in the store, and a session that began before the mark is over.
+
+## Proof against a real provider
+
+The script [[pkg/hyper/oauth/testdata/oidc.ts]] runs `examples/oauth` against `oidc-provider`, which is certified by the OpenID Foundation. CI does not run it.

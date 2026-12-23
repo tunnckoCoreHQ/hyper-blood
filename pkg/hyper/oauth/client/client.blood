@@ -1,0 +1,257 @@
+/// `hyper.oauth.client`: people sign in to the app at a provider of OAuth 2.1 or OpenID Connect.
+///
+///     let google = hyper.oauth.client.google(id, secret, "https://app.example.com/auth/google/callback")
+///     provide {
+///         http.Client.Host, hyper.store.Memory(64 << 20), Todos.App,
+///         hyper.oauth.client.Accounts.Direct, hyper.oauth.client.Login(google), hyper.session.Sessions(.{}),
+///     } { hyper.serve(8080)? }
+///
+/// Put [[Login]] after the API and before `hyper.session.Sessions` in `provide`.
+namespace hyper.oauth.client
+
+/// The app as a client of one provider. [[google]], [[github]], [[microsoft]] and [[apple]] fill it in.
+pub struct Client {
+    /// Names the provider in the routes: `/auth/<name>/login`.
+    pub name: str,
+    /// The issuer, letter for letter as the provider writes it.
+    pub issuer: str,
+    pub client_id: str,
+    /// The full address of the callback, letter for letter as it is registered. Its path is the route.
+    /// Each provider needs a path of its own.
+    pub redirect_uri: str,
+    pub client_secret: str = "",
+    pub auth: hyper.oauth.AuthMethod = hyper.oauth.AuthMethod.SecretBasic,
+    /// The private JWK for `private_key_jwt`.
+    pub key_jwk: str = "",
+    /// The audience of the assertion. The issuer when empty.
+    pub assertion_audience: str = "",
+    /// For Apple, whose client secret is a JWT: the id of the team. `key_jwk` signs it.
+    pub secret_issuer: str = "",
+
+    /// With `openid`, the provider must send an ID token.
+    pub scopes: Vec<str> = ["openid", "profile", "email"],
+    /// The algorithm that the client is registered with. An ID token with another one is refused.
+    pub id_token_alg: hyper.jose.Alg = hyper.jose.Alg.RS256,
+    /// Audiences next to the client that an ID token may name.
+    pub other_audiences: Vec<str> = [],
+    /// Asks for a sign-in that is at most this many seconds old, and checks it.
+    pub max_age: Option<u32> = .None,
+    /// Asks for one of these authentication classes, and checks it.
+    pub acr: Vec<str> = [],
+    /// More parameters of the authorization request, such as `prompt`.
+    pub params: Vec<(str, str)> = [],
+    /// The provider answers with a `POST` from its own page.
+    pub form_post: bool = false,
+
+    /// What the provider says about itself, for one that does not publish it.
+    pub metadata: Option<hyper.oauth.Metadata> = .None,
+    /// Asks the provider about the person after each sign-in.
+    pub userinfo: bool = false,
+    /// Where to ask, when the metadata does not say it.
+    pub userinfo_url: str = "",
+    /// The member with the id of the person, for a provider without OpenID.
+    pub subject_field: str = "sub",
+
+    pub after_login: str = "/",
+    pub after_logout: str = "/",
+    /// Where the provider sends the person after a sign-out, as it is registered.
+    pub post_logout_redirect_uri: str = "",
+    /// A page of the app for a sign-in that failed. It gets `?error=<code>`. Without it, the answer is a problem in JSON.
+    pub error_page: str = "",
+    /// Keeps the access token and the refresh token in the session, for [[access_token]].
+    pub keep_tokens: bool = false,
+    /// Takes logout tokens at `/auth/<name>/backchannel`. Each request of a session then reads the store twice more.
+    pub backchannel_logout: bool = false,
+
+    pub prefix: str = "/auth",
+    /// Cookies without `Secure` and `__Host-`. Never for a public site.
+    pub insecure: bool = false,
+    pub timeout_ms: u64 = 5_000,
+}
+
+/// Google. The address is `https://<app>/auth/google/callback`.
+pub fn google(client_id: str, client_secret: str, redirect_uri: str) -> Client {
+    Client { name: "google", issuer: "https://accounts.google.com", client_id: client_id.clone(), client_secret: client_secret.clone(), redirect_uri: redirect_uri.clone() }
+}
+
+/// GitHub. It has no ID tokens for people, so the person comes from its API.
+pub fn github(client_id: str, client_secret: str, redirect_uri: str) -> Client {
+    Client {
+        name: "github", issuer: "https://github.com/login/oauth", client_id: client_id.clone(), client_secret: client_secret.clone(),
+        redirect_uri: redirect_uri.clone(), auth: .SecretPost, scopes: ["read:user"],
+        userinfo: true, userinfo_url: "https://api.github.com/user", subject_field: "id",
+    }
+}
+
+/// Microsoft Entra ID. `tenant` is the id of one tenant as a UUID. `common` and a domain name do
+/// not work, because then the issuer in a token is not the one that was asked.
+pub fn microsoft(tenant: str, client_id: str, client_secret: str, redirect_uri: str) -> Client {
+    Client {
+        name: "microsoft", issuer: "https://login.microsoftonline.com/$tenant/v2.0", client_id: client_id.clone(),
+        client_secret: client_secret.clone(), redirect_uri: redirect_uri.clone(), auth: .SecretPost,
+    }
+}
+
+/// Apple. `key_jwk` is the private key of the developer account as a JWK for `ES256`, with its key id as `kid`.
+pub fn apple(client_id: str, team_id: str, key_jwk: str, redirect_uri: str) -> Client {
+    Client {
+        name: "apple", issuer: "https://appleid.apple.com", client_id: client_id.clone(), secret_issuer: team_id.clone(), key_jwk: key_jwk.clone(),
+        redirect_uri: redirect_uri.clone(), auth: .SecretPost, scopes: ["openid", "email"], form_post: true,
+    }
+}
+
+/// Why nobody was signed in. The caller sees the code and the sentence, and never `why`.
+@derive(hyper.Failure, Eq, Show)
+pub enum Error {
+    /// The provider did not sign you in.
+    @hyper.Failure(status: 403, code: "sign_in_denied") Denied { why: str },
+    /// This sign-in is over, or another browser started it.
+    @hyper.Failure(status: 400, code: "sign_in_expired", fix: "Start the sign-in again.") BadState,
+    /// The request is not an answer of the provider.
+    @hyper.Failure(status: 400, code: "sign_in_malformed", fix: "Start the sign-in again.") BadRequest { why: str },
+    /// The answer comes from another provider.
+    @hyper.Failure(status: 400, code: "sign_in_wrong_issuer") WrongIssuer,
+    /// The provider sent a token that is not valid for this sign-in.
+    @hyper.Failure(status: 502, code: "sign_in_bad_token") BadToken { why: str },
+    /// This account may not use the app.
+    @hyper.Failure(status: 403, code: "sign_in_no_account") NoAccount,
+    /// The provider cannot be reached right now.
+    @hyper.Failure(status: 503, code: "sign_in_unavailable", fix: "Try again shortly.") Unavailable { why: str },
+    /// The sign-in is not set up right.
+    @hyper.Failure(status: 500, code: "sign_in_misconfigured") Misconfigured { why: str },
+}
+
+priv fn bad_token(why: str) -> Error { Error.BadToken { why: why.clone() } }
+priv fn unavailable(why: str) -> Error { Error.Unavailable { why: why.clone() } }
+
+/// Who signed in, as the provider says it. Everything here is verified.
+@derive(Eq, Show)
+pub struct Identity {
+    /// The `name` of the [[Client]].
+    pub provider: str,
+    pub issuer: str,
+    /// The id of the person at this provider. Another provider can give the same one to another person.
+    pub subject: str,
+    /// The claims of the ID token as a JSON object, or `{}`.
+    pub claims: str = "{}",
+    /// The answer of the UserInfo endpoint as a JSON object, or `{}`.
+    pub userinfo: str = "{}",
+}
+
+/// A text about the person, such as `email` or `name`. An email proves nothing unless `email_verified` is `true`.
+pub fn Identity.text(i: Identity, name: str) -> Option<str> {
+    for json in [i.claims.clone(), i.userinfo.clone()] {
+        if member(json, name) is .Some(m) {
+            if m.text() is .Some(t) { return .Some(t) }
+        }
+    }
+    .None
+}
+
+/// Whether the claim or the member `name` is `true`.
+pub fn Identity.is_true(i: Identity, name: str) -> bool {
+    [i.claims.clone(), i.userinfo.clone()].any({ json => match member(json, name) { .Some(m) => m.raw == "true", .None => false } })
+}
+
+/// Who that person is in the app.
+pub struct Account { pub subject: str, pub scopes: Vec<str> = [] }
+
+/// Finds or makes the account of a person. `.None` refuses the sign-in.
+///
+/// Never look an account up by email alone: whoever gets the address at one provider would get the account of another.
+pub service Accounts {
+    fn find(who: Identity) -> Option<Account> fails { hyper.store.Unavailable }
+}
+
+/// Everybody that the provider signs in has an account, named `<provider>:<subject>`, without scopes.
+pub layer Accounts.Direct: Accounts {
+    fn find(who: Identity) -> Option<Account> { .Some(Account { subject: "${who.provider}:${who.subject}" }) }
+}
+
+/// The access token of the signed-in person, fresh for this request. It needs `keep_tokens`.
+pub fn access_token(c: hyper.Ctx) -> Option<str> { c.get(TOKEN_SLOT) }
+
+const TOKEN_SLOT: str = "hyper.oauth.access_token"
+
+priv fn member(json: str, name: str) -> Option<hyper.jose.Member> {
+    let r = try hyper.jose.members(json, 256)
+    let .Ok(ms) = r else { return .None }
+    ms.find({ m => m.name == name })
+}
+
+/// A whole number in a JSON object, such as `auth_time`.
+priv fn number(json: str, name: str) -> Option<i64> {
+    let m = member(json, name) ?? return .None
+    if !(m.kind is .Number) { return .None }
+    let n = std.json.decode<f64>(m.raw) ?? return .None
+    if n >= 0.0 && n <= 1.0e12 { .Some(n.to_i64()) } else { .None }
+}
+
+priv fn bad(reason: str) -> hyper.BadConfig { hyper.BadConfig { plugin: "oauth.client", reason: reason.clone() } }
+
+/// The routes of one client.
+struct Paths { login: str, callback: str, logout: str, backchannel: str }
+
+priv const RESERVED: [str; 12] = [
+    "response_type", "response_mode", "client_id", "redirect_uri", "scope", "state", "nonce", "code_challenge", "code_challenge_method", "max_age",
+    "acr_values", "request",
+]
+
+/// Refuses what cannot work or is not safe, when the program starts.
+priv fn paths_of(c: Client) -> Paths fails { hyper.BadConfig } {
+    if c.name.is_empty() || !std.bytes.of_str(c.name).all({ b => (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' }) {
+        fail bad("a name has only the characters a to z, 0 to 9 and -")
+    }
+    if !hyper.oauth.is_issuer(c.issuer) { fail bad("the issuer is an https address without a query") }
+    if c.client_id.is_empty() { fail bad("the client_id is missing") }
+    if !hyper.oauth.is_issuer(c.redirect_uri) { fail bad("the redirect_uri is an https address without a query") }
+    if c.id_token_alg.is_symmetric() { fail bad("an ID token is signed with a key pair, so the algorithm is not ${c.id_token_alg.name()}") }
+    if c.max_age is .Some(_) && !is_openid(c) { fail bad("max_age needs the scope openid") }
+    if !c.acr.is_empty() && !is_openid(c) { fail bad("acr needs the scope openid") }
+    if !is_openid(c) && !c.userinfo { fail bad("without the scope openid, only userinfo says who the person is") }
+    for (k, _) in c.params {
+        if RESERVED.any({ r => r == k }) { fail bad("the parameter $k has a field of its own") }
+    }
+    for p in [c.after_login.clone(), c.after_logout.clone(), c.error_page.clone()] {
+        if !p.is_empty() && hyper.oauth.local_path(p, "") != p { fail bad("$p is not a path of the app") }
+    }
+    for url in [c.userinfo_url.clone(), c.post_logout_redirect_uri.clone()] {
+        if !url.is_empty() && !hyper.oauth.is_safe_url(url) { fail bad("$url is not an https address") }
+    }
+    if c.metadata is .Some(m) {
+        if (try hyper.oauth.Metadata.parse(std.json.encode(m), c.issuer)) is .Err(e) { fail bad("the metadata is refused: $e") }
+    }
+    credentials_ok(c)?
+
+    let base = "${c.prefix}/${c.name}"
+    if hyper.oauth.local_path(base, "") != base { fail bad("the prefix is a path that starts with /") }
+    let host: u64 = (c.redirect_uri.find("://") ?? 0) + 3
+    let from: u64 = c.redirect_uri.find_from("/", host) ?? fail bad("the redirect_uri needs a path")
+    let callback = "${c.redirect_uri[from..]}"
+    let paths = Paths { login: "$base/login", callback, logout: "$base/logout", backchannel: "$base/backchannel" }
+    if paths.callback == paths.login || paths.callback == paths.logout || paths.callback == paths.backchannel { fail bad("the redirect_uri has the path of another route") }
+    paths
+}
+
+priv fn is_openid(c: Client) -> bool { c.scopes.contains("openid") }
+
+priv fn credentials_ok(c: Client) fails { hyper.BadConfig } {
+    let signs: bool = c.auth is .PrivateKeyJwt || !c.secret_issuer.is_empty()
+    if signs {
+        let made = try hyper.jose.Signer.from_jwk(c.key_jwk)
+        match move made {
+            .Ok(s) => {
+                let symmetric: bool = s.alg().is_symmetric()
+                s.wipe()
+                if symmetric { fail bad("the key_jwk is a shared secret") }
+            },
+            .Err(e) => fail bad("the key_jwk is refused: ${e.message()}"),
+        }
+        return
+    }
+    if c.auth is .None {
+        if !c.client_secret.is_empty() { fail bad("a client with the method none has no secret") }
+    } else if c.client_secret.is_empty() {
+        fail bad("the client_secret is missing")
+    }
+}
