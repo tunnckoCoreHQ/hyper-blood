@@ -54,7 +54,7 @@ pub struct NewTodo {
 
 The rules are `min`, `max`, `min_len`, `max_len`, `pattern` and `format`. The formats `email`, `uuid`, `uri`, `date`, `date-time`, `ipv4` and `hostname` are checked. A refined type, such as `type Port = u16 where 1 <= self && self <= 65535`, works for a field and for a parameter.
 
-Input that breaks a rule gets `400` with the code `validation_failed`, and each issue names its place:
+Input that breaks a rule gets `400` with the code `validation_failed`. It lists every issue at once, 100 at most, and each one names its place:
 
 ```json
 {
@@ -63,6 +63,15 @@ Input that breaks a rule gets `400` with the code `validation_failed`, and each 
   "code": "validation_failed",
   "issues": [{ "path": "body.title", "code": "too_short", "message": "must have at least 1 characters" }]
 }
+```
+
+A body that is no JSON gets `400` with the code `invalid_json`, and one that nests deeper than 128 levels gets `json_too_deep`.
+
+`hyper.validate` checks a JSON value against a description, without the Blood type:
+
+```rust
+let (ty, defs) = hyper.describe<NewTodo>()
+let issues = hyper.validate(std.json.Value.parse(text)?, ty, defs)
 ```
 
 ## Failures
@@ -83,20 +92,40 @@ pub enum TodoError {
 
 ## Plugins
 
-A plugin is a layer that wraps the app. The first one in `provide` is the closest to the API:
+A plugin is a layer that wraps the app. The first one in `provide` is the closest to the API. The last line `..` passes everything on that the plugin does not change:
 
 ```rust
 layer Timing: hyper.App needs { hyper.App } {
-    fn spec() -> hyper.Spec { hyper.App.spec() }
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { hyper.App.routes(mut b)? }
     fn handle(mut c: hyper.Ctx) -> http.Response {
         c.set_header("X-Served-By", "todos")
         hyper.App.handle(mut c)
     }
+    ..
 }
 ```
 
 A plugin reads free keys of an operation, such as `@hyper.meta(cache: 60)`, with `Endpoint.meta_of`.
+
+## The address of the caller
+
+`hyper.client_ip(c)` is the IP address of the caller, or `""` when it is unknown. It never reads a header by default, because any client can send `X-Forwarded-For`.
+
+`hyper.SocketPeers` reads the address from the socket. It asks the C library, so `package.blood` needs `ffi: Ffi {}`:
+
+```rust
+provide { std.sys.Host, std.os.Libc, TodosInMemory, Todos.App, hyper.SocketPeers } { hyper.serve(8080)? }
+```
+
+Behind a proxy, one more layer after `SocketPeers` says what to believe:
+
+| Layer | When |
+| --- | --- |
+| `hyper.TrustedProxies(1)` | One proxy in front of the app appends to `X-Forwarded-For`. Write the number of proxies. |
+| `hyper.TrustedHeader("CF-Connecting-IP")` | An edge always overwrites this header, and nobody reaches the app without it. |
+
+A wrong number of proxies lets a caller pick its own address. The socket gives IPv4 addresses only. Do not use `SocketPeers` on a server that speaks TLS itself: there it can name the wrong caller.
+
+`SocketPeers` turns off `io_uring` for the server, because `io_uring` does not pass the socket through a layer.
 
 ## More than one API
 

@@ -65,6 +65,8 @@ pub struct Field {
     pub default_json: str = "",
     /// An example as JSON, or `""`.
     pub example: str = "",
+    /// Another key that the codec reads for this field, or `""`.
+    pub alias: str = "",
 }
 
 @derive(Eq, Show)
@@ -136,7 +138,7 @@ pub fn Defs.close(mut d: Defs, name: str, move shape: Shape) {
 pub struct Issue {
     /// `items.0.title`, or `""` for the value itself.
     pub path: str,
-    /// `too_small`, `too_big`, `too_short`, `too_long`, `invalid_format`, `invalid_type`, `missing` or `invalid`.
+    /// `too_small`, `too_big`, `too_short`, `too_long`, `invalid_format`, `invalid_type`, `missing`, `unknown` or `invalid`.
     pub code: str,
     pub message: str,
 }

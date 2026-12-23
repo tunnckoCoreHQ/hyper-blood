@@ -202,8 +202,9 @@ priv fn ds_field_steps(s: std.meta.Schema, mut b: std.meta.Builder, u: DsUses, f
         let rules = ds_rules_expr(mut b, u, ds_rules(f)?)
         let default_json = std.meta.str_lit(mut b, ds_default_json(f))
         let example = std.meta.str_lit(mut b, std.meta.attr_str(f.attrs, "example", "")?)
+        let alias = std.meta.str_lit(mut b, std.meta.attr_str(f.attrs, "alias", "")?)
         let ty = ds_base(f)
-        out.push(quote { $(u.add_field)::<$(ty)>(mut $d, mut $fs, $name, $required, $doc, move $rules, $default_json, $example) })
+        out.push(quote { $(u.add_field)::<$(ty)>(mut $d, mut $fs, $name, $required, $doc, move $rules, $default_json, $example, $alias) })
     }
     out
 }

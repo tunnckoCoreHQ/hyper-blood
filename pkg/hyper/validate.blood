@@ -1,0 +1,153 @@
+/// Checks a JSON value against a description, without the Blood type. A decoder stops at the first
+/// thing it can't read; this walk names every broken place at once.
+namespace hyper
+
+/// The most issues that one answer lists, so that a long list of wrong items has a short answer.
+pub const MAX_ISSUES: u64 = 100
+
+/// Every way in which `value` breaks `ty`, empty when it fits. A path starts at the value itself
+/// (`items.0.title`). It lists [[MAX_ISSUES]] at most.
+pub fn validate(value: std.json.Value, ty: Type, defs: Defs) -> Vec<Issue> {
+    hyper.internal.validate_at(value, ty, Rules {}, defs, "")
+}
+
+/// [[validate]] with the rules of a parameter or a field, and paths that start with `place`.
+pub fn hyper.internal.validate_at(value: std.json.Value, ty: Type, rules: Rules, defs: Defs, place: str) -> Vec<Issue> {
+    let at: Vec<str> = if place.is_empty() { [] } else { [place.clone()] }
+    let out: Vec<Issue> = []
+    va_type(value, ty, rules, defs, mut at, mut out)
+    out
+}
+
+priv fn va_wrong(at: Vec<str>, expected: str, mut out: Vec<Issue>) {
+    out.push(issue(at, "invalid_type", "expected $expected"))
+}
+
+priv fn va_type(value: std.json.Value, ty: Type, rules: Rules, defs: Defs, mut at: Vec<str>, mut out: Vec<Issue>) {
+    if out.len() >= MAX_ISSUES { return }
+    match ty {
+        .Any => (),
+        .Nothing => { if !value.is_null() { va_wrong(at, "null", mut out) } },
+        .Bool => { if !value.is_bool() { va_wrong(at, "a bool", mut out) } },
+        .Int { bits, signed } => va_int(value, bits, signed, rules, at, mut out),
+        .Float { .. } => match value.as_f64() {
+            .Some(x) => Schema.check<f64>(x, rules, mut at, mut out),
+            .None => va_wrong(at, "a number", mut out),
+        },
+        .Text | .Bytes => match value.as_str() {
+            .Some(x) => Schema.check<str>(x, rules, mut at, mut out),
+            .None => va_wrong(at, "a string", mut out),
+        },
+        .List { item } => {
+            let .List { items } = value else { va_wrong(at, "a list", mut out); return }
+            check_count(items.len(), "items", rules, at, mut out)
+            for i in 0..items.len() {
+                hyper.internal.enter(mut at, "$i")
+                va_type(items[i], std.Box.view(item), Rules {}, defs, mut at, mut out)
+                hyper.internal.leave(mut at)
+                if out.len() >= MAX_ISSUES { return }
+            }
+        },
+        .Dict { value: inner } => {
+            let .Object { keys, values } = value else { va_wrong(at, "an object", mut out); return }
+            check_count(keys.len(), "entries", rules, at, mut out)
+            for i in 0..keys.len() {
+                hyper.internal.enter(mut at, keys[i])
+                va_type(values[i], std.Box.view(inner), Rules {}, defs, mut at, mut out)
+                hyper.internal.leave(mut at)
+                if out.len() >= MAX_ISSUES { return }
+            }
+        },
+        .Maybe { inner } => { if !value.is_null() { va_type(value, std.Box.view(inner), rules, defs, mut at, mut out) } },
+        .Ref { name } => {
+            for d in defs.items {
+                if d.name == name { va_shape(value, d.shape, rules, defs, mut at, mut out); return }
+            }
+        },
+    }
+}
+
+priv fn va_int(value: std.json.Value, bits: u8, signed: bool, rules: Rules, at: Vec<str>, mut out: Vec<Issue>) {
+    if signed {
+        let .Some(x) = value.as_i64() else { va_wrong(at, "an integer", mut out); return }
+        let edge: i64 = if bits >= 64 { std.i64.MAX } else { (1i64 << (bits.to_i64() - 1)) - 1 }
+        if x > edge || x < -edge - 1 { va_wrong(at, "an integer of $bits bits", mut out) } else { check_int(x, rules, at, mut out) }
+        return
+    }
+    let .Some(x) = value.as_u64() else { va_wrong(at, "an integer of 0 or more", mut out); return }
+    let edge: u64 = if bits >= 64 { std.u64.MAX } else { (1u64 << bits.to_u64()) - 1 }
+    if x > edge { va_wrong(at, "an integer of $bits bits", mut out) } else { check_int(saturate(x), rules, at, mut out) }
+}
+
+priv fn va_shape(value: std.json.Value, shape: Shape, rules: Rules, defs: Defs, mut at: Vec<str>, mut out: Vec<Issue>) {
+    match shape {
+        .Alias { ty } => va_type(value, ty, rules, defs, mut at, mut out),
+        .Object { fields, closed } => va_fields(value, fields, closed, "", defs, mut at, mut out),
+        .Choice { variants } => {
+            let .Some(x) = value.as_str() else { va_wrong(at, "a string", mut out); return }
+            if !variants.any({ v => v.name == x }) { va_choice(at, variants, mut out) }
+        },
+        .Union { tag, variants } => {
+            if tag.is_empty() { va_wrapped(value, variants, defs, mut at, mut out) } else { va_tagged(value, tag, variants, defs, mut at, mut out) }
+        },
+    }
+}
+
+priv fn va_choice(at: Vec<str>, variants: Vec<Variant>, mut out: Vec<Issue>) {
+    let names: Vec<str> = [v.name.clone() for v in variants]
+    out.push(issue(at, "invalid", "must be one of ${std.text.join(names, ", ")}"))
+}
+
+priv fn va_fields(value: std.json.Value, fields: Vec<Field>, closed: bool, tag: str, defs: Defs, mut at: Vec<str>, mut out: Vec<Issue>) {
+    let .Object { keys, .. } = value else { va_wrong(at, "an object", mut out); return }
+    for f in fields {
+        if out.len() >= MAX_ISSUES { return }
+        let given: Option<view std.json.Value> = value.get_view(f.name)
+        if given.is_none() && !f.alias.is_empty() { given = value.get_view(f.alias) }
+        hyper.internal.enter(mut at, f.name)
+        match given {
+            .Some(x) => va_type(x, f.ty, f.rules, defs, mut at, mut out),
+            .None => { if f.required { out.push(issue(at, "missing", "is required")) } },
+        }
+        hyper.internal.leave(mut at)
+    }
+    if !closed { return }
+    for i in 0..keys.len() {
+        if out.len() >= MAX_ISSUES { return }
+        if keys[i] == tag || fields.any({ f => f.name == keys[i] || (!f.alias.is_empty() && f.alias == keys[i]) }) { continue }
+        hyper.internal.enter(mut at, keys[i])
+        out.push(issue(at, "unknown", "is not a known field"))
+        hyper.internal.leave(mut at)
+    }
+}
+
+/// `{"type": "circle", "r": 1}`.
+priv fn va_tagged(value: std.json.Value, tag: str, variants: Vec<Variant>, defs: Defs, mut at: Vec<str>, mut out: Vec<Issue>) {
+    if !value.is_object() { va_wrong(at, "an object", mut out); return }
+    let name: Option<str> = match value.get_view(tag) { .Some(x) => x.as_str(), .None => .None }
+    for v in variants {
+        if name == .Some(v.name.clone()) { va_fields(value, v.fields, false, tag, defs, mut at, mut out); return }
+    }
+    hyper.internal.enter(mut at, tag)
+    if value.get_view(tag).is_none() { out.push(issue(at, "missing", "is required")) } else { va_choice(at, variants, mut out) }
+    hyper.internal.leave(mut at)
+}
+
+/// `"empty"`, or `{"circle": {"r": 1}}`.
+priv fn va_wrapped(value: std.json.Value, variants: Vec<Variant>, defs: Defs, mut at: Vec<str>, mut out: Vec<Issue>) {
+    if value.as_str() is .Some(name) {
+        if !variants.any({ v => v.name == name && v.fields.len() == 0 }) { va_choice(at, variants, mut out) }
+        return
+    }
+    let .Object { keys, values } = value else { va_wrong(at, "a string or an object", mut out); return }
+    if keys.len() != 1 { va_wrong(at, "an object with one key", mut out); return }
+    for v in variants {
+        if v.name == keys[0] {
+            hyper.internal.enter(mut at, keys[0])
+            va_fields(values[0], v.fields, false, "", defs, mut at, mut out)
+            hyper.internal.leave(mut at)
+            return
+        }
+    }
+    va_choice(at, variants, mut out)
+}

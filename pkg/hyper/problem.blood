@@ -21,8 +21,9 @@ pub fn problem(status: u16, code: str, detail: str, fix: str = "") -> http.Respo
     Problem { title: http.reason(status), status, detail: detail.clone(), code: code.clone(), fix: fix.clone() }.response()
 }
 
-/// `400 validation_failed` with each issue.
+/// `400 validation_failed` with each issue, [[MAX_ISSUES]] at most.
 pub fn invalid(move issues: Vec<Issue>) -> http.Response {
+    issues.truncate(MAX_ISSUES)
     Problem {
         title: "Bad Request", status: 400, detail: "The request does not match the schema.", code: "validation_failed",
         fix: "Correct the fields in `issues`.", issues,

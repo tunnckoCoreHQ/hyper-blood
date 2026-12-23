@@ -1,0 +1,116 @@
+/// The address of the caller. It comes from the socket, and from a header only when the app says
+/// which proxy it trusts: any client can send `X-Forwarded-For`, and a rate limit or an IP filter
+/// that believes it is open to everybody.
+namespace hyper
+
+/// The caller's IP address, or `""` when it is unknown. Without [[SocketPeers]] it is unknown.
+/// [[TrustedProxies]] and [[TrustedHeader]] say which header of a proxy to believe.
+pub fn client_ip(c: Ctx) -> str {
+    if !c.ip_header.is_empty() {
+        if c.header(c.ip_header) is .Some(given) {
+            let ip = ci_plain(given)
+            if !ip.is_empty() { return ip }
+        }
+        return ci_plain(c.peer)
+    }
+    if c.proxies > 0 {
+        let chain = ci_forwarded(c)
+        if chain.len() >= c.proxies {
+            let ip = ci_plain(chain[chain.len() - c.proxies])
+            if !ip.is_empty() { return ip }
+        }
+    }
+    ci_plain(c.peer)
+}
+
+/// `count` proxies stand in front of the app, and each one appends the address that it saw to
+/// `X-Forwarded-For`. The caller is the entry `count` places from the right. The caller itself
+/// wrote every entry further left. Put it after [[SocketPeers]] in `provide`.
+pub layer TrustedProxies(count: u64): App needs { App } {
+    fn handle(mut c: Ctx) -> http.Response { c.proxies = count; App.handle(mut c) }
+    ..
+}
+
+/// The edge in front of the app always overwrites the header `name`, such as `CF-Connecting-IP`,
+/// with the address of the caller. Only safe when nobody can reach the app without that edge.
+pub layer TrustedHeader(name: str): App needs { App } {
+    fn handle(mut c: Ctx) -> http.Response { c.ip_header = name.clone(); App.handle(mut c) }
+    ..
+}
+
+/// Every entry of every `X-Forwarded-For` line, from the left to the right. A proxy may add a line
+/// of its own instead of a longer first one, so the first line alone is the one that a caller wrote.
+priv fn ci_forwarded(c: Ctx) -> Vec<str> {
+    let rx: [u8] = c.req.rx.view_of()
+    let span = c.req.head.headers
+    let to: u64 = std.num.min<u64>(span.off.to_u64() + span.len.to_u64(), rx.len())
+    let out: Vec<str> = []
+    if span.off.to_u64() >= to { return out }
+    for line in std.text.from_utf8_lossy(rx[span.off.to_u64()..to]).split("\r\n") {
+        let colon: u64 = line.find(":") ?? continue
+        if !line[0..colon].eq_ignore_ascii_case("x-forwarded-for") { continue }
+        let entries: str = line[colon + 1..].clone()
+        for part in entries.split(",") { out.push(part.trim().clone()) }
+    }
+    out
+}
+
+/// `ip` in one spelling, or `""` when it is no address: a socket for both families writes an IPv4
+/// address as `::ffff:1.2.3.4`, and some proxies add the port.
+priv fn ci_plain(ip: str) -> str {
+    let low = std.text.ascii_lower_str(ip.trim())
+    if low.starts_with("::ffff:") && low.contains(".") { low = low[7..].clone() }
+    if low.contains(".") && low.contains(":") && !low.starts_with("[") { low = low[0..low.find(":") ?? low.len()].clone() }
+    if low.starts_with("[") { low = low[1..low.find("]") ?? low.len()].clone() }
+    if http.parse_ip(low).is_some() { low } else { "" }
+}
+
+/// Which socket the server works on. [[PeerNet]] notes it, and [[PeerApp]] asks for it.
+pub shareable service PeerSlot {
+    fn note(fd: i32)
+    fn current() -> i32
+}
+
+pub layer PeerSlot.Live: PeerSlot {
+    let seen: std.sync.Shared<std.sync.Atomic<i32>> = std.sync.Shared.new(std.sync.Atomic.new<i32>(-1))
+    fn note(fd: i32) { std.sync.Shared.with(seen, { a => a.store(fd, .Relaxed) }) }
+    fn current() -> i32 { std.sync.Shared.with(seen, { a => a.load(.Relaxed) }) }
+}
+
+/// The network of the server, which notes the socket of each read and write. The server reads or
+/// writes the socket of a request right before it answers that request, all on one thread.
+pub layer PeerNet: std.sys.Net needs { std.sys.Net, PeerSlot } {
+    fn recv_upto(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
+        PeerSlot.note(fd.borrow().raw_fd())
+        std.sys.Net.recv_upto(fd, mut into, max_bytes)?
+    }
+    fn send_from(fd: std.os.Fd, tx: std.bytes.Bytes, from: u64) -> u64 fails { std.sys.IoError } {
+        PeerSlot.note(fd.borrow().raw_fd())
+        std.sys.Net.send_from(fd, tx, from)?
+    }
+    /// `None` keeps the server on this layer: `io_uring` would read the sockets behind its back.
+    fn native_fd(_fd: std.os.Fd) -> Option<std.sys.NativeSocketFd> { .None }
+    ..
+}
+
+pub layer PeerApp: App needs { App, PeerSlot, std.os.Libc } {
+    fn handle(mut c: Ctx) -> http.Response {
+        let raw = PeerSlot.current()
+        if raw >= 0 {
+            let fd = std.os.from_raw(raw)
+            if (try std.os.peer_addr(fd)) is .Ok(bits) { c.peer = "${std.sys.Ipv4Addr.from_bits(bits)}" }
+            let _ = std.os.into_raw(move fd)
+        }
+        App.handle(mut c)
+    }
+    ..
+}
+
+/// The address of the socket for [[client_ip]]. It asks the C library, so the package of the app
+/// has `ffi: Ffi {}` and its `main` provides `std.os.Libc`:
+///
+///     provide { std.sys.Host, std.os.Libc, TodosInMemory, Todos.App, hyper.SocketPeers } { hyper.serve(8080)? }
+///
+/// It knows IPv4 addresses. A server that speaks TLS itself can answer from bytes that it already
+/// holds, so there it can name the wrong caller: put TLS in a proxy and use [[TrustedProxies]].
+pub bundle SocketPeers = { PeerSlot.Live, PeerNet, PeerApp }
