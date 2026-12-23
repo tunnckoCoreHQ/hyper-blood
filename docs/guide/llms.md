@@ -1,5 +1,4 @@
 ---
-title: llms.txt
 description: The API in Markdown for language models
 ---
 

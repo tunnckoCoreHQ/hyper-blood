@@ -1,5 +1,4 @@
 ---
-title: Benchmarks
 description: hyper-blood against Hyper for Bun and against pkg/http alone, with the command that repeats it
 ---
 

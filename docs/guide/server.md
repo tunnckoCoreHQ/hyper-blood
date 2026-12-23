@@ -1,5 +1,4 @@
 ---
-title: Run a server
 description: The address, the limits, a clean stop, and what every answer carries
 ---
 

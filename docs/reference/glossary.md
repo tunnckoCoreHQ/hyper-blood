@@ -1,5 +1,4 @@
 ---
-title: Glossary
 description: The terms of hyper-blood, one meaning each
 ---
 

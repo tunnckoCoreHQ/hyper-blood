@@ -1,5 +1,4 @@
 ---
-title: Rate limit
 description: How many requests a caller sends in a window of time
 ---
 

@@ -1,5 +1,4 @@
 ---
-title: Take the tokens of an OAuth provider
 description: Protect an API with access tokens, and tell clients where to sign in
 ---
 

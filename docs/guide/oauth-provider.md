@@ -1,5 +1,4 @@
 ---
-title: OAuth and OpenID provider
 description: Turn an app into an OAuth 2.1 server and an OpenID provider with hyper.oauth.provider
 ---
 

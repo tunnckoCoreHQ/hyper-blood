@@ -1,5 +1,4 @@
 ---
-title: HTTP plugins
 description: CORS, security headers, files, a proxy, compression, health probes, logs, traces and metrics, and the order to put them in
 ---
 

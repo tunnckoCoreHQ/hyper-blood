@@ -1,5 +1,4 @@
 ---
-title: Events and streams
 description: Server-sent events, and a body that is made while it is sent
 ---
 

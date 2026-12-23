@@ -1,5 +1,4 @@
 ---
-title: Typed clients
 description: A client for your API in the language of its caller, from the same definition as the server
 ---
 

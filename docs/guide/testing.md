@@ -1,5 +1,4 @@
 ---
-title: Test an API
 description: Requests in memory, assertions, a check against the spec, and a fuzzer
 ---
 

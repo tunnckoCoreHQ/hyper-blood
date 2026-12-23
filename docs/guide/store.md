@@ -1,5 +1,4 @@
 ---
-title: Store
 description: What plugins keep between requests, and the layer that holds it
 ---
 

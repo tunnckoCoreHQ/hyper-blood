@@ -1,5 +1,4 @@
 ---
-title: API keys and passwords
 description: Callers with an API key or with Basic authentication
 ---
 

@@ -1,5 +1,4 @@
 ---
-title: hyper-blood
 description: "A web framework for Blood. Write your API once. Get the rest: the server, OpenAPI, MCP tools, a CLI and typed clients"
 sidebar:
   label: Introduction
