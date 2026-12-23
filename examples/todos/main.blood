@@ -72,3 +72,7 @@ test "a new todo can be read back" {
         assert hyper.call(.Get, "/todos/2").status == 404
     }
 }
+
+test "the API keeps its spec" (seed: u64) {
+    provide { TodosInMemory, Todos.App } { hyper.testing.fuzz(seed).expect_clean() }
+}

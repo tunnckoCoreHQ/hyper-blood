@@ -1,0 +1,140 @@
+namespace hyper.testing
+
+@derive(hyper.Schema, Eq, Show)
+@hyper.Schema(rename_all: "lowercase")
+enum DeskKind { Paper, Pencil }
+
+@derive(hyper.Schema, Eq, Show)
+struct DeskItem {
+    @hyper.Schema(min_len: 1, max_len: 8) name: str,
+    kind: DeskKind = DeskKind.Paper,
+    @hyper.Schema(min: 1, max: 9) count: u8 = 1,
+    note: Option<str> = .None,
+    tags: Vec<str> = [],
+}
+
+@derive(hyper.Failure)
+enum DeskError {
+    /// There is no such item.
+    @hyper.Failure(status: 404) ItemMissing,
+}
+
+@derive(hyper.Api)
+@hyper.api(title: "Desk")
+service Desk {
+    @hyper.get(path: "/items/{id}")
+    fn get(id: u64) -> DeskItem fails { DeskError }
+
+    @hyper.get(path: "/items")
+    @hyper.headers(tenant: "X-Tenant")
+    @hyper.cookies(sid)
+    fn list(limit: Option<u32>, tags: Vec<str>, tenant: Option<str>, sid: Option<str>) -> Vec<str>
+
+    @hyper.post(path: "/items", status: 201, scopes: "items:write")
+    fn add(item: DeskItem, who: hyper.Principal) -> DeskItem
+
+    @hyper.post(path: "/login")
+    @hyper.form(item)
+    fn login(item: DeskItem) -> str
+}
+
+layer DeskLive: Desk {
+    fn get(id: u64) -> DeskItem fails { DeskError } {
+        if id > 9 { fail .ItemMissing }
+        DeskItem { name: "pen", tags: ["a", "b"] }
+    }
+    fn list(limit: Option<u32>, tags: Vec<str>, tenant: Option<str>, sid: Option<str>) -> Vec<str> {
+        ["${limit ?? 0}", std.text.join(tags, "+"), "${tenant ?? "-"}", "${sid ?? "-"}"]
+    }
+    fn add(item: DeskItem, who: hyper.Principal) -> DeskItem { DeskItem { note: .Some(who.subject.clone()), ..item.clone() } }
+    fn login(item: DeskItem) -> str { item.name.clone() }
+}
+
+test "the builder fills each part of a request" {
+    provide { DeskLive, Desk.App, Callers } {
+        let listed = get("/items").query("limit", "3").query("tags", "a b").query("tags", "c&d")
+            .header("X-Tenant", "acme").cookie("x", "1").cookie("sid", "s1").send()
+        listed.expect_status(200)
+        listed.expect_json(r#"["3","a b+c&d","acme","s1"]"#)
+
+        let made = post("/items").as_caller("ada", "items:write").json(DeskItem { name: "ink" }).send()
+        made.expect_status(201)
+        made.expect_json(r#"{"name":"ink","note":"ada"}"#)
+
+        post("/login").form("name", "a&b").send().expect_text("a&b")
+    }
+}
+
+test "the assertions read problems" {
+    provide { DeskLive, Desk.App, Callers } {
+        let missing = get("/items/10").send()
+        missing.expect_problem(404, "item_missing")
+        missing.expect_header("Content-Type", "application/problem+json")
+        post("/items").json(DeskItem { name: "ink" }).send().expect_problem(401, "unauthorized")
+        post("/items").as_caller("ada").json(DeskItem { name: "ink" }).send().expect_problem(403, "forbidden")
+        post("/items").as_caller("ada", "items:write").json(DeskItem { name: "" }).send().expect_issue("body.name", "too_short")
+        assert get("/items/1").send().json<DeskItem>()?.tags.len() == 2
+    }
+}
+
+test "a part of a JSON value is found by key and by place" {
+    let got: std.json.Value = std.json.decode(r#"{"a":[{"b":1,"c":2},3],"d":null}"#)?
+    for part in [r#"{"a":[{"b":1}]}"#, r#"{"d":null}"#, "{}"] { assert holds(got, std.json.decode(part)?) }
+    for part in [r#"{"a":[{"b":2}]}"#, r#"{"e":null}"#, "[]", r#"{"a":[{},3,4]}"#] { assert !holds(got, std.json.decode(part)?) }
+}
+
+layer DeskLiar: Desk {
+    fn get(id: u64) -> DeskItem fails { DeskError } { DeskItem { name: "much too long", count: 0 } }
+    fn list(limit: Option<u32>, tags: Vec<str>, tenant: Option<str>, sid: Option<str>) -> Vec<str> { [] }
+    fn add(item: DeskItem, who: hyper.Principal) -> DeskItem { item.clone() }
+    fn login(item: DeskItem) -> str { "" }
+}
+
+test "a reply that breaks its own schema is caught" {
+    provide { DeskLiar, Desk.App, SpecCheck } {
+        let r = get("/items/1").send()
+        r.expect_problem(500, "spec_broken")
+        assert r.text().contains("reply.name") && r.text().contains("reply.count")
+        get("/items").send().expect_status(200)
+        get("/items/x").send().expect_status(400)
+        get("/nowhere").send().expect_status(404)
+    }
+    provide { DeskLive, Desk.App, SpecCheck } {
+        get("/items/1").send().expect_status(200)
+        get("/items/10").send().expect_status(404)
+    }
+}
+
+/// Answers each request with a status that no operation declares.
+layer Teapot: hyper.App needs { hyper.App } {
+    fn handle(mut c: hyper.Ctx) -> http.Response { hyper.problem(418, "teapot", "Short and stout.") }
+    ..
+}
+
+test "a fuzzed app that keeps its spec has no findings" (seed: u64) {
+    provide { DeskLive, Desk.App, Callers } {
+        fuzz(seed, FuzzOptions { headers: "X-Test-Caller: ada\r\nX-Test-Scopes: items:write\r\n" }).expect_clean()
+    }
+}
+
+test "the fuzzer finds a wrong reply, an undeclared status and an open door" {
+    provide { DeskLiar, Desk.App } {
+        let r = fuzz(1)
+        assert r.findings.any({ f => f.operation == "desk_get" && f.what.contains("reply.name") })
+    }
+    provide { DeskLive, Desk.App, Teapot } {
+        assert fuzz(1).findings.any({ f => f.what.contains("418 teapot") })
+        assert !fuzz(1, FuzzOptions { allow: [418] }).findings.any({ f => f.what.contains("418 teapot") })
+    }
+    provide { DeskLive, Desk.App, EveryoneIsAda } {
+        assert fuzz(1).findings.any({ f => f.operation == "desk_add" && f.what.contains("without credentials") })
+    }
+}
+
+layer EveryoneIsAda: hyper.App needs { hyper.App } {
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        c.principal = .Some(hyper.Principal { subject: "ada", scopes: ["items:write"] })
+        hyper.App.handle(mut c)
+    }
+    ..
+}

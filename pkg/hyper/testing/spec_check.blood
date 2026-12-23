@@ -1,0 +1,64 @@
+/// Whether a reply is one that the spec promises.
+namespace hyper.testing
+
+/// What is wrong with `answer` as a reply of the operation `e`: its status, its media type, its
+/// body or its problem code. Empty when the spec allows the reply.
+pub fn breaches(s: hyper.Spec, e: hyper.Endpoint, answer: http.Response) -> Vec<str> {
+    if answer.status == e.status { return reply_breaches(s, e, answer) }
+    if answer.status < 400 { return ["the status ${answer.status} is not ${e.status}, the status of the operation"] }
+
+    let read = try std.json.decode_bytes<hyper.Problem>(answer.body.as_bytes())
+    let .Ok(p) = read else { return ["the failure ${answer.status} is not a problem document"] }
+    if p.status != answer.status { return ["the problem says ${p.status} and the response ${answer.status}"] }
+    if e.failures.any({ f => f.status == answer.status && f.code == p.code }) || is_own(e, answer.status, p.code) { return [] }
+    ["the spec has no failure ${answer.status} ${p.code} for this operation"]
+}
+
+/// The refusals that Hyper answers by itself, so no operation declares them.
+priv fn is_own(e: hyper.Endpoint, status: u16, code: str) -> bool {
+    match code {
+        "validation_failed" => status == 400,
+        "invalid_json" | "json_too_deep" => status == 400 && e.body.media == "application/json",
+        "unauthorized" => status == 401 && e.auth,
+        "forbidden" => status == 403 && e.scopes.len() > 0,
+        "unsupported_media_type" => status == 415 && !e.body.media.is_empty(),
+        _ => false,
+    }
+}
+
+priv fn reply_breaches(s: hyper.Spec, e: hyper.Endpoint, answer: http.Response) -> Vec<str> {
+    let media = e.reply.media
+    let raw = answer.body.as_bytes()
+    if media == "*/*" { return [] }
+    if media.is_empty() { return if raw.len() == 0 { [] } else { ["the spec has no body, and the reply has one"] } }
+
+    let given = answer.content_type[0..answer.content_type.find(";") ?? answer.content_type.len()].trim()
+    if given != media && !(given.is_empty() && media == "text/plain") {
+        return ["the reply is $given, and the spec says $media"]
+    }
+    if media != "application/json" { return [] }
+
+    let value = try std.json.decode_bytes<std.json.Value>(raw)
+    let .Ok(v) = value else { return ["the reply is not JSON"] }
+    [issue_text(i) for i in hyper.validate(v, e.reply.ty, s.defs)]
+}
+
+priv fn issue_text(i: hyper.Issue) -> str {
+    if i.path.is_empty() { "reply ${i.message}" } else { "reply.${i.path} ${i.message}" }
+}
+
+/// Turns each reply that breaks the spec into the problem `500 spec_broken`, so any test that
+/// reads the status sees it. Put it right after the API: a plugin after it may add its own statuses.
+///
+///     provide { TodosInMemory, Todos.App, hyper.testing.SpecCheck } { .. }
+pub layer SpecCheck: hyper.App needs { hyper.App } {
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        let answer = hyper.App.handle(mut c)
+        let s = hyper.App.spec()
+        let .Some(e) = s.by_route(c.route()) else { return answer }
+        let wrong = breaches(s, e, answer)
+        if wrong.is_empty() { return answer }
+        hyper.problem(500, "spec_broken", "${e.id()}: ${std.text.join(wrong, "; ")}")
+    }
+    ..
+}

@@ -154,7 +154,7 @@ provide { std.sys.Host, TodosInMemory, HealthLive, Todos.App, Health.Mount("/ops
 
 ## Test it
 
-`hyper.call` answers a request in memory, through every plugin:
+`hyper.call` answers a request in memory, through every plugin. [Test an API](testing.md) has the builder, the assertions and the fuzzer.
 
 ```rust
 test "a missing todo is a 404" {

@@ -1,0 +1,76 @@
+/// The reply to a test request. Each `expect_` fails the test with the request, what it wanted and
+/// the reply it got.
+namespace hyper.testing
+
+pub struct Reply {
+    pub response: http.Response,
+    /// The method and the target, for the messages.
+    priv asked: str,
+}
+
+pub fn Reply.status(r: Reply) -> u16 { r.response.status }
+pub fn Reply.header(r: Reply, name: str) -> Option<str> { r.response.header(name) }
+pub fn Reply.text(r: Reply) -> str { std.bytes.to_str(r.response.body.as_bytes()) ?? "" }
+pub fn Reply.json<T: std.Json>(r: Reply) -> T fails { std.json.Bad } { std.json.decode_bytes<T>(r.response.body.as_bytes())? }
+
+priv fn unmet(r: Reply, want: str) -> str {
+    let body = r.text()
+    let end = body.floor_char_boundary(std.num.min(body.len(), 2000))
+    "${r.asked}: expected $want, got ${r.response.status}: ${body[0..end]}"
+}
+
+pub fn Reply.expect_status(r: Reply, status: u16) needs { std.test.Asserts } {
+    std.test.assert_msg(r.response.status == status, unmet(r, "the status $status"))
+}
+
+pub fn Reply.expect_header(r: Reply, name: str, value: str) needs { std.test.Asserts } {
+    let got = r.response.header(name)
+    std.test.assert_msg(got == .Some(value.clone()), unmet(r, "the header $name: $value, not ${got ?? "none"}"))
+}
+
+pub fn Reply.expect_text(r: Reply, text: str) needs { std.test.Asserts } {
+    std.test.assert_msg(r.text() == text, unmet(r, "the text $text"))
+}
+
+/// The JSON body holds `part`: each key of an object, and each item of a list in its place.
+pub fn Reply.expect_json(r: Reply, part: str) needs { std.test.Asserts } {
+    let want = try std.json.decode<std.json.Value>(part)
+    let got = try r.json<std.json.Value>()
+    std.test.assert_msg(want is .Ok(w) && got is .Ok(g) && holds(g, w), unmet(r, "JSON with $part"))
+}
+
+/// The reply is a problem with this status and code.
+pub fn Reply.expect_problem(r: Reply, status: u16, code: str) needs { std.test.Asserts } {
+    let got = try r.json<hyper.Problem>()
+    std.test.assert_msg(r.response.status == status && got is .Ok(p) && p.code == code, unmet(r, "the problem $status $code"))
+}
+
+/// The reply is `400 validation_failed` with an issue at `path`, such as `body.title`.
+pub fn Reply.expect_issue(r: Reply, path: str, code: str) needs { std.test.Asserts } {
+    let got = try r.json<hyper.Problem>()
+    let found: bool = match got {
+        .Ok(p) => p.issues.any({ i => i.path == path && i.code == code }),
+        .Err(_) => false,
+    }
+    std.test.assert_msg(r.response.status == 400 && found, unmet(r, "the issue $code at $path"))
+}
+
+priv fn holds(got: std.json.Value, want: std.json.Value) -> bool {
+    match want {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let .Some(inner) = got.get_view(keys[i]) else { return false }
+                if !holds(inner, values[i]) { return false }
+            }
+            got.is_object()
+        },
+        .List { items } => {
+            for i in 0..items.len() {
+                let .Some(inner) = got.at_view(i) else { return false }
+                if !holds(inner, items[i]) { return false }
+            }
+            got.is_array()
+        },
+        _ => got == want,
+    }
+}
