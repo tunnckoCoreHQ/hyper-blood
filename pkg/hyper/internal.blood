@@ -55,6 +55,10 @@ pub fn enter(mut at: Vec<str>, key: str) { at.push(key.clone()) }
 @inline
 pub fn leave(mut at: Vec<str>) { let _ = at.pop() ?? "" }
 
+pub fn need_check(ok: bool, message: str, mut at: Vec<str>, mut out: Vec<hyper.Issue>) {
+    if !ok { out.push(hyper.issue(at, "invalid", message)) }
+}
+
 pub fn count_chars(x: str) -> u64 {
     let n: u64 = 0
     for b in std.bytes.of_str(x) {

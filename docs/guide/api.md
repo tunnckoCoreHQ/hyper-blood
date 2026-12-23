@@ -54,6 +54,23 @@ pub struct NewTodo {
 
 The rules are `min`, `max`, `min_len`, `max_len`, `pattern` and `format`. The formats `email`, `uuid`, `uri`, `date`, `date-time`, `ipv4` and `hostname` are checked. A refined type, such as `type Port = u16 where 1 <= self && self <= 65535`, works for a field and for a parameter.
 
+A rule that these cannot say is a function. `message` is what the caller reads:
+
+```rust
+fn is_sku(x: str) -> bool { if SKU is .Some(m) { regex.is_match(m, x) } else { false } }
+
+@hyper.Schema(valid: is_sku, message: "must look like ab-12") pub sku: str,
+```
+
+`pattern` compiles its expression on each check. On a busy route, use a function with a matcher in a `const`, which Blood compiles at build time:
+
+```rust
+const SKU: Option<regex.Matcher> = sku()
+fn sku() -> Option<regex.Matcher> { (try regex.Matcher.compile("^[a-z]+-[0-9]{2,4}$", regex.CompileOptions {})).ok() }
+```
+
+A `pattern` that is no regular expression stops the build. The outputs describe `pattern`, and they do not know a function.
+
 Input that breaks a rule gets `400` with the code `validation_failed`. It lists every issue at once, 100 at most, and each one names its place:
 
 ```json

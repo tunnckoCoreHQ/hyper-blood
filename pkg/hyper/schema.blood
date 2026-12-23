@@ -11,6 +11,9 @@
 ///
 /// A refined type (`type Port = u16 where 1 <= self && self <= 65535`) works as a field too: its
 /// rule is checked while the JSON is read, and simple bounds in it reach the description.
+///
+/// `valid: is_sku` names a function `fn is_sku(x: str) -> bool` for a rule that the others can't say.
+/// `pattern` compiles its expression on each check. A function with a `const` matcher does not.
 namespace hyper
 
 /// The wire type of a value.
@@ -163,6 +166,8 @@ pub struct SchemaAttrs {
     pub format: str = "",
     /// An example as JSON: `example: "\"milk\""`.
     pub example: str = "",
+    /// What the caller reads when the field's own `valid: f` answers `false`.
+    pub message: str = "",
     /// The name of the type in the outputs, on a header only.
     pub name: str = "",
 }
@@ -177,7 +182,7 @@ pub struct SchemaAttrs {
         std.json.put_raw_or_null, std.Default, std.Option, std.Map.len, std.Vec,
         Type, Rules, Field, Variant, Defs, Issue,
         hyper.internal.opened, hyper.internal.name_of, hyper.internal.fields, hyper.internal.variants, hyper.internal.add_field, hyper.internal.add_variant,
-        hyper.internal.close_object, hyper.internal.close_enum, hyper.internal.ref_to, hyper.internal.rules, hyper.internal.enter, hyper.internal.leave,
+        hyper.internal.close_object, hyper.internal.close_enum, hyper.internal.ref_to, hyper.internal.rules, hyper.internal.enter, hyper.internal.leave, hyper.internal.need_check,
     ],
 )
 pub trait Schema {
@@ -187,6 +192,8 @@ pub trait Schema {
     fn is_text() -> bool
     /// Adds an issue to `out` for each rule that `x` breaks. `at` is the path to `x`.
     fn check(x: Self, rules: Rules, mut at: Vec<str>, mut out: Vec<Issue>)
+    /// The rule that `@hyper.Schema(valid: f)` on a field replaces. It is `true` for every type.
+    fn valid(x: Self) -> bool
 }
 
 /// The issues of `x`, empty when it keeps every rule.
@@ -223,41 +230,49 @@ priv fn saturate(x: u64) -> i64 {
 }
 
 impl Schema for bool {
+    fn valid(_x: Self) -> bool { true }
     fn is_text() -> bool { false }
     fn describe(mut _defs: Defs) -> Type { .Bool }
     fn check(_x: Self, _rules: Rules, mut _at: Vec<str>, mut _out: Vec<Issue>) {}
 }
 impl Schema for u8 {
+    fn valid(_x: Self) -> bool { true }
     fn is_text() -> bool { false }
     fn describe(mut _defs: Defs) -> Type { .Int { bits: 8, signed: false } }
     fn check(x: Self, rules: Rules, mut at: Vec<str>, mut out: Vec<Issue>) { check_int(x.to_i64(), rules, at, mut out) }
 }
 impl Schema for u16 {
+    fn valid(_x: Self) -> bool { true }
     fn is_text() -> bool { false }
     fn describe(mut _defs: Defs) -> Type { .Int { bits: 16, signed: false } }
     fn check(x: Self, rules: Rules, mut at: Vec<str>, mut out: Vec<Issue>) { check_int(x.to_i64(), rules, at, mut out) }
 }
 impl Schema for u32 {
+    fn valid(_x: Self) -> bool { true }
     fn is_text() -> bool { false }
     fn describe(mut _defs: Defs) -> Type { .Int { bits: 32, signed: false } }
     fn check(x: Self, rules: Rules, mut at: Vec<str>, mut out: Vec<Issue>) { check_int(x.to_i64(), rules, at, mut out) }
 }
 impl Schema for u64 {
+    fn valid(_x: Self) -> bool { true }
     fn is_text() -> bool { false }
     fn describe(mut _defs: Defs) -> Type { .Int { bits: 64, signed: false } }
     fn check(x: Self, rules: Rules, mut at: Vec<str>, mut out: Vec<Issue>) { check_int(saturate(x), rules, at, mut out) }
 }
 impl Schema for i32 {
+    fn valid(_x: Self) -> bool { true }
     fn is_text() -> bool { false }
     fn describe(mut _defs: Defs) -> Type { .Int { bits: 32, signed: true } }
     fn check(x: Self, rules: Rules, mut at: Vec<str>, mut out: Vec<Issue>) { check_int(x.to_i64(), rules, at, mut out) }
 }
 impl Schema for i64 {
+    fn valid(_x: Self) -> bool { true }
     fn is_text() -> bool { false }
     fn describe(mut _defs: Defs) -> Type { .Int { bits: 64, signed: true } }
     fn check(x: Self, rules: Rules, mut at: Vec<str>, mut out: Vec<Issue>) { check_int(x, rules, at, mut out) }
 }
 impl Schema for f64 {
+    fn valid(_x: Self) -> bool { true }
     fn is_text() -> bool { false }
     fn describe(mut _defs: Defs) -> Type { .Float { bits: 64 } }
     fn check(x: Self, rules: Rules, mut at: Vec<str>, mut out: Vec<Issue>) {
@@ -266,6 +281,7 @@ impl Schema for f64 {
     }
 }
 impl Schema for str {
+    fn valid(_x: Self) -> bool { true }
     fn is_text() -> bool { true }
     fn describe(mut _defs: Defs) -> Type { .Text }
     fn check(x: Self, rules: Rules, mut at: Vec<str>, mut out: Vec<Issue>) {
@@ -281,11 +297,13 @@ impl Schema for str {
     }
 }
 impl Schema for std.json.Value {
+    fn valid(_x: Self) -> bool { true }
     fn is_text() -> bool { false }
     fn describe(mut _defs: Defs) -> Type { .Any }
     fn check(_x: Self, _rules: Rules, mut _at: Vec<str>, mut _out: Vec<Issue>) {}
 }
 impl<T: Schema> Schema for Option<T> {
+    fn valid(_x: Self) -> bool { true }
     fn is_text() -> bool { T.is_text() }
     fn describe(mut defs: Defs) -> Type { .Maybe { inner: Box.new(T.describe(mut defs)) } }
     fn check(x: Self, rules: Rules, mut at: Vec<str>, mut out: Vec<Issue>) {
@@ -293,6 +311,7 @@ impl<T: Schema> Schema for Option<T> {
     }
 }
 impl<T: Schema> Schema for Vec<T> {
+    fn valid(_x: Self) -> bool { true }
     fn is_text() -> bool { false }
     fn describe(mut defs: Defs) -> Type { .List { item: Box.new(T.describe(mut defs)) } }
     fn check(x: Self, rules: Rules, mut at: Vec<str>, mut out: Vec<Issue>) {
@@ -305,6 +324,7 @@ impl<T: Schema> Schema for Vec<T> {
     }
 }
 impl<T: Schema> Schema for Map<str, T> {
+    fn valid(_x: Self) -> bool { true }
     fn is_text() -> bool { false }
     fn describe(mut defs: Defs) -> Type { .Dict { value: Box.new(T.describe(mut defs)) } }
     fn check(x: Self, rules: Rules, mut at: Vec<str>, mut out: Vec<Issue>) {
