@@ -129,7 +129,7 @@ The reason goes to `std.Log`, without tokens, codes or secrets.
 
 ## Limits
 
-- `http.Client.Host` reaches only public addresses over HTTPS. For a provider on your machine, see `examples/oauth`.
+- `http.Client.Host` reaches only public addresses over HTTPS. For a provider on your machine, see `examples/oauth`. Its `run.sh` also starts a provider.
 - An ID token with a shared secret (`HS256`), encrypted tokens, and a signed answer of UserInfo are not supported.
 - `keep_tokens` writes the tokens into the store as they are. Protect the store as you protect passwords.
 - The store holds the sign-ins on their way and the marks of the back-channel logout. `hyper.store.Memory` drops entries when it is full.

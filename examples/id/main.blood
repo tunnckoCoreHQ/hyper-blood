@@ -1,9 +1,14 @@
 /// An OpenID provider with one API behind it. It is a demo: the only password is `demo`.
 ///
-///     ID_KEYS="$(cat ed25519.jwk)" blood run id.main
+///     blood run id.main
+///
+/// It signs with a new key at each start. A real provider reads its keys, here from `ID_KEYS`, one private
+/// JWK for each line. The app in `examples/oauth` signs people in here: `examples/oauth/run.sh` starts both.
 namespace id
 
-const ISSUER: str = "http://localhost:8080"
+const ISSUER: str = "http://localhost:4000"
+/// The app in `examples/oauth`.
+const APP: str = "http://localhost:8080"
 
 @derive(hyper.Api)
 @hyper.api(title: "Notes", version: "1.0.0")
@@ -80,19 +85,16 @@ priv fn login_address(to: str) -> str {
 
 priv fn clients() -> Vec<hyper.oauth.provider.Client> {
     [
-        hyper.oauth.provider.Client { id: "web", name: "Web app", redirect_uris: ["http://localhost:3000/cb"], auth: .Secret, secret_hash: hyper.oauth.provider.hash_secret("not-a-secret-because-it-is-in-the-repo"), id_token_alg: "RS256" },
+        hyper.oauth.provider.Client { id: "web", name: "Web app", redirect_uris: ["$APP/auth/id/callback"], auth: .Secret, secret_hash: hyper.oauth.provider.hash_secret("not-a-secret-because-it-is-in-the-repo"), sign_out_uris: ["$APP/"] },
         hyper.oauth.provider.Client { id: "cli", name: "Tool", redirect_uris: ["http://127.0.0.1/cb"] },
     ]
 }
 
-pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict, hyper.BadConfig, hyper.store.Unavailable } {
+pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict, hyper.BadConfig, hyper.store.Unavailable, hyper.jose.Error, std.os.Errno } {
     let keys = provide { std.sys.Host } { std.sys.Env.var("ID_KEYS") ?? "" }
-    if keys.is_empty() {
-        provide { std.sys.Host } { std.sys.Stdio.eprintln("Set ID_KEYS to one private JWK per line.") }
-        return 1
-    }
+    if keys.is_empty() { keys = provide { std.sys.Host } { hyper.jose.generate_jwk(.ES256)? } }
     let signing: Vec<str> = [k.clone() for k in keys.lines() if !k.is_empty()]
-    let config = hyper.oauth.provider.Config { issuer: ISSUER, scopes: ["openid", "email", "offline_access", "notes"], resources: ["$ISSUER/api"] }
+    let config = hyper.oauth.provider.Config { issuer: ISSUER, scopes: ["openid", "email", "offline_access", "notes", "notes:read"], resources: ["$ISSUER/api", APP.clone()] }
     provide {
         std.sys.Host
         std.os.Libc
@@ -109,7 +111,7 @@ pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict, hyper.BadConfig
         hyper.SocketPeers
     } {
         std.sys.Stdio.eprintln("$ISSUER/.well-known/openid-configuration")
-        hyper.serve(8080)?
+        hyper.serve(4000)?
     }
     0
 }

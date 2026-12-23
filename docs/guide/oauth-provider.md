@@ -9,7 +9,7 @@ The plugin `hyper.oauth.provider.Provider` adds the endpoints of an OAuth 2.1 se
 
 > **Warning.** The cryptography of Blood is unaudited, and so is this package. Do not protect real accounts with it.
 
-The app in `examples/id` runs as it is, with a sign-in page and one API.
+The app in `examples/id` runs as it is, with a sign-in page and one API. The script `examples/oauth/run.sh` starts it together with an app that signs people in there, so you can click through the whole flow at `http://localhost:8080`.
 
 ```rust
 provide {
