@@ -38,6 +38,8 @@ pub struct Metadata {
     pub backchannel_logout_supported: bool = false,
     pub backchannel_logout_session_supported: bool = false,
     pub client_id_metadata_document_supported: bool = false,
+    /// `true` when it is left out, as OpenID Connect Discovery §3 says.
+    pub request_uri_parameter_supported: bool = true,
 }
 
 /// Why a metadata document is refused.

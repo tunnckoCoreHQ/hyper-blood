@@ -1,0 +1,262 @@
+/// One sign-in of one person at one client, and the tokens that come from it. A grant is one entry
+/// of the store, and each step replaces it in one move. So a code or a refresh token works once,
+/// also when two requests race, and the end of the grant ends every token of it.
+namespace hyper.oauth.provider
+
+@derive(std.Json)
+struct Grant {
+    client: str,
+    /// The account at the app. Empty for `client_credentials`.
+    subject: str = "",
+    /// The subject that the client sees.
+    sub: str,
+    scope: str = "",
+    resources: Vec<str> = [],
+    auth_time: i64 = 0,
+    acr: str = "",
+    amr: Vec<str> = [],
+    nonce: str = "",
+    redirect_uri: str = "",
+    challenge: str = "",
+    /// The hash of the code. A code that was used keeps it, so that a second use is seen.
+    code: str = "",
+    used: bool = false,
+    /// The hashes of the two halves of the refresh token. The family stays, and the turn changes.
+    family: str = "",
+    turn: str = "",
+    /// When the first token was made, and when the refresh token ends.
+    started: i64 = 0,
+    until: i64 = 0,
+}
+
+priv fn grant_key(id: str) -> str { "oauth:grant:$id" }
+
+priv fn invalid_grant() -> hyper.oauth.Error { hyper.oauth.Error.new("invalid_grant", "The code or the token is wrong, was used, or has expired.") }
+
+/// A grant as it is in the store. `kept` is what [[replace]] compares.
+struct Held { id: str, kept: str, grant: Grant }
+
+priv fn load_grant(id: str) -> Option<Held> needs { hyper.store.Store } fails { hyper.store.Unavailable } {
+    if id.is_empty() || id.len() > 64 { return .None }
+    let .Some(kept) = hyper.store.Store.get(grant_key(id))? else { return .None }
+    let read = try std.json.decode<Grant>(kept)
+    let .Ok(grant) = read else { return .None }
+    .Some(Held { id: id.clone(), kept, grant })
+}
+
+priv fn end_grant(id: str) needs { hyper.store.Store } fails { hyper.store.Unavailable } { let _ = hyper.store.Store.delete(grant_key(id))? }
+
+/// Writes the next state. When another request was faster, the same code or token came twice, and
+/// that ends the grant.
+priv fn replace(h: Held, seconds: i64) needs { hyper.store.Store } fails { hyper.oauth.Error, hyper.store.Unavailable } {
+    let ttl: u64 = std.num.max<i64>(seconds, 1).to_u64() * 1000
+    if !hyper.store.Store.swap(grant_key(h.id), .Some(h.kept.clone()), std.json.encode(h.grant), ttl)? {
+        end_grant(h.id)?
+        fail invalid_grant()
+    }
+}
+
+/// Whether the client gets a refresh token: when it may use one, and when an OpenID request asks
+/// for `offline_access`.
+priv fn refreshable(client: Client, scope: str) -> bool {
+    let all = words(scope)
+    client.grants.contains("refresh_token") && (all.contains("offline_access") || !all.contains("openid"))
+}
+
+/// Keeps `g` for a minute and gives its code.
+priv fn issue_code(move g: Grant) -> str needs { Parts } fails { std.os.Errno, hyper.store.Unavailable } {
+    let (id, secret) = (hyper.oauth.random_text(16)?, hyper.oauth.random_text(32)?)
+    g.code = hyper.oauth.digest(secret)
+    hyper.store.Store.set(grant_key(id), std.json.encode(g), CODE_MS)?
+    "$id.$secret"
+}
+priv const CODE_MS: u64 = 60_000
+
+/// The tokens of one answer of the token endpoint.
+struct Minted { access: str, refresh: str = "", id_token: str = "", scope: str }
+
+/// How long the store keeps a grant: for its refresh token, and at least for its access token.
+fn Held.keep(h: Held, s: Site, now: i64) -> i64 { std.num.max<i64>(h.grant.until - now, s.config.access_seconds.to_i64()) + 60 }
+
+/// Makes the next refresh token in `h`. The caller then calls [[replace]].
+priv fn turn(s: Site, mut h: Held, family: str, now: i64) -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let next = hyper.oauth.random_text(32)?
+    h.grant.turn = hyper.oauth.digest(next)
+    h.grant.until = std.num.min<i64>(now + s.config.refresh_seconds.to_i64(), h.grant.started + s.config.grant_seconds.to_i64())
+    "${h.id}.$family.$next"
+}
+
+priv fn account_claims(g: Grant) -> str needs { Accounts } fails { hyper.oauth.Error } {
+    match Accounts.claims(g.subject, words(g.scope)) { .Some(x) => x, .None => fail invalid_grant() }
+}
+
+/// Changes a code into tokens. A code that comes twice ends the tokens of the first time.
+priv fn redeem(s: Site, client: Client, f: hyper.oauth.Params) -> Minted needs { Parts } fails { hyper.oauth.Error, hyper.store.Unavailable, std.os.Errno, hyper.jose.Error } {
+    let parts = f.need("code")?.split(".")
+    if parts.len() != 2 { fail invalid_grant() }
+    let .Some(h) = load_grant(parts[0])? else { fail invalid_grant() }
+    if h.grant.client != client.id || !fits(parts[1], h.grant.code) { fail invalid_grant() }
+    if h.grant.used {
+        end_grant(h.id)?
+        fail invalid_grant()
+    }
+
+    // The code is real, so from here on a mistake uses it up.
+    let redirect = said(f, "redirect_uri")
+    let verifier = said(f, "code_verifier")
+    if (!redirect.is_empty() && redirect != h.grant.redirect_uri) || !hyper.oauth.challenge_fits(verifier, h.grant.challenge) {
+        end_grant(h.id)?
+        fail invalid_grant()
+    }
+
+    let now = hyper.jose.now()
+    h.grant.used = true
+    h.grant.started = now
+    h.grant.until = now
+    let refresh: str = ""
+    if refreshable(client, h.grant.scope) {
+        let family = hyper.oauth.random_text(32)?
+        h.grant.family = hyper.oauth.digest(family)
+        refresh = turn(s, mut h, family, now)?
+    }
+    replace(h, h.keep(s, now))?
+    mint(s, client, h, h.grant.scope, f, refresh, now)?
+}
+
+/// Changes a refresh token into new tokens. An old one of the same family ends the family: either
+/// the client or a thief has a copy, and nobody can say who (RFC 9700 §4.14.2).
+priv fn rotate(s: Site, client: Client, f: hyper.oauth.Params) -> Minted needs { Parts } fails { hyper.oauth.Error, hyper.store.Unavailable, std.os.Errno, hyper.jose.Error } {
+    let parts = f.need("refresh_token")?.split(".")
+    if parts.len() != 3 { fail invalid_grant() }
+    let .Some(h) = load_grant(parts[0])? else { fail invalid_grant() }
+    if h.grant.client != client.id || !fits(parts[1], h.grant.family) { fail invalid_grant() }
+    let now = hyper.jose.now()
+    if !fits(parts[2], h.grant.turn) || h.grant.until <= now {
+        end_grant(h.id)?
+        fail invalid_grant()
+    }
+
+    let scope = h.grant.scope.clone()
+    let asked = words(said(f, "scope"))
+    if !asked.is_empty() {
+        let had = words(scope)
+        if asked.any({ x => !had.contains(x) }) { fail hyper.oauth.Error.new("invalid_scope", "The refresh token has fewer scopes.") }
+        scope = std.text.join(asked, " ")
+    }
+    // A wrong resource must not use up the token.
+    let _ = audience(s, h.grant, f)?
+
+    let refresh = turn(s, mut h, parts[1], now)?
+    replace(h, h.keep(s, now))?
+    mint(s, client, h, scope, f, refresh, now)?
+}
+
+/// Tokens for the client itself.
+priv fn own_tokens(s: Site, client: Client, f: hyper.oauth.Params) -> Minted needs { Parts } fails { hyper.oauth.Error, hyper.store.Unavailable, std.os.Errno, hyper.jose.Error } {
+    if client.auth is .None { fail hyper.oauth.Error.new("unauthorized_client", "A public client cannot use client_credentials.") }
+    let own = client.scopes.filter { x => x != "openid" && x != "offline_access" }
+    let asked = words(said(f, "scope"))
+    if asked.any({ x => !own.contains(x) }) { fail hyper.oauth.Error.new("invalid_scope", "The client cannot get this scope.") }
+    let scope = std.text.join(if asked.is_empty() { own.clone() } else { asked.clone() }, " ")
+
+    let now = hyper.jose.now()
+    let resources = wanted_resources(s, f)?
+    let h = Held { id: hyper.oauth.random_text(16)?, kept: "", grant: Grant { client: client.id.clone(), sub: client.id.clone(), scope: scope.clone(), resources, started: now, until: now } }
+    hyper.store.Store.set(grant_key(h.id), std.json.encode(h.grant), h.keep(s, now).to_u64() * 1000)?
+    Minted { access: access_token(s, h, scope, audience(s, h.grant, f)?, now)?, scope }
+}
+
+// ── Tokens ──────────────────────────────────────────────────────────────────────────────────
+
+priv fn wanted_resources(s: Site, f: hyper.oauth.Params) -> Vec<str> fails { hyper.oauth.Error } {
+    let out: Vec<str> = []
+    for r in f.all("resource") {
+        if !s.config.resources.contains(r) { fail hyper.oauth.Error.new("invalid_target", "There is no such resource here.") }
+        if !out.contains(r) { out.push(r.clone()) }
+    }
+    out
+}
+
+/// Who a token is for. The request picks from the resources of the grant. An OpenID grant can also
+/// pick the issuer, for the userinfo endpoint. Without a pick, the token is for every resource of
+/// the grant, or for the issuer when there is none.
+priv fn audience(s: Site, g: Grant, f: hyper.oauth.Params) -> Vec<str> fails { hyper.oauth.Error } {
+    let asked = f.all("resource")
+    if asked.is_empty() { return if g.resources.is_empty() { [s.config.issuer.clone()] } else { g.resources.clone() } }
+    for r in asked {
+        let own: bool = r == s.config.issuer && words(g.scope).contains("openid")
+        if !own && !g.resources.contains(r) { fail hyper.oauth.Error.new("invalid_target", "The grant is not for this resource.") }
+    }
+    // A token for this server and for an API at once would let the API read the profile.
+    if asked.len() > 1 && asked.contains(s.config.issuer) { fail hyper.oauth.Error.new("invalid_target", "Ask for the token of the userinfo endpoint alone.") }
+    asked
+}
+
+priv fn mint(s: Site, client: Client, h: Held, scope: str, f: hyper.oauth.Params, refresh: str, now: i64) -> Minted needs { Parts } fails { hyper.oauth.Error, hyper.store.Unavailable, std.os.Errno, hyper.jose.Error } {
+    let gone = try account_claims(h.grant)
+    if gone is .Err(_) {
+        end_grant(h.id)?
+        fail invalid_grant()
+    }
+    let aud = try audience(s, h.grant, f)
+    let .Ok(who) = aud else {
+        end_grant(h.id)?
+        fail hyper.oauth.Error.new("invalid_target", "The grant is not for this resource.")
+    }
+    Minted {
+        access: access_token(s, h, scope, who, now)?,
+        refresh: refresh.clone(),
+        id_token: if words(scope).contains("openid") { id_token(s, client, h.grant, now)? } else { "" },
+        scope: scope.clone(),
+    }
+}
+
+priv fn put_login(mut o: Obj, g: Grant) {
+    if g.auth_time > 0 { o.int("auth_time", g.auth_time) }
+    o.text_if("acr", g.acr)
+    if !g.amr.is_empty() { o.texts("amr", g.amr) }
+}
+
+/// A JWT access token after RFC 9068. Its `jti` starts with the id of the grant, which is no secret.
+priv fn access_token(s: Site, h: Held, scope: str, aud: Vec<str>, now: i64) -> str needs { Keys, std.sys.Random } fails { std.os.Errno, hyper.jose.Error } {
+    let g = h.grant
+    let o = Obj.new()
+    o.text("iss", s.config.issuer)
+    o.text("sub", g.sub)
+    if aud.len() == 1 { o.text("aud", aud[0]) } else { o.texts("aud", aud) }
+    o.int("iat", now)
+    o.int("exp", now + s.config.access_seconds.to_i64())
+    o.text("jti", "${h.id}.${hyper.oauth.random_text(16)?}")
+    o.text("client_id", g.client)
+    o.text("scope", scope)
+    put_login(mut o, g)
+    Keys.sign(o.done(), "at+jwt", "")?
+}
+
+priv fn id_token(s: Site, client: Client, g: Grant, now: i64) -> str needs { Keys } fails { hyper.jose.Error } {
+    let o = Obj.new()
+    o.text("iss", s.config.issuer)
+    o.text("sub", g.sub)
+    o.text("aud", client.id)
+    o.int("iat", now)
+    o.int("exp", now + s.config.id_seconds.to_i64())
+    o.text_if("nonce", g.nonce)
+    put_login(mut o, g)
+    Keys.sign(o.done(), "JWT", client.id_token_alg)?
+}
+
+/// An access token of this server that is still good, with its grant.
+struct Live { claims: hyper.jose.Claims, held: Held }
+
+/// Checks the signature, the type, the issuer, the time, one of `audiences`, and that nobody ended the grant.
+priv fn live_token(issuer: str, token: str, audiences: Vec<str>) -> Option<Live> needs { Keys, hyper.store.Store } fails { hyper.store.Unavailable } {
+    for audience in audiences {
+        let want = hyper.jose.Expect { issuer: .Some(issuer.clone()), audience: .Some(audience.clone()), typ: "at+jwt", leeway: 0, required: ["jti", "client_id"] }
+        let read = try Keys.verify(token, want)
+        let .Ok(claims) = read else { continue }
+        let .Some(held) = load_grant(claims.jti.split(".")[0])? else { return .None }
+        if claims.text("client_id") != .Some(held.grant.client.clone()) { return .None }
+        return .Some(Live { claims, held })
+    }
+    .None
+}

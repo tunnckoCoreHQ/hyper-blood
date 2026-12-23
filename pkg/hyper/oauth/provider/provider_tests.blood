@@ -1,0 +1,473 @@
+namespace hyper.oauth.provider
+
+// RFC 7636, appendix B.
+priv const VERIFIER: str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+priv const CHALLENGE: str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+priv const NOW: i64 = 1_800_000_000
+priv const ISSUER: str = "https://id.example"
+priv const API: str = "https://id.example/mcp"
+priv const APP: str = "https://app.example/cb"
+priv const SECRET: str = "0123456789abcdef0123456789abcdef"
+
+@derive(hyper.Api)
+priv service Notes {
+    @hyper.get(path: "/me", scopes: "notes")
+    fn me(who: hyper.Principal) -> str
+}
+priv layer NotesLive: Notes { fn me(who: hyper.Principal) -> str { who.subject.clone() } }
+
+/// The header `Test-Login: ada 1800000000` is the session.
+priv layer People: Accounts {
+    fn signed_in(mut c: hyper.Ctx) -> Option<Login> {
+        let parts = (c.header("Test-Login") ?? "").split(" ")
+        if parts.len() != 2 { return .None }
+        .Some(Login { subject: parts[0].clone(), auth_time: std.num.parse_i64(parts[1]) ?? 0, acr: "1", amr: ["pwd"] })
+    }
+    fn sign_in(mut c: hyper.Ctx, ask: Ask) -> http.Response {
+        c.set_header("Test-Prompt", ask.prompt)
+        http.Response.empty(303).with_header("Location", "/login?to=${ask.return_to}")
+    }
+    fn page(mut c: hyper.Ctx, page: Page) -> http.Response { plain_page(page) }
+    fn claims(subject: str, scopes: Vec<str>) -> Option<str> {
+        if subject == "gone" { return .None }
+        .Some(if scopes.contains("email") { "{\"email\":\"$subject@example.com\",\"sub\":\"somebody else\"}" } else { "{}" })
+    }
+}
+
+priv fn config() -> Config {
+    Config { issuer: ISSUER, scopes: ["openid", "email", "offline_access", "notes"], resources: [API, "https://other.example/"], pairwise_secret: SECRET }
+}
+
+priv fn clients(jwks: str = "") -> Vec<Client> {
+    [
+        Client { id: "web", name: "Web <App>", redirect_uris: [APP, "https://app.example/two?x=1"], auth: .Secret, secret_hash: hash_secret("s3cret") },
+        Client { id: "spa", name: "Page", redirect_uris: ["https://spa.example/cb"] },
+        Client { id: "own", name: "Own", redirect_uris: [APP], trusted: true },
+        Client { id: "cli", name: "Tool", redirect_uris: ["http://127.0.0.1/cb", "com.example.tool:/cb"], trusted: false },
+        Client { id: "pair", name: "Pair", redirect_uris: ["https://pair.example/cb"], trusted: true, pairwise: true },
+        Client { id: "robot", name: "Robot", auth: .Secret, secret_hash: hash_secret("r0bot"), grants: ["client_credentials"], scopes: ["notes"] },
+        Client { id: "jwt", name: "J", auth: .PrivateKey, jwks: jwks.clone(), grants: ["client_credentials"], scopes: ["notes"] },
+        Client { id: "api", name: "Api", auth: .Secret, secret_hash: hash_secret("ap1"), grants: [], serves: [API] },
+    ]
+}
+
+
+priv fn text(r: http.Response) -> str { std.bytes.to_str(r.body.as_bytes()) ?? "" }
+priv fn field(r: http.Response, name: str) -> str {
+    for m in hyper.jose.members(r.body.as_bytes(), 64) ?? [] {
+        if m.name == name { return m.text() ?? m.raw.clone() }
+    }
+    ""
+}
+/// A parameter of the address that an answer goes to.
+priv fn sent(r: http.Response, name: str) -> str {
+    let to = r.header("Location") ?? ""
+    let at = to.find("?") ?? return ""
+    std.url.query_param(to[at + 1..], name) ?? ""
+}
+priv fn login(who: str, at: i64 = NOW) -> str { "Test-Login: $who $at\r\n" }
+
+priv fn encoded(x: str) -> str {
+    let out: str = ""
+    std.url.encode_component(mut out, x)
+    out
+}
+/// An authorization request of `client`. A later `extra` parameter comes on top.
+priv fn ask(client: str, redirect: str, scope: str, extra: str = "", headers: str = "Test-Login: ada 1800000000\r\n") -> http.Response needs { hyper.App } {
+    hyper.call(.Get, "/oauth/authorize?response_type=code&client_id=$client&redirect_uri=${encoded(redirect)}&scope=${encoded(scope)}&state=st&code_challenge=$CHALLENGE&code_challenge_method=S256$extra", headers)
+}
+priv fn post(path: str, body: str, headers: str = "") -> http.Response needs { hyper.App } {
+    hyper.call(.Post, "/oauth/$path", "Content-Type: application/x-www-form-urlencoded\r\n$headers", body)
+}
+priv fn ticket_of(page: http.Response) -> str {
+    let parts = text(page).split("name=\"ticket\" value=\"")
+    if parts.len() == 2 { parts[1].split("\"")[0].clone() } else { "" }
+}
+priv fn allow(page: http.Response, headers: str = "Test-Login: ada 1800000000\r\n") -> http.Response needs { hyper.App } {
+    post("consent", "ticket=${ticket_of(page)}&decision=allow", headers)
+}
+priv fn exchange(client: str, code: str, extra: str = "") -> http.Response needs { hyper.App } {
+    post("token", "grant_type=authorization_code&client_id=$client&code=$code&code_verifier=$VERIFIER$extra")
+}
+priv fn refresh(client: str, token: str, extra: str = "") -> http.Response needs { hyper.App } {
+    post("token", "grant_type=refresh_token&client_id=$client&refresh_token=$token$extra")
+}
+priv fn basic_of(id: str, secret: str) -> str { "Authorization: Basic ${std.enc.base64_str("$id:$secret", .Standard)}\r\n" }
+priv fn bearer_of(token: str) -> str { "Authorization: Bearer $token\r\n" }
+/// The claims of a token, without a check of its signature.
+priv fn inside(token: str, name: str) -> str {
+    let parts = token.split(".")
+    if parts.len() != 3 { return "" }
+    let raw = hyper.jose.unb64(parts[1]) ?? []
+    for m in hyper.jose.members(raw.view_of(), 64) ?? [] {
+        if m.name == name { return m.text() ?? m.raw.clone() }
+    }
+    ""
+}
+priv fn start_clock() needs { std.sys.Clock.TestControl } { std.sys.Clock.TestControl.reset(); std.sys.Clock.TestControl.advance(std.time.seconds(NOW)) }
+priv fn wait(seconds: i64) needs { std.sys.Clock.TestControl } { std.sys.Clock.TestControl.advance(std.time.seconds(seconds)) }
+
+/// A person signs in, agrees once, and the client gets its tokens.
+fn signs_in_and_agrees() needs { hyper.App, std.sys.Clock.TestControl, std.test.Asserts } fails { hyper.jose.Error } {
+    start_clock()
+    let nobody = ask("web", APP, "openid email offline_access", "&nonce=n1", "")
+    assert nobody.status == 303
+    let back = (nobody.header("Location") ?? "")["/login?to=".len()..].clone()
+    assert back.starts_with("/oauth/resume?ticket=")
+
+    let page = hyper.call(.Get, back, login("ada", NOW + 5))
+    assert page.status == 200 && text(page).contains("Web &lt;App&gt;") && text(page).contains("app.example")
+    assert page.header("X-Frame-Options") == .Some("DENY") && page.header("Cache-Control") == .Some("no-store")
+    assert page.header("Content-Security-Policy") == .Some("frame-ancestors 'none'") && page.header("Referrer-Policy") == .Some("same-origin")
+
+    let done = allow(page, login("ada", NOW + 5))
+    assert done.status == 303 && (done.header("Location") ?? "").starts_with("$APP?code=")
+    assert sent(done, "state") == "st" && sent(done, "iss") == ISSUER && done.header("Referrer-Policy") == .Some("no-referrer")
+
+    let r = post("token", "grant_type=authorization_code&client_id=web&client_secret=s3cret&redirect_uri=${encoded(APP)}&code=${sent(done, "code")}&code_verifier=$VERIFIER")
+    assert r.status == 200 && r.header("Cache-Control") == .Some("no-store") && field(r, "token_type") == "Bearer"
+    assert field(r, "expires_in") == "900" && field(r, "scope") == "openid email offline_access" && !field(r, "refresh_token").is_empty()
+    let id = field(r, "id_token")
+    assert inside(id, "iss") == ISSUER && inside(id, "aud") == "web" && inside(id, "sub") == "ada" && inside(id, "nonce") == "n1"
+    assert inside(id, "auth_time") == "1800000005" && inside(id, "acr") == "1" && inside(id, "amr") == "[\"pwd\"]" && inside(id, "exp") == "1800003600"
+    let access = field(r, "access_token")
+    assert inside(access, "client_id") == "web" && inside(access, "aud") == ISSUER && hyper.jose.peek(access)?.typ == "at+jwt"
+    let keys = hyper.jose.KeySet.parse(text(hyper.call(.Get, "/oauth/jwks")))?
+    assert (try keys.verify(id)).is_ok() && (try keys.verify(access)).is_ok()
+
+    let about = hyper.call(.Get, "/oauth/userinfo", bearer_of(access))
+    assert text(about) == "{\"sub\":\"ada\",\"email\":\"ada@example.com\"}"
+    assert ask("web", APP, "openid").status == 303 && !sent(ask("web", APP, "openid"), "code").is_empty()
+    assert ask("web", APP, "openid notes").status == 200
+    assert ask("web", APP, "openid", "&prompt=consent").status == 200
+}
+
+/// A code works once, for a minute, for its client, with its verifier.
+fn code_works_once() needs { hyper.App, std.sys.Clock.TestControl, std.test.Asserts } {
+    start_clock()
+    let code = sent(ask("own", APP, "openid offline_access"), "code")
+    let first = exchange("own", code)
+    assert first.status == 200
+    let access = bearer_of(field(first, "access_token"))
+    assert hyper.call(.Get, "/oauth/userinfo", access).status == 200
+    // The second use ends what the first one gave.
+    assert field(exchange("own", code), "error") == "invalid_grant"
+    assert hyper.call(.Get, "/oauth/userinfo", access).status == 401
+    assert field(refresh("own", field(first, "refresh_token")), "error") == "invalid_grant"
+
+    let late = sent(ask("own", APP, "openid"), "code")
+    wait(61)
+    assert field(exchange("own", late), "error") == "invalid_grant"
+
+    let stolen = sent(ask("own", APP, "openid", "", login("ada", NOW + 61)), "code")
+    assert field(exchange("spa", stolen), "error") == "invalid_grant"
+    assert exchange("own", stolen).status == 200
+
+    for wrong in ["", "&code_verifier=short", "&code_verifier=${VERIFIER}A"] {
+        let c = sent(ask("own", APP, "openid", "", login("ada", NOW + 61)), "code")
+        let r = post("token", "grant_type=authorization_code&client_id=own&code=$c$wrong")
+        assert r.status == 400 && field(r, "error") == "invalid_grant"
+        assert exchange("own", c).status == 400
+    }
+    let c = sent(ask("own", APP, "openid", "", login("ada", NOW + 61)), "code")
+    assert exchange("own", c, "&redirect_uri=${encoded("https://app.example/two?x=1")}").status == 400
+    for junk in ["", ".", "a.b", "..", "a.b.c", "%00.%00"] { assert exchange("own", junk).status == 400 }
+}
+
+/// PKCE with S256 is required of every client.
+fn pkce_is_required() needs { hyper.App, std.sys.Clock.TestControl, std.test.Asserts } {
+    start_clock()
+    let start = "/oauth/authorize?response_type=code&client_id=own&redirect_uri=${encoded(APP)}&scope=openid"
+    for pkce in ["", "&code_challenge=$CHALLENGE", "&code_challenge=$CHALLENGE&code_challenge_method=plain", "&code_challenge=abc&code_challenge_method=S256"] {
+        assert sent(hyper.call(.Get, "$start$pkce", login("ada")), "error") == "invalid_request"
+    }
+    assert !sent(hyper.call(.Get, "$start&code_challenge=$CHALLENGE&code_challenge_method=S256", login("ada")), "code").is_empty()
+}
+
+/// The browser only goes to an address of the client.
+fn redirects_are_exact() needs { hyper.App, std.sys.Clock.TestControl, std.test.Asserts } {
+    start_clock()
+    for bad in [
+        "https://app.example/cb/", "https://app.example/cb?x=1", "https://app.example/CB", "https://app.example:443/cb", "http://app.example/cb",
+        "https://app.example/cb/../cb", "https://app.example@evil.example/cb", "https://evil.example/cb", "https://app.example/cb#x", "https://app.example/cb%0d%0aX: y",
+        "//app.example/cb", "javascript:alert(1)", "http://127.0.0.1/cb",
+    ] {
+        let r = ask("own", bad, "openid")
+        assert r.status == 400 && r.header("Location") == .None && text(r).contains("invalid_request")
+    }
+    assert ask("nobody", APP, "openid").header("Location") == .None
+    assert hyper.call(.Get, "/oauth/authorize?client_id=own&client_id=web&redirect_uri=${encoded(APP)}", login("ada")).header("Location") == .None
+
+    for good in ["http://127.0.0.1/cb", "http://127.0.0.1:50123/cb", "com.example.tool:/cb"] { assert ask("cli", good, "openid").status == 200 }
+    for bad in ["http://127.0.0.1:50123/other", "http://127.0.0.1:0/cb", "http://127.0.0.1:99999/cb", "http://127.0.0.1:1@evil.example/cb", "http://127.0.0.1.evil.example/cb", "http://localhost:50123/cb", "http://[::1]:50123/cb", "https://127.0.0.1/cb", "com.example.tool:/cb2"] {
+        assert ask("cli", bad, "openid").status == 400
+    }
+    let two = ask("web", "https://app.example/two?x=1", "nothing")
+    assert (two.header("Location") ?? "").starts_with("https://app.example/two?x=1&error=invalid_scope&")
+}
+
+/// Wrong requests go back with an error, the state and the issuer.
+fn errors_go_back() needs { hyper.App, std.sys.Clock.TestControl, std.test.Asserts } {
+    start_clock()
+    for (extra, error) in [
+        ("&request=x", "request_not_supported"), ("&request_uri=https://x", "request_uri_not_supported"), ("&registration=x", "registration_not_supported"),
+        ("&response_mode=fragment", "invalid_request"), ("&prompt=none+login", "invalid_request"), ("&prompt=odd", "invalid_request"), ("&max_age=-1", "invalid_request"),
+        ("&max_age=99999999999999999999999", "invalid_request"), ("&resource=https://evil.example", "invalid_target"), ("&id_token_hint=a.b.c", "invalid_request"),
+    ] {
+        let r = ask("own", APP, "openid", extra)
+        assert r.status == 303 && sent(r, "error") == error && sent(r, "state") == "st" && sent(r, "iss") == ISSUER && sent(r, "code").is_empty()
+    }
+    let token = hyper.call(.Get, "/oauth/authorize?response_type=token&client_id=own&redirect_uri=${encoded(APP)}", login("ada"))
+    assert sent(token, "error") == "unsupported_response_type"
+    assert sent(ask("robot", APP, "notes"), "error") == ""
+    // An unknown scope falls away, and the answer says so.
+    assert field(exchange("own", sent(ask("own", APP, "openid admin"), "code")), "scope") == "openid"
+    assert field(post("token", "grant_type=password&client_id=own&username=ada&password=x"), "error") == "unsupported_grant_type"
+    assert field(post("token", "grant_type=client_credentials&client_id=own"), "error") == "unauthorized_client"
+    assert field(post("token", "grant_type=x&grant_type=y&client_id=own"), "error") == "invalid_request"
+    assert field(hyper.call(.Post, "/oauth/token", "Content-Type: application/json\r\n", "{}"), "error") == "invalid_request"
+}
+
+/// Prompt, max_age and the hint decide who must sign in.
+fn prompts_and_hints() needs { hyper.App, std.sys.Clock.TestControl, std.test.Asserts } {
+    start_clock()
+    assert sent(ask("own", APP, "openid", "&prompt=none", ""), "error") == "login_required"
+    assert !sent(ask("own", APP, "openid", "&prompt=none"), "code").is_empty()
+    assert sent(ask("web", APP, "openid", "&prompt=none"), "error") == "consent_required"
+
+    let old = login("ada", NOW - 100)
+    assert !sent(ask("own", APP, "openid", "&max_age=100", old), "code").is_empty()
+    assert sent(ask("own", APP, "openid", "&max_age=99&prompt=none", old), "error") == "login_required"
+    for extra in ["&max_age=99", "&max_age=0", "&prompt=login"] {
+        let r = ask("own", APP, "openid", extra, old)
+        assert r.header("Test-Prompt") == .Some("login")
+        let back = (r.header("Location") ?? "")["/login?to=".len()..].clone()
+        // The old sign-in is not enough, also when the browser comes straight back.
+        assert (hyper.call(.Get, back, old).header("Location") ?? "").starts_with("/login")
+        assert !sent(hyper.call(.Get, back, login("ada", NOW + 1)), "code").is_empty()
+        assert hyper.call(.Get, back, login("ada", NOW + 1)).status == 400
+    }
+    let pick = ask("own", APP, "openid", "&prompt=select_account")
+    assert pick.header("Test-Prompt") == .Some("select_account")
+    assert !sent(hyper.call(.Get, (pick.header("Location") ?? "")["/login?to=".len()..], login("bob")), "code").is_empty()
+
+    let id = field(exchange("own", sent(ask("own", APP, "openid"), "code")), "id_token")
+    assert !sent(ask("own", APP, "openid", "&prompt=none&id_token_hint=$id"), "code").is_empty()
+    assert sent(ask("own", APP, "openid", "&prompt=none&id_token_hint=$id", login("bob")), "error") == "login_required"
+    assert sent(ask("web", APP, "openid", "&id_token_hint=$id"), "error") == "invalid_request"
+    wait(1_000_000)
+    assert !sent(ask("own", APP, "openid", "&prompt=none&id_token_hint=$id"), "code").is_empty()
+}
+
+/// Nobody can agree for somebody else.
+fn nobody_agrees_for_others() needs { hyper.App, std.sys.Clock.TestControl, std.test.Asserts } {
+    start_clock()
+    let page = ask("web", APP, "openid")
+    assert text(allow(page, login("eve"))).contains("Another account") && allow(page, "").status == 400
+    for site in ["https://evil.example", "null"] { assert text(allow(page, "${login("ada")}Origin: $site\r\n")).contains("another site") }
+    assert text(allow(page, login("ada", NOW + 9))).contains("Another account")
+
+    // Eve starts a request and sends its address to Ada. She knows that ticket, and it is not the one of the page.
+    let mine = ask("web", APP, "openid", "", "")
+    let back = (mine.header("Location") ?? "")["/login?to=".len()..].clone()
+    assert hyper.call(.Get, back, login("ada")).status == 200
+    assert post("consent", "ticket=${back.split("=")[1]}&decision=allow", login("ada")).status == 400
+
+    assert !sent(allow(page, "${login("ada")}Origin: $ISSUER\r\n"), "code").is_empty()
+    assert allow(page).status == 400
+    let no = post("consent", "ticket=${ticket_of(ask("web", APP, "openid", "&prompt=consent"))}&decision=deny", login("ada"))
+    assert sent(no, "error") == "access_denied" && sent(no, "state") == "st"
+
+    // Any app can take the name of a tool on a device, so its person is asked each time.
+    assert !sent(allow(ask("cli", "http://127.0.0.1:9/cb", "openid")), "code").is_empty()
+    assert ask("cli", "http://127.0.0.1:9/cb", "openid").status == 200
+    assert sent(ask("cli", "http://127.0.0.1:9/cb", "openid", "&prompt=none"), "error") == "consent_required"
+}
+
+/// A refresh token turns, and an old one ends the family.
+fn refresh_turns() needs { hyper.App, std.sys.Clock.TestControl, std.test.Asserts } {
+    start_clock()
+    let one = field(exchange("own", sent(ask("own", APP, "openid email offline_access", "&nonce=n"), "code")), "refresh_token")
+    let second = refresh("own", one, "&scope=openid")
+    let two = field(second, "refresh_token")
+    assert second.status == 200 && two != one && field(second, "scope") == "openid" && inside(field(second, "id_token"), "sub") == "ada"
+    assert field(refresh("own", two, "&scope=openid+notes"), "error") == "invalid_scope"
+    assert field(refresh("spa", two), "error") == "invalid_grant"
+    let third = refresh("own", two)
+    assert field(third, "scope") == "openid email offline_access"
+
+    // Somebody who only knows the id of the grant cannot end it.
+    let id = one.split(".")[0]
+    assert refresh("own", "$id.x.y").status == 400
+    let last = refresh("own", field(third, "refresh_token"))
+    assert last.status == 200
+
+    assert field(refresh("own", one), "error") == "invalid_grant"
+    assert field(refresh("own", field(last, "refresh_token")), "error") == "invalid_grant"
+    assert hyper.call(.Get, "/oauth/userinfo", bearer_of(field(last, "access_token"))).status == 401
+
+    let idle = field(exchange("own", sent(ask("own", APP, "openid offline_access"), "code")), "refresh_token")
+    wait(2_592_001)
+    assert refresh("own", idle).status == 400
+    // Without offline_access, an OpenID client gets no refresh token.
+    assert field(exchange("own", sent(ask("own", APP, "openid", "", login("ada", NOW + 2_592_001)), "code")), "refresh_token").is_empty()
+    assert !field(exchange("own", sent(ask("own", APP, "notes", "", login("ada", NOW + 2_592_001)), "code")), "refresh_token").is_empty()
+}
+
+test "a refresh chain ends, and so does the one of an account that is gone" {
+    let s = provide { std.sys.Random.Live } { hyper.jose.generate_jwk(.ES256)? }
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), std.Log.Null, NotesLive, Notes.App, People, Clients.Fixed(clients()), Keys.Live([s], ""), Provider(Config { grant_seconds: 1000, refresh_seconds: 600, ..config() }) } {
+        start_clock()
+        let one = field(exchange("own", sent(ask("own", APP, "notes"), "code")), "refresh_token")
+        wait(500)
+        let two = field(refresh("own", one), "refresh_token")
+        wait(499)
+        let three = field(refresh("own", two), "refresh_token")
+        assert !three.is_empty()
+        wait(2)
+        assert refresh("own", three).status == 400
+        assert exchange("own", sent(ask("own", APP, "openid", "", login("gone", NOW + 1001)), "code")).status == 400
+    }
+}
+
+/// Clients prove who they are, and guessing ends.
+fn clients_prove_themselves(key: hyper.jose.Signer) needs { hyper.App, std.sys.Clock.TestControl, std.test.Asserts } fails { hyper.jose.Error } {
+    start_clock()
+    let own = "grant_type=client_credentials"
+    assert post("token", own, basic_of("robot", "r0bot")).status == 200
+    let r = post("token", "$own&client_id=robot&client_secret=r0bot&scope=notes")
+    assert inside(field(r, "access_token"), "sub") == "robot" && field(r, "refresh_token").is_empty() && field(r, "id_token").is_empty()
+    assert field(post("token", "$own&client_id=robot&client_secret=r0bot&scope=email"), "error") == "invalid_scope"
+    assert field(post("token", "$own&client_id=robot&client_secret=r0bot", basic_of("robot", "r0bot")), "error") == "invalid_request"
+    assert post("token", "$own&client_id=web", basic_of("robot", "r0bot")).status == 400
+    assert post("token", "$own&client_id=own&client_secret=x").status == 401
+
+    let claims = "{\"iss\":\"jwt\",\"sub\":\"jwt\",\"aud\":\"$ISSUER\",\"exp\":${NOW + 60},\"jti\":\"1\"}"
+    let send = "$own&client_assertion_type=urn%3Aietf%3Aparams%3Aoauth%3Aclient-assertion-type%3Ajwt-bearer&client_assertion="
+    let good = hyper.jose.sign(key, claims)?
+    assert post("token", "$send$good").status == 200
+    assert post("token", "$send$good").status == 401
+    for wrong in [claims.replace(ISSUER, "https://other.example"), claims.replace("\"sub\":\"jwt\"", "\"sub\":\"web\""), claims.replace("\"jti\":\"1\"", "\"x\":1"), claims.replace("${NOW + 60}", "${NOW - 60}"), claims.replace("${NOW + 60}", "${NOW + 9999}")] {
+        assert post("token", "$send${hyper.jose.sign(key, wrong.replace("\"jti\":\"1\"", "\"jti\":\"2\""))?}").status == 401
+    }
+
+    for _ in 0..20 {
+        let no = post("token", "$own&client_id=robot&client_secret=guess")
+        assert no.status == 401 && field(no, "error") == "invalid_client" && (no.header("WWW-Authenticate") ?? "").starts_with("Basic")
+    }
+    assert post("token", "$own&client_id=robot&client_secret=r0bot").status == 429
+    assert post("token", "$own&client_id=web&client_secret=s3cret").status == 400
+    wait(61)
+    assert post("token", "$own&client_id=robot&client_secret=r0bot").status == 200
+}
+
+/// A token is for its resource, and only the right callers can look at it.
+fn tokens_have_a_resource() needs { hyper.App, std.sys.Clock.TestControl, std.test.Asserts } {
+    start_clock()
+    let r = exchange("own", sent(ask("own", APP, "openid notes offline_access", "&resource=${encoded(API)}"), "code"))
+    let access = field(r, "access_token")
+    assert inside(access, "aud") == API
+    assert text(hyper.call(.Get, "/me", bearer_of(access))) == "ada"
+    assert hyper.call(.Get, "/oauth/userinfo", bearer_of(access)).status == 401
+    assert field(refresh("own", field(r, "refresh_token"), "&resource=https%3A%2F%2Fother.example%2F"), "error") == "invalid_target"
+    let mine = refresh("own", field(r, "refresh_token"), "&resource=${encoded(ISSUER)}")
+    assert hyper.call(.Get, "/oauth/userinfo", bearer_of(field(mine, "access_token"))).status == 200
+    assert hyper.call(.Get, "/me", bearer_of(field(mine, "access_token"))).status == 401
+    assert hyper.call(.Get, "/me", bearer_of(field(mine, "id_token"))).status == 401
+    assert hyper.call(.Get, "/oauth/userinfo", bearer_of(field(mine, "id_token"))).status == 401
+
+    let look = post("introspect", "client_id=api&client_secret=ap1&token=$access")
+    assert field(look, "active") == "true" && field(look, "sub") == "ada" && field(look, "aud") == API && field(look, "client_id") == "own"
+    assert text(post("introspect", "client_id=api&client_secret=ap1&token=${field(mine, "access_token")}")) == "{\"active\":false}"
+    assert text(post("introspect", "client_id=web&client_secret=s3cret&token=$access")) == "{\"active\":false}"
+    assert text(post("introspect", "client_id=api&client_secret=ap1&token=${field(mine, "refresh_token")}")) == "{\"active\":false}"
+    assert post("introspect", "client_id=own&token=$access").status == 401
+
+    assert post("revoke", "client_id=web&client_secret=s3cret&token=$access").status == 200
+    assert hyper.call(.Get, "/me", bearer_of(access)).status == 200
+    assert post("revoke", "client_id=own&token=junk").status == 200
+    assert post("revoke", "client_id=own&token=${field(mine, "refresh_token")}").status == 200
+    assert hyper.call(.Get, "/me", bearer_of(access)).status == 401
+    assert field(post("introspect", "client_id=api&client_secret=ap1&token=$access"), "active") == "false"
+
+    let robot = field(post("token", "grant_type=client_credentials&client_id=robot&client_secret=r0bot&resource=${encoded(API)}"), "access_token")
+    assert text(hyper.call(.Get, "/me", bearer_of(robot))) == "client:robot"
+    wait(900)
+    assert hyper.call(.Get, "/me", bearer_of(robot)).status == 401
+}
+
+/// Pairwise subjects differ between clients and stay the same for one.
+fn pairwise_subjects() needs { hyper.App, std.sys.Clock.TestControl, std.test.Asserts } {
+    start_clock()
+    let r = exchange("pair", sent(ask("pair", "https://pair.example/cb", "openid"), "code"))
+    let sub = inside(field(r, "id_token"), "sub")
+    assert sub.len() == 43 && inside(field(r, "access_token"), "sub") == sub
+    assert field(hyper.call(.Get, "/oauth/userinfo", bearer_of(field(r, "access_token"))), "sub") == sub
+    assert inside(field(exchange("pair", sent(ask("pair", "https://pair.example/cb", "openid"), "code")), "id_token"), "sub") == sub
+    assert inside(field(exchange("pair", sent(ask("pair", "https://pair.example/cb", "openid", "", login("bob")), "code")), "id_token"), "sub") != sub
+}
+
+test "discovery names the endpoints, and a wrong configuration does not start" {
+    let s = provide { std.sys.Random.Live } { hyper.jose.generate_jwk(.ES256)? }
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), std.Log.Null, NotesLive, Notes.App, People, Clients.Fixed([]), Keys.Live([s], ""), Provider(Config { issuer: "http://localhost:8080/id" }) } {
+        for path in ["/id/.well-known/openid-configuration", "/.well-known/openid-configuration/id", "/.well-known/oauth-authorization-server/id"] {
+            let r = hyper.call(.Get, path)
+            assert field(r, "issuer") == "http://localhost:8080/id" && field(r, "token_endpoint") == "http://localhost:8080/id/oauth/token"
+            assert field(r, "id_token_signing_alg_values_supported") == "[\"ES256\"]"
+        }
+        assert hyper.call(.Get, "/me").status == 401 && hyper.call(.Get, "/nothing").status == 404
+    }
+    for bad in ["http://id.example", "https://id.example/", "https://ID.example", "https://id.example?x", "id.example", "https://id.example:443"] {
+        assert (try open_site(Config { issuer: bad.clone() })).is_err()
+    }
+    assert (try open_site(Config { issuer: ISSUER, pairwise_secret: "short" })).is_err()
+}
+
+test "no request traps the endpoints" (seed: u64) {
+    let s = provide { std.sys.Random.Live } { hyper.jose.generate_jwk(.ES256)? }
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), std.Log.Null, NotesLive, Notes.App, People, Clients.Fixed(clients()), Keys.Live([s], ""), Provider(Config { tries: 1_000_000, ..config() }) } {
+        start_clock()
+        let t = std.tape.fresh(seed)
+        let names = ["client_id", "client_secret", "redirect_uri", "scope", "state", "code", "code_verifier", "code_challenge", "code_challenge_method", "grant_type", "refresh_token", "token", "ticket", "decision", "resource", "max_age", "prompt", "id_token_hint", "response_type", "client_assertion", "client_assertion_type", "é"]
+        let values = ["", "own", "web", "s3cret", "code", "S256", "allow", ".", "..", "a.b.c", "%", "%ff", "%C3%A9", "%00", "%0d%0a", "none", "authorization_code", "refresh_token", "client_credentials", "99999999999999999999", "http://127.0.0.1:", "http%3A%2F%2F%5B", "https%3A%2F%2Fapp.example%2Fcb", CHALLENGE, "e30.e30.e30", "+"]
+        let paths = ["token", "consent", "revoke", "introspect", "authorize", "userinfo"]
+        for _ in 0..60 {
+            let body: str = ""
+            for _ in 0..t.pick(9) { body.push("${names[t.pick(names.len())]}=${values[t.pick(values.len())]}&") }
+            let auth = ["", "Authorization: Basic Og==\r\n", "Authorization: Basic é\r\n", "Authorization: Basicé\r\n", "Authorization: Bearer .\r\n", "Authorization: Beareré\r\n", login("ada")]
+            let headers = auth[t.pick(auth.len())].clone()
+            assert post(paths[t.pick(paths.len())], body, headers).status < 500
+            assert hyper.call(.Get, "/oauth/authorize?${body.replace("é", "%C3%A9")}", headers).status < 500
+            assert hyper.call(.Get, "/oauth/resume?${body.replace("é", "%C3%A9")}", headers).status < 500
+        }
+    }
+}
+
+test "the provider follows OAuth 2.1 and OpenID Connect, and refuses the known attacks" {
+    let s = provide { std.sys.Random.Live } { hyper.jose.generate_jwk(.ES256)? }
+    let second = provide { std.sys.Random.Live } { hyper.jose.generate_jwk(.EdDSA)? }
+    let key = provide { std.sys.Random.Live } { hyper.jose.Signer.from_jwk(hyper.jose.generate_jwk(.EdDSA)?)? }
+    defer hyper.jose.Signer.wipe(move key)
+    let set = hyper.jose.KeySet.new()
+    set.add(key.verifier())
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(10_000_000), std.Log.Null, NotesLive, Notes.App, Keys.Live([s, second], ""), Tokens(ISSUER, API), People, Clients.Fixed(clients(set.to_json())), Provider(config()) } {
+        prompts_and_hints()
+        nobody_agrees_for_others()
+        signs_in_and_agrees()?
+        code_works_once()
+        pkce_is_required()
+        redirects_are_exact()
+        errors_go_back()
+        refresh_turns()
+        tokens_have_a_resource()
+        pairwise_subjects()
+        clients_prove_themselves(key)?
+    }
+}
+
+test "an address with a fragment, a user or a scheme of the browser is never one of a client" {
+    for bad in ["https://a.example/#x", "https://a.example/cb#", "https://u@a.example/", "http://a.example/", "javascript:alert(1)", "data:text/html,x", "file:///etc", "myapp:/cb", "https://a.example/\\x", "https://a.example/ x", "", "/cb"] {
+        assert !Client { id: "x", name: "x", redirect_uris: [bad.clone()] }.allows_redirect(bad)
+    }
+    for good in ["https://a.example/cb?x=1", "http://[::1]:1/cb", "http://localhost/cb", "com.example.app:/cb"] { assert is_redirect(good) }
+}

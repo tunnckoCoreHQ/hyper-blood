@@ -1,0 +1,330 @@
+/// `hyper.oauth.provider`: turns an app into an OAuth 2.1 authorization server and an OpenID
+/// provider. The app brings the accounts and the pages, and this never sees a password.
+///
+///     provide { std.sys.Host, std.Log.Null, hyper.store.Memory(64 * 1024 * 1024), Todos.App, MyAccounts,
+///               Clients.Fixed([..]), Keys.Live([jwk], ""), Provider(config) } { .. }
+///
+/// The cryptography under it is unaudited.
+namespace hyper.oauth.provider
+
+pub struct Config {
+    /// The address of this server as its clients see it, such as `https://id.example`. It needs
+    /// `https`, except on a loopback address. It has no last `/`.
+    pub issuer: str,
+    /// Goes in front of every endpoint, and not in front of the discovery documents.
+    pub prefix: str = "/oauth",
+    /// Every scope that a client can get. A request for another one goes on without it.
+    pub scopes: Vec<str> = ["openid", "profile", "email", "offline_access"],
+    /// What a request without a scope asks for.
+    pub default_scope: str = "",
+    /// The APIs that tokens can be for (RFC 8707), as the client writes them: `https://api.example/mcp`.
+    pub resources: Vec<str> = [],
+    pub access_seconds: u32 = 900,
+    pub id_seconds: u32 = 3600,
+    /// How long a refresh token waits for its use. Each use starts it again.
+    pub refresh_seconds: u32 = 2_592_000,
+    /// How long one sign-in can be refreshed in total.
+    pub grant_seconds: u32 = 31_536_000,
+    /// How long an answer on the consent page is remembered.
+    pub consent_seconds: u32 = 7_776_000,
+    /// The secret for the subjects of clients with `pairwise`. At least 32 bytes, and never change it.
+    pub pairwise_secret: str = "",
+    /// What `Accounts.claims` can say, for the discovery document.
+    pub claims: Vec<str> = [],
+    pub acr_values: Vec<str> = [],
+    /// Failed client authentications in one minute, for one address and one client.
+    pub tries: u64 = 20,
+    /// Authorization requests and registrations in one minute from one address.
+    pub starts: u64 = 60,
+}
+
+/// What every endpoint needs.
+pub bundle Parts = { Accounts, Clients, Keys, hyper.store.Store, std.sys.Clock, std.sys.Random, std.Log }
+
+/// The paths of one provider, made once.
+struct Site {
+    config: Config,
+    /// The scheme, the host and the port of the issuer.
+    origin: str,
+    /// The path of the issuer, or `""`.
+    base: str,
+}
+
+fn Site.path(s: Site, name: str) -> str { "${s.base}${s.config.prefix}/$name" }
+fn Site.url(s: Site, name: str) -> str { "${s.origin}${s.path(name)}" }
+
+priv fn bad_config(reason: str) fails { hyper.BadConfig } {
+    fail hyper.BadConfig { plugin: "oauth.provider", reason: reason.clone() }
+}
+
+priv fn open_site(config: Config) -> Site fails { hyper.BadConfig } {
+    let u = try { std.url.parse(config.issuer)? } catch {
+        std.Malformed { .. } => fail hyper.BadConfig { plugin: "oauth.provider", reason: "`issuer` is not a URL" },
+    }
+    if !(u.scheme == "https" || (u.scheme == "http" && hyper.oauth.is_loopback(u.host))) { bad_config("`issuer` needs https")? }
+    let origin = u.origin()
+    let base: str = if u.path == "/" { "" } else { u.path.clone() }
+    if config.issuer != "$origin$base" || base.ends_with("/") {
+        bad_config("`issuer` must be written as `$origin$base`, without a last `/`, a query or a fragment")?
+    }
+    if !config.prefix.is_empty() && (!config.prefix.starts_with("/") || config.prefix.ends_with("/")) {
+        bad_config("`prefix` starts with `/` and does not end with it")?
+    }
+
+    for s in config.scopes {
+        if !is_scope(s) { bad_config("`$s` is not a scope")? }
+    }
+    for r in config.resources {
+        if !is_resource(r) { bad_config("the resource `$r` is not an absolute URL without a fragment")? }
+    }
+    if !config.pairwise_secret.is_empty() && config.pairwise_secret.len() < 32 {
+        bad_config("`pairwise_secret` needs 32 bytes or more")?
+    }
+    if config.access_seconds == 0 || config.id_seconds == 0 || config.refresh_seconds == 0 || config.grant_seconds == 0 {
+        bad_config("a lifetime is 0")?
+    }
+    Site { config: copy_config(config), origin, base }
+}
+
+priv fn copy_config(c: Config) -> Config { c.clone() }
+
+/// A `scope-token` of RFC 6749 §3.3.
+priv fn is_scope(s: str) -> bool {
+    for b in std.bytes.of_str(s) {
+        if b <= ' ' || b == '"' || b == '\\' || b >= 127 { return false }
+    }
+    !s.is_empty()
+}
+
+priv fn is_resource(r: str) -> bool {
+    let u = try std.url.parse(r)
+    if u is .Ok(x) { (x.scheme == "https" || x.scheme == "http") && !r.contains("#") } else { false }
+}
+
+// ── The routes ──────────────────────────────────────────────────────────────────────────────
+
+/// A second and a third route to one endpoint have ids of their own, `WAY` apart.
+const WAY: u32 = 64
+const AUTHORIZE: u32 = 0
+const RESUME: u32 = 1
+const CONSENT: u32 = 2
+const TOKEN: u32 = 3
+const USERINFO: u32 = 4
+const JWKS: u32 = 5
+const REVOKE: u32 = 6
+const INTROSPECT: u32 = 7
+const DISCOVERY: u32 = 8
+
+priv fn route(index: u32) -> u32 { hyper.route_id("hyper.oauth.provider", index) }
+
+priv fn add(mut b: http.RouterBuilder, method: http.Method, path: str, index: u32) fails { http.RouteConflict } {
+    b.add(method, path, route(index), http.RoutePolicy { max_body: .Some(65536) })?
+}
+
+priv fn add_routes(s: Site, mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    add(mut b, .Get, s.path("authorize"), AUTHORIZE)?
+    add(mut b, .Post, s.path("authorize"), AUTHORIZE + WAY)?
+    add(mut b, .Get, s.path("resume"), RESUME)?
+    add(mut b, .Post, s.path("consent"), CONSENT)?
+    add(mut b, .Post, s.path("token"), TOKEN)?
+    add(mut b, .Get, s.path("userinfo"), USERINFO)?
+    add(mut b, .Post, s.path("userinfo"), USERINFO + WAY)?
+    add(mut b, .Get, s.path("jwks"), JWKS)?
+    add(mut b, .Post, s.path("revoke"), REVOKE)?
+    add(mut b, .Post, s.path("introspect"), INTROSPECT)?
+
+    // OpenID puts the name after the path of the issuer, and RFC 8414 puts it before.
+    let openid = "/.well-known/openid-configuration"
+    add(mut b, .Get, "${s.base}$openid", DISCOVERY)?
+    add(mut b, .Get, "/.well-known/oauth-authorization-server${s.base}", DISCOVERY + WAY)?
+    if !s.base.is_empty() { add(mut b, .Get, "$openid${s.base}", DISCOVERY + 2 * WAY)? }
+}
+
+/// The endpoints beside the ones of the app.
+pub layer Provider(move config: Config): hyper.App needs { hyper.App, Parts } fails { hyper.BadConfig } {
+    let site: Site = open_site(config)?
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        hyper.App.routes(mut b)?
+        add_routes(site, mut b)?
+    }
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        let first = route(0)
+        let id = c.route()
+        if id == http.NO_ROUTE || id < first || id - first >= 3 * WAY { return hyper.App.handle(mut c) }
+        answer(site, mut c, (id - first) % WAY)
+    }
+    ..
+}
+
+priv fn answer(s: Site, mut c: hyper.Ctx, at: u32) -> http.Response needs { Parts } {
+    if at == JWKS { return public_json(Keys.jwks()) }
+    if at == DISCOVERY { return public_json(discovery(s, Keys.algs())) }
+    if at == AUTHORIZE || at == RESUME || at == CONSENT { return front(s, mut c, at) }
+
+    try {
+        match at {
+            TOKEN => token(s, c)?,
+            USERINFO => userinfo(s, c)?,
+            REVOKE => revoke(s, c)?,
+            _ => introspect(s, c)?,
+        }
+    } catch {
+        hyper.oauth.Error { error, error_description, .. } => refuse(hyper.oauth.Error.new(error, error_description)),
+        hyper.store.Unavailable { why } => refuse(broken("temporarily_unavailable", why)),
+        std.os.Errno { code } => refuse(broken("server_error", "no random bytes: $code")),
+        e => refuse(broken("server_error", "no signature: $e")),
+    }
+}
+
+/// An endpoint that a person sees. What it refuses is a page, and never a redirect to an address
+/// that nobody checked.
+priv fn front(s: Site, mut c: hyper.Ctx, at: u32) -> http.Response needs { Parts } {
+    let r: http.Response = try {
+        match at {
+            AUTHORIZE => authorize(s, mut c)?,
+            RESUME => resume(s, mut c)?,
+            _ => consent(s, mut c)?,
+        }
+    } catch {
+        hyper.oauth.Error { error, error_description, .. } => refused_page(mut c, hyper.oauth.Error.new(error, error_description)),
+        hyper.store.Unavailable { why } => refused_page(mut c, broken("temporarily_unavailable", why)),
+        std.os.Errno { code } => refused_page(mut c, broken("server_error", "no random bytes: $code")),
+    }
+    guarded(move r)
+}
+
+/// The error for a caller when this server fails. The reason goes to the log only.
+priv fn broken(error: str, why: str) -> hyper.oauth.Error needs { std.Log } {
+    std.Log.error("oauth provider failed", [std.log.Field.Str("reason", why)])
+    hyper.oauth.Error.new(error, if error == "server_error" { "Something went wrong." } else { "The service is not ready. Try again." })
+}
+
+priv fn refused_page(mut c: hyper.Ctx, e: hyper.oauth.Error) -> http.Response needs { Accounts } {
+    Accounts.page(mut c, Page.Refused { error: e.error.clone(), detail: e.error_description.clone(), status: status_of(e) })
+}
+
+/// No cache, no frame, and no address with a ticket or a code in a `Referer` to another site.
+/// The policy is added to the one of the app, and a browser obeys both.
+priv fn guarded(move r: http.Response) -> http.Response {
+    let policy: str = if r.header("Location").is_some() { "no-referrer" } else { "same-origin" }
+    no_store(move r)
+        .with_header("Referrer-Policy", policy)
+        .with_header("X-Frame-Options", "DENY")
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_added_header("Content-Security-Policy", "frame-ancestors 'none'")
+}
+
+priv fn no_store(move r: http.Response) -> http.Response { r.with_header("Cache-Control", "no-store").with_header("Pragma", "no-cache") }
+
+priv fn public_json(body: str) -> http.Response {
+    http.Response.text(200, body.clone()).with_content_type("application/json").with_header("Cache-Control", "public, max-age=300")
+}
+
+priv fn json(body: str) -> http.Response { no_store(http.Response.text(200, body.clone()).with_content_type("application/json")) }
+
+/// The HTTP status of an error. RFC 6749 names `400` and `401`, and RFC 6750 the ones of a bearer token.
+priv fn status_of(e: hyper.oauth.Error) -> u16 {
+    match e.error {
+        "invalid_client" | "invalid_token" => 401,
+        "insufficient_scope" => 403,
+        "too_many_requests" => 429,
+        "server_error" => 500,
+        "temporarily_unavailable" => 503,
+        _ => 400,
+    }
+}
+
+priv fn refuse(e: hyper.oauth.Error) -> http.Response {
+    let status = status_of(e)
+    let r = hyper.oauth.json(status, e)
+    match status {
+        401 => r.with_header("WWW-Authenticate", if e.error == "invalid_token" { "Bearer error=\"invalid_token\"" } else { "Basic realm=\"oauth\"" }),
+        403 => r.with_header("WWW-Authenticate", "Bearer error=\"${e.error}\""),
+        429 | 503 => r.with_header("Retry-After", "60"),
+        _ => r,
+    }
+}
+
+// ── Discovery ───────────────────────────────────────────────────────────────────────────────
+
+/// One document for OpenID Connect Discovery and RFC 8414.
+priv fn discovery(s: Site, algs: Vec<str>) -> str {
+    let c = s.config
+    std.json.encode(hyper.oauth.Metadata {
+        issuer: c.issuer.clone(),
+        authorization_endpoint: s.url("authorize"),
+        token_endpoint: s.url("token"),
+        userinfo_endpoint: s.url("userinfo"),
+        jwks_uri: s.url("jwks"),
+        revocation_endpoint: s.url("revoke"),
+        introspection_endpoint: s.url("introspect"),
+        scopes_supported: c.scopes.clone(),
+        response_types_supported: ["code"],
+        response_modes_supported: ["query"],
+        grant_types_supported: [x.clone() for x in GRANT_TYPES],
+        code_challenge_methods_supported: ["S256"],
+        token_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post", "private_key_jwt", "none"],
+        token_endpoint_auth_signing_alg_values_supported: [a.name() for a in hyper.jose.ALGS if !a.is_symmetric()],
+        subject_types_supported: if c.pairwise_secret.is_empty() { ["public"] } else { ["public", "pairwise"] },
+        id_token_signing_alg_values_supported: algs.clone(),
+        acr_values_supported: c.acr_values.clone(),
+        claims_supported: c.claims.clone(),
+        prompt_values_supported: [x.clone() for x in PROMPTS],
+        authorization_response_iss_parameter_supported: true,
+        request_uri_parameter_supported: false,
+    })
+}
+
+const GRANT_TYPES: [str; 3] = ["authorization_code", "refresh_token", "client_credentials"]
+const PROMPTS: [str; 4] = ["none", "login", "consent", "select_account"]
+
+// ── Small parts ─────────────────────────────────────────────────────────────────────────────
+
+/// Writes one JSON object.
+struct Obj { out: str = "{" }
+
+fn Obj.new() -> Obj { Obj {} }
+fn Obj.raw(mut o: Obj, name: str, value: str) {
+    if o.out.len() > 1 { o.out.push(",") }
+    o.out.push(std.json.encode(name))
+    o.out.push(":")
+    o.out.push(value)
+}
+fn Obj.text(mut o: Obj, name: str, value: str) { o.raw(name, std.json.encode(value)) }
+fn Obj.text_if(mut o: Obj, name: str, value: str) {
+    if !value.is_empty() { o.text(name, value) }
+}
+fn Obj.int(mut o: Obj, name: str, value: i64) { o.raw(name, "$value") }
+fn Obj.texts(mut o: Obj, name: str, values: Vec<str>) { o.raw(name, std.json.encode(values)) }
+fn Obj.done(o: Obj) -> str { "${o.out}}" }
+
+/// Whether `secret` is what `kept` was made from, in a time that does not tell how much fits.
+priv fn fits(secret: str, kept: str) -> bool { !kept.is_empty() && hyper.oauth.same(hyper.oauth.digest(secret), kept) }
+
+/// The parameters of a request. Only `resource` may come more than once.
+priv fn form(c: hyper.Ctx) -> hyper.oauth.Params fails { hyper.oauth.Error } { hyper.oauth.Params.from_form(c, ["resource"])? }
+priv fn query(c: hyper.Ctx) -> hyper.oauth.Params fails { hyper.oauth.Error } { hyper.oauth.Params.from_query(c, ["resource"])? }
+priv fn said(p: hyper.oauth.Params, name: str) -> str { p.get(name) ?? "" }
+
+priv fn words(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in text.split(" ") {
+        if !w.is_empty() && !out.contains(w) { out.push(w.clone()) }
+    }
+    out
+}
+
+/// Counts one event of `who` in this minute, and says whether there were more than `most`.
+priv fn too_many(kind: str, who: str, most: u64) -> bool needs { hyper.store.Store } fails { hyper.store.Unavailable } {
+    hyper.store.Store.incr("oauth:$kind:${hyper.oauth.digest(who)}", 1, 60_000)?.0 > most
+}
+
+/// Limits the requests that make an entry in the store. Without the address of the caller there is
+/// no limit, because one caller could then lock out everybody.
+priv fn limit_starts(s: Site, c: hyper.Ctx) needs { hyper.store.Store } fails { hyper.oauth.Error, hyper.store.Unavailable } {
+    let ip = hyper.client_ip(c)
+    if !ip.is_empty() && too_many("starts", ip, s.config.starts)? {
+        fail hyper.oauth.Error.new("too_many_requests", "There are too many requests. Try again in a minute.")
+    }
+}

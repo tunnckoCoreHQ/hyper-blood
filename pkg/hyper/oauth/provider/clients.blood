@@ -1,0 +1,178 @@
+/// The apps that may ask for tokens, their redirect addresses, and how they prove who they are.
+namespace hyper.oauth.provider
+
+/// How a client proves who it is at the endpoints that it calls itself.
+@derive(std.Json, Eq, Show, Copy)
+pub enum ClientAuth {
+    /// A public client: an app in a browser or on a device, which cannot keep a secret.
+    None,
+    /// A secret in the `Authorization` header or in the form.
+    Secret,
+    /// A JWT that the client signs, after RFC 7523. The provider then holds no secret.
+    PrivateKey,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Client {
+    pub id: str,
+    /// The person reads it on the consent page.
+    pub name: str,
+    /// Compared as text. Only the port of a loopback address may differ.
+    pub redirect_uris: Vec<str> = [],
+    pub auth: ClientAuth = .None,
+    /// [[hash_secret]] of the secret.
+    pub secret_hash: str = "",
+    /// The JWKS document with the public keys of the client, for `PrivateKey`.
+    pub jwks: str = "",
+    /// `authorization_code`, `refresh_token` and `client_credentials`.
+    pub grants: Vec<str> = ["authorization_code", "refresh_token"],
+    /// The scopes that this client can get. Empty means each one of the provider, but none for `client_credentials`.
+    pub scopes: Vec<str> = [],
+    /// Skips the consent page. Only for the apps of the same owner.
+    pub trusted: bool = false,
+    /// Gives this client subjects that no other client sees.
+    pub pairwise: bool = false,
+    /// The host that the pairwise subjects depend on. Clients with the same sector see the same
+    /// subjects. The host of the redirect addresses when it is empty.
+    pub sector: str = "",
+    /// The algorithm of its ID tokens, such as `RS256`. The first signing key when it is empty.
+    pub id_token_alg: str = "",
+    /// The resources that this client serves. It may introspect the tokens for them.
+    pub serves: Vec<str> = [],
+}
+
+pub service Clients {
+    fn find(id: str) -> Option<Client>
+}
+
+pub layer Clients.Fixed(move list: Vec<Client>): Clients {
+    fn find(id: str) -> Option<Client> {
+        for c in list {
+            if c.id == id { return .Some(c.clone()) }
+        }
+        .None
+    }
+}
+
+/// What to keep of a client secret. The secret must be long and random, such as 32 random bytes:
+/// the hash is fast.
+pub fn hash_secret(secret: str) -> str { hyper.oauth.digest(secret) }
+
+// ── Redirect addresses ──────────────────────────────────────────────────────────────────────
+
+/// Whether a redirect address may be registered: `https`, `http` on a loopback address, or a
+/// private scheme with a dot in it (RFC 8252 §7.1), so never `javascript:` or `data:`.
+priv fn is_redirect(uri: str) -> bool {
+    if uri.len() > 2048 || uri.contains("#") || uri.contains("\\") { return false }
+    for b in std.bytes.of_str(uri) {
+        if b <= ' ' || b >= 127 { return false }
+    }
+    let r = try std.url.parse(uri)
+    let .Ok(u) = r else { return false }
+    if !u.userinfo.is_empty() { return false }
+    match u.scheme {
+        "https" => !u.host.is_empty(),
+        "http" => hyper.oauth.is_loopback(u.host),
+        _ => u.scheme.contains("."),
+    }
+}
+
+/// `http://127.0.0.1:4711/cb` as `http://127.0.0.1` and `/cb`, or nothing for another address.
+priv fn split_loopback(uri: str) -> Option<(str, str)> {
+    let start = "http://"
+    if !uri.starts_with(start) { return .None }
+    let rest: str = uri[start.len()..].clone()
+    let end: u64 = rest.len()
+    for mark in ["/", "?"] { end = std.num.min(end, rest.find(mark) ?? rest.len()) }
+    let host: str = rest[0..end].clone()
+    let path: str = rest[end..].clone()
+    for name in ["127.0.0.1", "[::1]", "localhost"] {
+        if host == name { return .Some((host, path)) }
+        if host.starts_with("$name:") {
+            let port = std.num.parse_u64(host[name.len() + 1..]) ?? 0
+            if port > 0 && port < 65536 { return .Some((name.clone(), path)) }
+        }
+    }
+    .None
+}
+
+/// Whether the client registered `uri`. An app on a device picks its port when it runs (RFC 8252 §7.3).
+fn Client.allows_redirect(c: Client, uri: str) -> bool {
+    if !is_redirect(uri) { return false }
+    if c.redirect_uris.contains(uri) { return true }
+    let .Some(given) = split_loopback(uri) else { return false }
+    for r in c.redirect_uris {
+        if split_loopback(r) is .Some(kept) && kept.0 == given.0 && kept.1 == given.1 { return true }
+    }
+    false
+}
+
+/// The host of an address, or its scheme for an app on the device.
+priv fn destination(uri: str) -> str {
+    let r = try std.url.parse(uri)
+    let .Ok(u) = r else { return "" }
+    if u.scheme == "https" || u.scheme == "http" { u.host.clone() } else { u.scheme.clone() }
+}
+
+// ── Subjects ────────────────────────────────────────────────────────────────────────────────
+
+fn Client.sector_of(c: Client) -> str fails { hyper.oauth.Error } {
+    if !c.sector.is_empty() { return c.sector.clone() }
+    let host: str = ""
+    for r in c.redirect_uris {
+        let h = destination(r)
+        if !host.is_empty() && h != host { fail hyper.oauth.Error.new("server_error", "This client has redirect addresses on more than one host and no sector.") }
+        host = h
+    }
+    host
+}
+
+/// The subject that this client sees.
+priv fn subject_for(s: Site, c: Client, subject: str) -> str fails { hyper.oauth.Error } {
+    if !c.pairwise { return subject.clone() }
+    if s.config.pairwise_secret.is_empty() { fail hyper.oauth.Error.new("server_error", "The provider has no secret for pairwise subjects.") }
+    hyper.jose.b64(std.crypto.hmac_sha256(s.config.pairwise_secret, "${c.sector_of()?}\0$subject"))
+}
+
+// ── Authentication ──────────────────────────────────────────────────────────────────────────
+
+priv fn bad_client() -> hyper.oauth.Error { hyper.oauth.invalid_client("The client is unknown or could not prove who it is.") }
+
+/// The client that sent the request, after its proof. Failures are counted for each address and
+/// client, and too many of them end before the proof is looked at.
+priv fn authenticate(s: Site, c: hyper.Ctx, f: hyper.oauth.Params) -> Client needs { Parts } fails { hyper.oauth.Error, hyper.store.Unavailable } {
+    let who = hyper.oauth.presented(c.header("Authorization"), f)?
+    let key = "oauth:tries:${hyper.oauth.digest("${hyper.client_ip(c)}\0${who.client_id}")}"
+    let failed = std.num.parse_u64(hyper.store.Store.get(key)? ?? "0") ?? 0
+    if failed >= s.config.tries { fail hyper.oauth.Error.new("too_many_requests", "There are too many failed tries. Try again in a minute.") }
+
+    let known = Clients.find(who.client_id)
+    if known is .Some(client) {
+        if proves(s, client, who)? { return client.clone() }
+    }
+    let _ = hyper.store.Store.incr(key, 1, 60_000)?
+    fail bad_client()
+}
+
+priv fn proves(s: Site, client: Client, who: hyper.oauth.Presented) -> bool needs { hyper.store.Store, std.sys.Clock } fails { hyper.store.Unavailable } {
+    match client.auth {
+        .None => who.method is .None,
+        .Secret => who.method is .SecretBasic | .SecretPost && fits(who.secret, client.secret_hash),
+        .PrivateKey => who.method is .PrivateKeyJwt && signed_by(s, client, who.assertion)?,
+    }
+}
+
+/// An assertion after RFC 7523 §3: from the client, about the client, for this server, for an hour
+/// at most, and used once.
+priv fn signed_by(s: Site, client: Client, assertion: str) -> bool needs { hyper.store.Store, std.sys.Clock } fails { hyper.store.Unavailable } {
+    let now = hyper.jose.now()
+    let parsed = try hyper.jose.KeySet.parse(client.jwks)
+    let .Ok(keys) = parsed else { return false }
+    let want = hyper.jose.Expect { issuer: .Some(client.id.clone()), audience: .Some(s.config.issuer.clone()), subject: .Some(client.id.clone()), required: ["jti"] }
+    let read = try keys.verify_jwt(assertion, want, now)
+    let .Ok(claims) = read else { return false }
+
+    let left: i64 = (claims.exp ?? now) - now
+    if left > 3600 || claims.jti.is_empty() { return false }
+    hyper.store.Store.add("oauth:jti:${hyper.oauth.digest("${client.id}\0${claims.jti}")}", "1", (left + 60).to_u64() * 1000)?
+}
