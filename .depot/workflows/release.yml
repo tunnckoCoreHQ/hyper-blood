@@ -47,8 +47,6 @@ jobs:
     name: ${{ needs.plan.outputs.channel }} build
     needs: plan
     runs-on: depot-ubuntu-24.04-4
-    outputs:
-      version: ${{ needs.plan.outputs.version }}
     steps:
       - uses: actions/checkout@v7
       - uses: ./.depot/actions/setup
@@ -68,7 +66,8 @@ jobs:
         with:
           channel: ${{ needs.plan.outputs.channel }}
           commit: ${{ github.sha }}
-          version: ${{ needs.build.outputs.version }}
+          # Depot CI leaves an output of a job empty when it reads `needs`, so this one comes from the job plan.
+          version: ${{ needs.plan.outputs.channel == 'prod' && needs.plan.outputs.version || '' }}
       - name: Deploy the site
         id: deploy
         working-directory: site
