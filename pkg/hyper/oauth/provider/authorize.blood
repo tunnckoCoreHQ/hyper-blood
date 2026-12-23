@@ -170,8 +170,8 @@ priv fn is_fresh(w: Wish, login: Login) -> bool needs { std.sys.Clock } {
     match w.max_age { .Some(most) => login.auth_time > 0 && hyper.jose.now() - login.auth_time <= most, .None => true }
 }
 
-priv fn ticket_key(ticket: str) -> str { "oauth:ticket:${hyper.oauth.digest(ticket)}" }
-priv fn shown_key(ticket: str) -> str { "oauth:consent-page:${hyper.oauth.digest(ticket)}" }
+priv fn ticket_key(ticket: str) -> str { "oauth-open:ticket:${hyper.oauth.digest(ticket)}" }
+priv fn shown_key(ticket: str) -> str { "oauth-open:consent-page:${hyper.oauth.digest(ticket)}" }
 
 priv fn ask_of(client: Client, w: Wish) -> Ask {
     Ask {
@@ -259,7 +259,7 @@ priv fn consent(s: Site, mut c: hyper.Ctx) -> http.Response needs { Parts } fail
 
     // Of two answers, the first one counts.
     if !hyper.store.Store.delete(shown_key(ticket))? { fail old }
-    if !shown.ticket.is_empty() { let _ = hyper.store.Store.delete("oauth:ticket:${shown.ticket}")? }
+    if !shown.ticket.is_empty() { let _ = hyper.store.Store.delete("oauth-open:ticket:${shown.ticket}")? }
     if !shown.device.is_empty() { return answer_device(s, mut c, client, shown, login, decision == "allow")? }
     if decision == "deny" { return bounce(s, w.redirect_uri, w.state, "access_denied", "The person said no.") }
 

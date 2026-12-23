@@ -146,7 +146,7 @@ priv fn bad_client() -> hyper.oauth.Error { hyper.oauth.invalid_client("The clie
 /// client, and too many of them end before the proof is looked at.
 priv fn authenticate(s: Site, c: hyper.Ctx, f: hyper.oauth.Params) -> Client needs { Parts } fails { hyper.oauth.Error, hyper.store.Unavailable } {
     let who = hyper.oauth.presented(c.header("Authorization"), f)?
-    let key = "oauth:tries:${hyper.oauth.digest("${hyper.client_ip(c)}\0${who.client_id}")}"
+    let key = "oauth-count:tries:${hyper.oauth.digest("${hyper.rate_limit.address(c)}\0${who.client_id}")}"
     let failed = std.num.parse_u64(hyper.store.Store.get(key)? ?? "0") ?? 0
     if failed >= s.config.tries { fail hyper.oauth.Error.new("too_many_requests", "There are too many failed tries. Try again in a minute.") }
 
@@ -178,7 +178,7 @@ priv fn signed_by(s: Site, client: Client, assertion: str) -> bool needs { hyper
 
     let left: i64 = (claims.exp ?? now) - now
     if left > 3600 || claims.jti.is_empty() { return false }
-    hyper.store.Store.add("oauth:jti:${hyper.oauth.digest("${client.id}\0${claims.jti}")}", "1", (left + 60).to_u64() * 1000)?
+    hyper.store.Store.add("oauth-used:jti:${hyper.oauth.digest("${client.id}\0${claims.jti}")}", "1", (left + 60).to_u64() * 1000)?
 }
 
 /// A member of a token that nobody verified, `""` when it is not there. It only says what to look up.

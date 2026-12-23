@@ -7,7 +7,7 @@ priv const PUSHED_SECONDS: i64 = 90
 
 fn is_pushed(request_uri: str) -> bool { request_uri.starts_with(PUSHED) }
 
-priv fn pushed_key(request_uri: str) -> str { "oauth:pushed:${hyper.oauth.digest(request_uri)}" }
+priv fn pushed_key(request_uri: str) -> str { "oauth-open:pushed:${hyper.oauth.digest(request_uri)}" }
 
 fn push(s: Site, c: hyper.Ctx) -> http.Response needs { Parts } fails { hyper.oauth.Error, hyper.store.Unavailable, std.os.Errno } {
     let f = form(c)?

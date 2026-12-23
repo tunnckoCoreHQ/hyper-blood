@@ -48,7 +48,7 @@ pub layer Tokens.Jwt(issuer: str, audience: str, any_type: bool): Tokens needs {
             hyper.jose.Error.Unavailable => fail .Unavailable,
             e => fail invalid(e.message()),
         }
-        caller(claims.json, claims.sub, claims.scopes())
+        caller(claims.json, named(claims), claims.scopes())
     }
 }
 
@@ -121,9 +121,16 @@ priv fn judge(c: Introspection, json: str, now: i64) -> hyper.Principal fails { 
     // The provider answered over TLS, so there is no signature, and the algorithm says nothing.
     let answer = hyper.jose.Jws { header: hyper.jose.Header { alg: .EdDSA }, payload: std.bytes.of_str(json) }
     let claims = answer.claims(want, now) catch { e => fail invalid(e.message()) }
-    let subject = if claims.sub.is_empty() { claims.text("client_id") ?? "" } else { claims.sub.clone() }
+    let subject = named(claims)
     if subject.is_empty() { fail invalid("The token names no caller.") }
     caller(json, subject, claims.scopes())
+}
+
+/// The name of the caller: `sub`, or `client:` and its id for a client that acts for itself. An account can
+/// have the same name as a client (RFC 9068 §5).
+priv fn named(claims: hyper.jose.Claims) -> str {
+    let client = claims.text("client_id") ?? ""
+    if !client.is_empty() && (claims.sub.is_empty() || claims.sub == client) { "client:$client" } else { claims.sub.clone() }
 }
 
 priv fn caller(json: str, subject: str, scopes: Vec<str>) -> hyper.Principal {

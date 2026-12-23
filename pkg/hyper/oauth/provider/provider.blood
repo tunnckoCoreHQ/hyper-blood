@@ -360,14 +360,14 @@ priv fn words(text: str) -> Vec<str> {
 
 /// Counts one event of `who` in this minute, and says whether there were more than `most`.
 priv fn too_many(kind: str, who: str, most: u64) -> bool needs { hyper.store.Store } fails { hyper.store.Unavailable } {
-    hyper.store.Store.incr("oauth:$kind:${hyper.oauth.digest(who)}", 1, 60_000)?.0 > most
+    hyper.store.Store.incr("oauth-count:$kind:${hyper.oauth.digest(who)}", 1, 60_000)?.0 > most
 }
 
 /// Limits the requests that make an entry in the store. Without the address of the caller there is
 /// no limit, because one caller could then lock out everybody.
 priv fn limit_starts(s: Site, c: hyper.Ctx) needs { hyper.store.Store } fails { hyper.oauth.Error, hyper.store.Unavailable } {
-    let ip = hyper.client_ip(c)
-    if !ip.is_empty() && too_many("starts", ip, s.config.starts)? {
+    let ip = hyper.rate_limit.address(c)
+    if ip != "unknown" && too_many("starts", ip, s.config.starts)? {
         fail hyper.oauth.Error.new("too_many_requests", "There are too many requests. Try again in a minute.")
     }
 }

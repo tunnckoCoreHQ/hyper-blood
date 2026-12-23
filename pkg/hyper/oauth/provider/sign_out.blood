@@ -5,7 +5,7 @@ namespace hyper.oauth.provider
 @derive(std.Json)
 priv struct Leaving { subject: str, to: str = "" }
 
-priv fn leaving_key(ticket: str) -> str { "oauth:leaving:${hyper.oauth.digest(ticket)}" }
+priv fn leaving_key(ticket: str) -> str { "oauth-open:leaving:${hyper.oauth.digest(ticket)}" }
 
 /// Signs out at once when the ID token shows that the client knows who is signed in. Else the
 /// person is asked, because any site can send a browser here.
@@ -32,7 +32,11 @@ fn sign_out(s: Site, mut c: hyper.Ctx) -> http.Response needs { Parts } fails { 
         to = p.onto(to)
     }
 
-    let .Some(login) = Accounts.signed_in(mut c) else { return left(mut c, to) }
+    let .Some(login) = Accounts.signed_in(mut c) else {
+        // Anybody can register a client with any address. No person has answered a page, so this would be an open redirect.
+        let open: bool = match client { .Some(x) => x.open, .None => false }
+        return left(mut c, if open { "" } else { to })
+    }
     if client is .Some(x) && !hint.is_empty() {
         if subject_for(s, x, login.subject)? == hint {
             Accounts.sign_out(mut c)

@@ -3,7 +3,7 @@
 namespace hyper.oauth.provider
 
 priv const OPEN_PREFIX: str = "open_"
-priv fn open_key(id: str) -> str { "oauth:client:$id" }
+priv fn open_key(id: str) -> str { "oauth-client:$id" }
 
 /// The client of the app, else the one that registered itself.
 fn find_client(s: Site, id: str) -> Option<Client> needs { Clients, hyper.store.Store } fails { hyper.store.Unavailable } {

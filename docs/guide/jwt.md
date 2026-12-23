@@ -76,4 +76,5 @@ The scopes come from the claim `scope`, and from `scp`, which some issuers use. 
 ## Limits
 
 - The server answers one request at a time, so the other requests wait during a fetch of the keys.
+- A token that belongs to a key, with the claim `cnf`, is refused. [The plugin for APIs](oauth-api.md) can check the proof of that key.
 - The token comes from the header only, and not from a cookie or the query.

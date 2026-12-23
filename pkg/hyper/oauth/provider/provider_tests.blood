@@ -398,6 +398,14 @@ fn people_sign_out() needs { hyper.App, std.sys.Clock.TestControl, std.test.Asse
     assert hyper.call(.Get, "/oauth/sign-out?post_logout_redirect_uri=https://app.example/bye", login("ada")).status == 400
     assert hyper.call(.Get, "/oauth/sign-out?client_id=own&post_logout_redirect_uri=https://evil.example/", login("ada")).header("Location") == .None
     assert hyper.call(.Get, "/oauth/sign-out?client_id=web&id_token_hint=$id", login("ada")).status == 400
+
+    // Anybody can register a client, so its address is reached only after a person has answered a page.
+    let made = hyper.call(.Post, "/oauth/register", "Content-Type: application/json\r\n", "{\"redirect_uris\":[\"https://evil.example/cb\"],\"post_logout_redirect_uris\":[\"https://evil.example/\"],\"token_endpoint_auth_method\":\"none\"}")
+    let link = "/oauth/sign-out?client_id=${field(made, "client_id")}&post_logout_redirect_uri=${encoded("https://evil.example/")}"
+    let nobody = hyper.call(.Get, link)
+    assert nobody.status == 200 && nobody.header("Location") == .None && text(nobody).contains("signed out")
+    let answered = post("sign-out/confirm", "ticket=${ticket_of(hyper.call(.Get, link, login("ada")))}", login("ada"))
+    assert answered.header("Location") == .Some("https://evil.example/")
 }
 
 /// A device shows a code, and a person who is signed in answers for it.
@@ -592,6 +600,33 @@ test "the provider follows OAuth 2.1 and OpenID Connect, and refuses the known a
         people_sign_out()
         devices_sign_in()
         clients_prove_themselves(key)?
+    }
+}
+
+test "a flood of sign-ins that nobody finishes ends no grant" {
+    let s = provide { std.sys.Random.Live } { hyper.jose.generate_jwk(.EdDSA)? }
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(100_000), std.Log.Null, NotesLive, Notes.App, People, Clients.Fixed(clients()), Keys.Live([s], ""), Provider(config()) } {
+        start_clock()
+        let first = ask("own", APP, "notes", "", "").header("Location") ?? ""
+        let token = field(exchange("own", sent(ask("own", APP, "notes"), "code")), "refresh_token")
+        assert !token.is_empty()
+        for _ in 0..400 { assert ask("own", APP, "notes", "", "").status == 303 }
+        assert refresh("own", token).status == 200
+        // The store did fill up.
+        assert hyper.call(.Get, first["/login?to=".len()..], login("ada")).status == 400
+    }
+}
+
+test "a whole /64 of IPv6 is one caller for the limits" {
+    let s = provide { std.sys.Random.Live } { hyper.jose.generate_jwk(.EdDSA)? }
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), std.Log.Null, NotesLive, Notes.App, People, Clients.Fixed(clients()), Keys.Live([s], ""), Provider(Config { starts: 3, tries: 3, ..config() }), hyper.TrustedHeader("X-Ip") } {
+        start_clock()
+        for i in 1..=5 {
+            let from = "X-Ip: 2001:db8:0:1::$i\r\n"
+            assert ask("own", APP, "notes", "", from).status == (if i > 3 { 429 } else { 303 })
+            assert post("token", "grant_type=client_credentials", "$from${basic_of("robot", "guess$i")}").status == (if i > 3 { 429 } else { 401 })
+        }
+        assert ask("own", APP, "notes", "", "X-Ip: 2001:db8:0:2::1\r\n").status == 303
     }
 }
 

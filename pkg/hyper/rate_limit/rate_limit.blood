@@ -50,9 +50,11 @@ priv fn compile(config: Config) -> Map<u32, Rule> needs { hyper.App } fails { hy
     out
 }
 
-/// Who is counted: the subject, else the address. One customer usually has a whole /64 of IPv6, so that counts as one.
-pub fn who(c: hyper.Ctx) -> str {
-    if c.principal is .Some(_) { return hyper.store.caller(c) }
+/// Who is counted: the subject, else the [[address]].
+pub fn who(c: hyper.Ctx) -> str { if c.principal is .Some(_) { hyper.store.caller(c) } else { address(c) } }
+
+/// The address for a count, or `unknown`. One customer usually has a whole /64 of IPv6, so that counts as one.
+pub fn address(c: hyper.Ctx) -> str {
     match http.parse_ip(hyper.client_ip(c)) {
         .Some(.V4 { addr }) => "4:$addr",
         .Some(.V6 { hi, lo }) => if hi == 0 && (lo >> 32) == 0xffff { "4:${lo & 0xffff_ffff}" } else { "6:$hi" },

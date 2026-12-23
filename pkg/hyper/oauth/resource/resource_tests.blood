@@ -51,6 +51,8 @@ test "a JWT names the caller, and everything that is not an access token for thi
                 let r = get("/open", hyper.jose.sign(s, claims(from, to), "at+jwt")?)
                 assert r.status == 401 && challenge_of(r).contains("error=\"invalid_token\"")
             }
+            // An account can have the name of a client, and a client the name of an account.
+            assert text(get("/me", hyper.jose.sign(s, claims("\"sub\":\"ada\"", "\"sub\":\"app\""), "at+jwt")?)) == "client:app"
             assert get("/me", "${good}x").status == 401 && get("/me", "junk").status == 401
 
             let poor = get("/files", hyper.jose.sign(s, claims("files:read", "other"), "at+jwt")?)

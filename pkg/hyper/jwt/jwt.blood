@@ -52,6 +52,8 @@ priv fn identify(c: hyper.Ctx, want: hyper.jose.Expect) -> Option<hyper.Principa
 
     let token = rest.trim()
     let claims = hyper.jose.Keys.verify("$token")?.claims(want, hyper.jose.now())?
+    // The token belongs to a key (RFC 7800), and this plugin asks for no proof of it.
+    if hyper.jose.members(claims.json, 256)?.any({ m => m.name == "cnf" }) { fail .BadType }
     if claims.sub.is_empty() { fail .MissingClaim { claim: "sub" } }
     .Some(hyper.Principal { subject: claims.sub.clone(), scopes: claims.scopes(), scheme: "jwt", claims: claims.json.clone() })
 }
