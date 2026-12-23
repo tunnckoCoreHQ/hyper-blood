@@ -183,6 +183,17 @@ priv fn ipv4_ok(x: str) -> bool {
     true
 }
 
+/// At least 32 characters with at least 10 different ones, so a placeholder or one repeated word is refused.
+priv fn secret_ok(x: str) -> bool {
+    let seen: [bool; 256] = [false; 256]
+    let kinds: u64 = 0
+    for b in std.bytes.of_str(x) {
+        if !seen[b.to_u64()] { kinds += 1 }
+        seen[b.to_u64()] = true
+    }
+    x.len() >= 32 && kinds >= 10
+}
+
 /// Whether `x` has the format. A name that isn't known here is true: it's only described.
 pub fn matches_format(x: str, format: str) -> bool {
     match format {
@@ -193,6 +204,7 @@ pub fn matches_format(x: str, format: str) -> bool {
         "uri" => uri_ok(x),
         "hostname" => hostname_ok(x),
         "ipv4" => ipv4_ok(x),
+        "secret" => secret_ok(x),
         _ => true,
     }
 }

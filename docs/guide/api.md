@@ -52,7 +52,7 @@ pub struct NewTodo {
 }
 ```
 
-The rules are `min`, `max`, `min_len`, `max_len`, `pattern` and `format`. The formats `email`, `uuid`, `uri`, `date`, `date-time`, `ipv4` and `hostname` are checked. A refined type, such as `type Port = u16 where 1 <= self && self <= 65535`, works for a field and for a parameter.
+The rules are `min`, `max`, `min_len`, `max_len`, `pattern` and `format`. The formats `email`, `uuid`, `uri`, `date`, `date-time`, `ipv4`, `hostname` and `secret` are checked. A refined type, such as `type Port = u16 where 1 <= self && self <= 65535`, works for a field and for a parameter.
 
 A rule that these cannot say is a function. `message` is what the caller reads:
 

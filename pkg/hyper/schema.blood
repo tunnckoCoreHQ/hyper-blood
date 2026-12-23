@@ -47,7 +47,7 @@ pub struct Rules {
     pub max_len: Option<u64> = .None,
     /// A regular expression that must be found in the text.
     pub pattern: str = "",
-    /// `email`, `uuid`, `uri`, `date`, `date-time`, `ipv4` or `hostname` is checked. Any other name is only described.
+    /// `email`, `uuid`, `uri`, `date`, `date-time`, `ipv4`, `hostname` or `secret` is checked. Any other name is only described.
     pub format: str = "",
     /// What the function of `valid: f` asks for, in words, or `""` without one. No output can check it.
     pub own: str = "",
@@ -293,7 +293,8 @@ impl Schema for str {
             check_count(hyper.internal.count_chars(x), "characters", rules, at, mut out)
         }
         if !rules.format.is_empty() && !hyper.internal.matches_format(x, rules.format) {
-            out.push(issue(at, "invalid_format", "must be a valid ${rules.format}"))
+            let what = if rules.format == "secret" { "must be a random secret of 32 characters or more" } else { "must be a valid ${rules.format}" }
+            out.push(issue(at, "invalid_format", what))
         }
         if !rules.pattern.is_empty() && !hyper.internal.matches_pattern(x, rules.pattern) {
             out.push(issue(at, "invalid_format", "must match ${rules.pattern}"))

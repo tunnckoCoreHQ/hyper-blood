@@ -1,0 +1,36 @@
+namespace hyper
+
+@derive(Schema, Eq, Show)
+struct AppEnv {
+    @hyper.Schema(format: "secret") session_key: str,
+    port: u16 = 3000,
+    debug: bool = false,
+    origins: Vec<str> = [],
+    sentry_dsn: Option<str>,
+    sort: ShopSort = ShopSort.Asc,
+}
+
+const LONG: str = "k8Jd02mZxQ7vLr5TnB1cYw9HsUe4GpAf"
+
+test "the environment gives a typed value" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("SESSION_KEY", LONG), ("PORT", "8080"), ("DEBUG", "true"), ("ORIGINS", "https://a.test, https://b.test"), ("SENTRY_DSN", ""), ("SORT", "desc")])?) } {
+        assert env<AppEnv>()? == AppEnv { session_key: LONG, port: 8080, debug: true, origins: ["https://a.test", "https://b.test"], sentry_dsn: .None, sort: ShopSort.Desc }
+    }
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("SESSION_KEY", LONG)])?) } { assert env<AppEnv>()?.port == 3000 }
+}
+
+test "every wrong variable is named, and no value is in the message" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PORT", "hunter2"), ("DEBUG", "hunter3"), ("SORT", "hunter4")])?) } {
+        let got = try env<AppEnv>()
+        let .Err(e) = got else { assert false; return }
+        assert [i.path.clone() for i in e.issues] == ["SESSION_KEY", "PORT", "DEBUG", "SORT"]
+        assert !"$e".contains("hunter") && "$e".contains("SESSION_KEY: is required")
+    }
+    for weak in ["short", "hunter2hunter2hunter2hunter2hunter2", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] {
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("SESSION_KEY", weak.clone())])?) } {
+            let got = try env<AppEnv>()
+            let .Err(e) = got else { assert false; return }
+            assert e.issues.len() == 1 && !"$e".contains(weak)
+        }
+    }
+}
