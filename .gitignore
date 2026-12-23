@@ -1,0 +1,14 @@
+.blood/
+/target/
+/result
+node_modules/
+.turbo/
+*.log
+.DS_Store
+.cache
+*.ignored
+
+# Secrets and local environment.
+.env
+.env.*
+.envrc

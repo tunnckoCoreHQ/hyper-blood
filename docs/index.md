@@ -1,0 +1,16 @@
+---
+title: hyper-blood
+description: Hyper for Blood - one API definition gives a server, OpenAPI, MCP tools, a CLI and typed clients
+sidebar:
+  label: Introduction
+---
+
+# hyper-blood
+
+You write one API definition in Blood. It gives the server, an OpenAPI document with schemas, MCP tools, a CLI for the API, and typed clients.
+
+Blood is a pre-alpha language and its cryptography is unaudited, so do not use this in production.
+
+- [Install](guide/install.md): how to add it to a project
+- [Define an API](guide/api.md): operations, parameters, schemas, failures and plugins
+- [Glossary](reference/glossary.md): the terms, one meaning each

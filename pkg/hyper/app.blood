@@ -1,0 +1,94 @@
+/// The running side of an API: the request context, the app service that plugins wrap, and the
+/// bridge to `pkg/http`.
+namespace hyper
+
+/// Who calls. An auth plugin sets it, and [[guard]] and the operations read it.
+@derive(Eq, Show)
+pub struct Principal {
+    pub subject: str,
+    pub scopes: Vec<str> = [],
+    /// How the caller was recognized: `jwt`, `session`, `api_key`, `basic`.
+    pub scheme: str = "",
+    /// The verified claims as a JSON object.
+    pub claims: str = "{}",
+}
+
+/// One request on its way through the plugins to its operation.
+pub struct Ctx {
+    pub req: http.Request,
+    pub principal: Option<Principal> = .None,
+    /// What plugins pass to each other and to the operation.
+    pub vars: Map<str, str> = Map.new(),
+    /// Headers that go on the response, whoever makes it.
+    pub reply_headers: Vec<(str, str)> = [],
+}
+
+pub fn Ctx.new(move req: http.Request) -> Ctx { Ctx { req } }
+
+/// The id of the matched route: [[Endpoint.route]], or `http.NO_ROUTE`.
+@inline
+pub fn Ctx.route(c: Ctx) -> u32 { c.req.route_id }
+pub fn Ctx.method(c: Ctx) -> http.Method { c.req.method() }
+pub fn Ctx.path(c: Ctx) -> str { std.bytes.to_str(c.req.path()) ?? "" }
+pub fn Ctx.header(c: Ctx, name: str) -> Option<str> { c.req.header(name) }
+pub fn Ctx.set_header(mut c: Ctx, name: str, value: str) { c.reply_headers.push((name.clone(), value.clone())) }
+pub fn Ctx.set(mut c: Ctx, key: str, value: str) { c.vars.insert(key.clone(), value.clone()) }
+pub fn Ctx.get(c: Ctx, key: str) -> Option<str> { c.vars.lookup(key) }
+
+/// An application. `@derive(hyper.Api)` writes the first layer, and a plugin is a layer that
+/// wraps it: `layer Timing: hyper.App needs { hyper.App }`.
+pub service App {
+    fn spec() -> Spec
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict }
+    fn handle(mut c: Ctx) -> http.Response
+}
+
+/// Runs a [[App]] on `pkg/http`.
+pub layer Http: http.App needs { App } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { App.routes(mut b)? }
+    fn handle(mut req: http.Request) -> http.Response {
+        let wire = req.wire()
+        let owned = std.mem.replace(mut req, http.Request.from_wire(wire, std.bytes.Bytes.new()))
+        let c = Ctx.new(move owned)
+        let answer = App.handle(mut c)
+        let Ctx { req: back, reply_headers, .. } = move c
+        req = move back
+        for (name, value) in reply_headers { answer = answer.with_added_header(name, value) }
+        answer
+    }
+}
+
+/// Serves the app on `127.0.0.1`. `http.serve_with` inside `provide { hyper.Http }` has every option.
+pub fn serve(port: u16) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError, http.RouteConflict } {
+    provide { Http } { http.serve(port)? }
+}
+
+/// Answers one request in memory, through every plugin.
+pub fn call(method: http.Method, target: str, headers: str = "", body: str = "") -> http.Response needs { App } {
+    provide { Http } { http.call(method, target, headers, body) }
+}
+
+/// The id of route `index` of the owner `path`, the same in every build. Owners share the id
+/// space, and `RouterBuilder` refuses nothing on a clash, so an owner has at most 4096 routes.
+pub fn route_id(path: str, index: u32) -> u32 {
+    let h: u64 = 0xcbf29ce484222325
+    for b in std.bytes.of_str(path) { h = hyper.internal.fnv(h, b) }
+    let high: u32 = ((h ^ (h >> 32)) & 0x7ffff).to_u32()
+    (high << 12) | (index & 0xfff)
+}
+
+@overflow(wrap)
+pub fn hyper.internal.fnv(h: u64, b: u8) -> u64 { (h ^ b.to_u64()) * 0x100000001b3 }
+
+/// Refuses a caller that is unknown (`401`) or lacks a scope (`403`). The derived dispatcher calls
+/// it before it reads any input, so a forgotten auth plugin closes a route and never opens it.
+pub fn guard(c: Ctx, scopes: str) fails { http.Answered } {
+    let .Some(who) = c.principal else {
+        fail http.Answered { answer: problem(401, "unauthorized", "This needs a known caller.", "Send valid credentials.") }
+    }
+    for want in scopes.split(" ") {
+        if !want.is_empty() && !who.scopes.contains(want) {
+            fail http.Answered { answer: problem(403, "forbidden", "The caller lacks the scope $want.") }
+        }
+    }
+}

@@ -1,0 +1,131 @@
+/// Errors on the wire: RFC 9457 problem details with a stable `code`, a `fix` and the issues.
+namespace hyper
+
+@derive(std.Json, Eq, Show)
+pub struct Problem {
+    @std.Json(rename: "type", omit_empty: true) pub kind: str = "",
+    pub title: str = "",
+    pub status: u16 = 500,
+    @std.Json(omit_empty: true) pub detail: str = "",
+    /// The stable name for programs.
+    @std.Json(omit_empty: true) pub code: str = "",
+    /// What the caller can do about it.
+    @std.Json(omit_empty: true) pub fix: str = "",
+    @std.Json(omit_empty: true) pub issues: Vec<Issue> = [],
+}
+
+pub fn Problem.response(p: Problem) -> http.Response { http.Response.problem_json(p.status, p) }
+
+/// A problem response. `detail` goes to the caller, so it must not hold internal details.
+pub fn problem(status: u16, code: str, detail: str, fix: str = "") -> http.Response {
+    Problem { title: http.reason(status), status, detail: detail.clone(), code: code.clone(), fix: fix.clone() }.response()
+}
+
+/// `400 validation_failed` with each issue.
+pub fn invalid(move issues: Vec<Issue>) -> http.Response {
+    Problem {
+        title: "Bad Request", status: 400, detail: "The request does not match the schema.", code: "validation_failed",
+        fix: "Correct the fields in `issues`.", issues,
+    }.response()
+}
+
+pub fn invalid_one(path: str, code: str, message: str) -> http.Response {
+    invalid([Issue { path: path.clone(), code: code.clone(), message: message.clone() }])
+}
+
+/// What `@hyper.Failure(..)` may set on an error's variant or on an error struct.
+pub struct FailureAttrs {
+    pub status: u16 = 500,
+    /// The variant's name in snake case when unset.
+    pub code: str = "",
+    /// The doc comment when unset. The caller reads it.
+    pub message: str = "",
+    pub fix: str = "",
+}
+
+/// An error that an operation may answer with. The fields of the error never reach the caller.
+///
+///     @derive(hyper.Failure)
+///     pub enum TodoError {
+///         /// There is no todo with this id.
+///         @hyper.Failure(status: 404) TodoMissing { id: u64 },
+///     }
+@deriver(derive_failure, attrs: FailureAttrs, uses: [std.Vec, hyper.internal.failure])
+pub trait Failure {
+    /// Every way to fail, for the outputs.
+    fn all() -> Vec<FailureSpec>
+    fn one(e: Self) -> FailureSpec
+}
+
+pub fn FailureSpec.response(f: FailureSpec) -> http.Response { problem(f.status, f.code, f.message, f.fix) }
+
+pub fn hyper.internal.failure(status: u16, code: str, message: str, fix: str) -> FailureSpec {
+    FailureSpec { status, code: code.clone(), message: message.clone(), fix: fix.clone() }
+}
+
+impl Failure for std.NotFound {
+    fn all() -> Vec<FailureSpec> { [FailureSpec { status: 404, code: "not_found", message: "There is nothing here." }] }
+    fn one(_e: Self) -> FailureSpec { FailureSpec { status: 404, code: "not_found", message: "There is nothing here." } }
+}
+impl Failure for std.Malformed {
+    fn all() -> Vec<FailureSpec> { [FailureSpec { status: 400, code: "malformed", message: "The input is malformed." }] }
+    fn one(_e: Self) -> FailureSpec { FailureSpec { status: 400, code: "malformed", message: "The input is malformed." } }
+}
+impl Failure for std.Overflow {
+    fn all() -> Vec<FailureSpec> { [FailureSpec { status: 400, code: "overflow", message: "A number is out of range." }] }
+    fn one(_e: Self) -> FailureSpec { FailureSpec { status: 400, code: "overflow", message: "A number is out of range." } }
+}
+impl Failure for std.sys.IoError {
+    fn all() -> Vec<FailureSpec> { [FailureSpec { status: 500, code: "internal", message: "Something went wrong." }] }
+    fn one(_e: Self) -> FailureSpec { FailureSpec { status: 500, code: "internal", message: "Something went wrong." } }
+}
+
+priv fn df_expr(mut b: std.meta.Builder, name: str, doc: str, attrs: Vec<std.meta.AttrArg>) -> std.meta.Expr fails { std.meta.Refused } {
+    if !std.meta.has_attr(attrs, "status")? {
+        fail std.meta.Refused { field: name.clone(), reason: "write its status: `@hyper.Failure(status: 404)`" }
+    }
+    let status: i64 = std.meta.attr_int(attrs, "status", 500)?
+    if status < 400 || status > 599 { fail std.meta.Refused { field: name.clone(), reason: "the status of a failure is 400 to 599" } }
+    let code = std.meta.attr_str(attrs, "code", hyper.internal.apply_case(name, "snake_case"))?
+    let message = std.meta.attr_str(attrs, "message", doc.trim())?
+    let st = std.meta.push_expr(mut b, .Lit { lit: .U16 { value: status.to_u16() } })
+    let (c, m, f) = (std.meta.str_lit(mut b, code), std.meta.str_lit(mut b, message), std.meta.str_lit(mut b, std.meta.attr_str(attrs, "fix", "")?))
+    quote { hyper.internal.failure($st, $c, $m, $f) }
+}
+
+priv fn df_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let b = std.meta.builder(s)
+    let info = std.meta.def_info(s, s.target)
+    let all: Vec<std.meta.Expr> = []
+    let one: std.meta.Expr = match info.shape {
+        std.meta.DefShape.Struct { .. } => {
+            let attrs = std.meta.def_attrs(s, s.target)
+            all.push(df_expr(mut b, info.name, info.doc, attrs)?)
+            df_expr(mut b, info.name, info.doc, attrs)?
+        },
+        std.meta.DefShape.Enum { variants, .. } => {
+            let arms: Vec<std.meta.MatchArm> = []
+            for v in variants {
+                all.push(df_expr(mut b, v.name, v.doc, v.attrs)?)
+                let pfs: Vec<std.meta.PatField> = []
+                for f in v.fields { pfs.push(std.meta.PatField { name: f.name.clone(), pat: std.meta.wild_pat(mut b) }) }
+                let pat = std.meta.push_pat(mut b, .Variant { ty: s.target, variant: v.name.clone(), fields: pfs })
+                let body = df_expr(mut b, v.name, v.doc, v.attrs)?
+                arms.push(std.meta.arm(mut b, pat, body))
+            }
+            let e = std.meta.param(mut b, 0)
+            std.meta.match_expr(mut b, e, arms)
+        },
+        _ => fail std.meta.Refused { field: "", reason: "`@derive(hyper.Failure)` works on a struct or an enum" },
+    }
+    let list = quote { [..$all] }
+    std.meta.emit(b, [
+        std.meta.ImplFn { name: "all", overflow: .Default, body: list },
+        std.meta.ImplFn { name: "one", overflow: .Default, body: one },
+    ])
+}
+
+@budget(max_steps: 2000000)
+pub fn derive_failure(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { df_build(s)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+}

@@ -1,0 +1,117 @@
+/// The description of an API. `@derive(hyper.Api)` writes it from the service, and every output
+/// reads it: OpenAPI, the MCP tools, the CLI and the clients.
+namespace hyper
+
+/// Where a parameter is on the wire.
+@derive(Copy, Eq, Show)
+pub enum Where { Path, Query, Header, Cookie }
+
+pub fn Where.name(w: Where) -> str {
+    match w { .Path => "path", .Query => "query", .Header => "header", .Cookie => "cookie" }
+}
+
+@derive(Eq, Show)
+pub struct Param {
+    /// The name in Blood.
+    pub name: str,
+    /// The name on the wire.
+    pub wire: str,
+    pub at: Where,
+    pub ty: Type,
+    pub required: bool = true,
+    pub doc: str = "",
+    pub rules: Rules = Rules {},
+    pub default_json: str = "",
+}
+
+@derive(Eq, Show)
+pub struct Payload {
+    /// `application/json`, `application/x-www-form-urlencoded`, `application/octet-stream`, `text/plain`, or `""` when there is none.
+    pub media: str = "",
+    pub ty: Type = .Nothing,
+}
+
+/// One way in which an operation fails.
+@derive(Eq, Show)
+pub struct FailureSpec {
+    pub status: u16,
+    /// The stable name for programs (`todo_missing`).
+    pub code: str,
+    pub message: str,
+    pub fix: str = "",
+}
+
+@derive(Eq, Show)
+pub struct Endpoint {
+    /// The route id that the router and [[Ctx.route]] use.
+    pub route: u32,
+    /// The service (`Todos`).
+    pub api: str,
+    /// The operation (`list`).
+    pub name: str,
+    pub method: http.Method,
+    /// With the prefix, and `{id}` for a parameter: `/v1/todos/{id}`. A last `*rest` takes the rest of the path.
+    pub path: str,
+    pub status: u16 = 200,
+    pub summary: str = "",
+    pub description: str = "",
+    pub tags: Vec<str> = [],
+    /// Whether a caller must be known. [[guard]] enforces it.
+    pub auth: bool = false,
+    /// The scopes that a caller needs, all of them.
+    pub scopes: Vec<str> = [],
+    pub deprecated: bool = false,
+    /// Whether the operation is an MCP tool. Off unless the definition says `tool: true`.
+    pub tool: bool = false,
+    /// Left out of the public outputs.
+    pub hidden: bool = false,
+    /// What `@hyper.meta(..)` says, for plugins: `("cache", "60")`.
+    pub meta: Vec<(str, str)> = [],
+    pub params: Vec<Param> = [],
+    pub body: Payload = Payload {},
+    pub reply: Payload = Payload {},
+    pub failures: Vec<FailureSpec> = [],
+}
+
+/// `todos_list`: the name of the operation in every output.
+pub fn Endpoint.id(e: Endpoint) -> str { "${hyper.internal.apply_case(e.api, "snake_case")}_${e.name}" }
+
+/// What `@hyper.meta(key: value)` says for `key`.
+pub fn Endpoint.meta_of(e: Endpoint, key: str) -> Option<str> {
+    for (k, v) in e.meta {
+        if k == key { return .Some(v.clone()) }
+    }
+    .None
+}
+
+/// Whether a request that repeats does the same as one: `GET`, `HEAD`, `OPTIONS`, `PUT`, `DELETE`.
+pub fn Endpoint.is_idempotent(e: Endpoint) -> bool {
+    match e.method { .Get | .Head | .Options | .Put | .Delete | .Query => true, _ => false }
+}
+
+pub fn Endpoint.is_read_only(e: Endpoint) -> bool {
+    match e.method { .Get | .Head | .Options | .Query => true, _ => false }
+}
+
+@derive(Eq, Show)
+pub struct Spec {
+    pub title: str = "",
+    pub version: str = "0.0.0",
+    pub description: str = "",
+    pub endpoints: Vec<Endpoint> = [],
+    pub defs: Defs = Defs {},
+}
+
+pub fn Spec.find(s: Spec, id: str) -> Option<Endpoint> {
+    for e in s.endpoints {
+        if e.id() == id { return .Some(e.clone()) }
+    }
+    .None
+}
+
+pub fn Spec.by_route(s: Spec, route: u32) -> Option<Endpoint> {
+    for e in s.endpoints {
+        if e.route == route { return .Some(e.clone()) }
+    }
+    .None
+}

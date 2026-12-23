@@ -1,0 +1,336 @@
+/// The definition of an API: a plain service with a route on each operation.
+///
+///     @derive(hyper.Api)
+///     @hyper.api(prefix: "/v1", title: "Todos")
+///     pub service Todos {
+///         /// Every todo, the newest first.
+///         @hyper.get(path: "/todos", tool: true)
+///         fn list(limit: Option<u32>) -> Vec<Todo>
+///
+///         @hyper.post(path: "/todos", status: 201, scopes: "todos:write")
+///         fn add(todo: NewTodo) -> Todo fails { TodoError }
+///     }
+///
+/// It writes:
+/// - `layer Todos.App: hyper.App needs { Todos }`, the API as the root of an app
+/// - `layer Todos.Mount(prefix): hyper.App needs { hyper.App, Todos }`, the API added to another app
+/// - `fn Todos.spec() -> hyper.Spec`, the description that every output reads
+/// - `fn Todos.extend`, `fn Todos.register` and `fn Todos.dispatch`, the parts of the layers
+///
+/// A parameter comes from the path when the path names it, else from the query on `GET`,
+/// `HEAD`, `DELETE` and `OPTIONS`, and from the JSON body on the rest. An attribute on the
+/// operation says otherwise: `@hyper.query_params(q: "q")`, `@hyper.headers(tenant: "X-Tenant")`,
+/// `@hyper.cookies(sid)`, `@hyper.query_struct(page)`, `@hyper.form(login)`, `@hyper.raw_body(bytes)`.
+/// Some types need no attribute: `hyper.Ctx`, `hyper.Principal`, `Option<hyper.Principal>` and `http.Request`.
+namespace hyper
+
+/// On the service: `prefix`, `title`, `version`, `description`, `tags`, `auth` and `scopes`. The last three hold for each operation.
+pub trait api {}
+/// A route. Keys: `path`, `status`, `summary`, `description`, `tags: "a, b"`, `auth: true`, `public: true`,
+/// `scopes: "a b"`, `deprecated: true`, `tool: true`, `hidden: true` and `max_body` in bytes.
+pub trait get {}
+/// See [[get]].
+pub trait post {}
+/// See [[get]].
+pub trait put {}
+/// See [[get]].
+pub trait patch {}
+/// See [[get]].
+pub trait delete {}
+/// See [[get]].
+pub trait head {}
+/// See [[get]].
+pub trait options {}
+/// See [[get]]. The `QUERY` method: safe, with a body.
+pub trait query {}
+/// Free keys for plugins, read with [[Endpoint.meta_of]]: `@hyper.meta(cache: 60)`.
+pub trait meta {}
+/// What the parameters mean, for the outputs: `@hyper.docs(id: "The id of the todo.")`.
+pub trait docs {}
+pub trait query_params {}
+pub trait query_struct {}
+pub trait headers {}
+pub trait cookies {}
+pub trait body {}
+pub trait form {}
+pub trait raw_body {}
+
+/// See the top of this file.
+@deriver(
+    derive_api,
+    outputs: ["fn {T}.extend", "fn {T}.spec", "fn {T}.register", "fn {T}.dispatch", "layer {T}.App", "layer {T}.Mount"],
+    uses: [
+        api, get, post, put, patch, delete, head, options, query, meta, docs,
+        query_params, query_struct, headers, cookies, body, form, raw_body,
+        App, Ctx, Spec, Endpoint, Principal, Schema, Failure, Payload, http.RouterBuilder, http.Response, http.Answered, http.Method, http.Request, std.Vec, std.Option,
+        hyper.internal.endpoint, hyper.internal.add_param, hyper.internal.add_struct_params, hyper.internal.set_body, hyper.internal.set_reply, hyper.internal.set_media,
+        hyper.internal.add_failures, hyper.internal.add_meta, hyper.internal.push, hyper.internal.set_info, hyper.internal.app_spec, hyper.internal.register,
+        hyper.internal.rules, hyper.Where, http.internal.join_path,         hyper.internal.index_of, hyper.internal.unmatched, hyper.internal.guard,
+        hyper.internal.path, hyper.internal.one, hyper.internal.maybe, hyper.internal.many, hyper.internal.object, hyper.internal.form_body, hyper.internal.json_body,
+        hyper.internal.raw, hyper.internal.need_rule, hyper.internal.principal, hyper.internal.principal_opt, hyper.internal.failed,
+        http.internal.response_empty, http.internal.response_text, http.internal.response_bytes, http.internal.response_json,
+        http.internal.with_empty, http.internal.with_text, http.internal.with_bytes, http.internal.with_json,
+    ],
+)
+pub trait Api {}
+
+// ── What the derived code calls ─────────────────────────────────────────────────────────────
+
+pub fn hyper.internal.endpoint(
+    api_path: str, index: u32, api_name: str, name: str, method: http.Method, prefix: str, path: str, status: u16,
+    summary: str, description: str, tags: str, auth: bool, scopes: str, flags: u64,
+) -> Endpoint {
+    Endpoint {
+        route: route_id(api_path, index), api: api_name.clone(), name: name.clone(), method,
+        path: http.internal.join_path(prefix, path), status, summary: summary.clone(), description: description.clone(),
+        tags: hyper.internal.words(tags, ","), auth, scopes: hyper.internal.words(scopes, " "),
+        deprecated: flags & 1 != 0, tool: flags & 2 != 0, hidden: flags & 4 != 0,
+    }
+}
+
+pub fn hyper.internal.words(text: str, by: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in text.split(by) {
+        let t = w.trim()
+        if !t.is_empty() { out.push(t.clone()) }
+    }
+    out
+}
+
+pub fn hyper.internal.add_param<T: Schema>(mut s: Spec, mut e: Endpoint, name: str, wire: str, at: Where, required: bool, doc: str, move rules: Rules) {
+    let ty = T.describe(mut s.defs)
+    e.params.push(Param { name: name.clone(), wire: wire.clone(), at, ty, required, doc: doc.clone(), rules })
+}
+
+/// Each field of `T` as a query parameter.
+pub fn hyper.internal.add_struct_params<T: Schema>(mut s: Spec, mut e: Endpoint) {
+    let defs = Defs {}
+    let ty = T.describe(mut defs)
+    let .Ref { name } = ty else { return }
+    let .Some(def) = defs.find(name) else { return }
+    let .Object { fields, .. } = def.shape else { return }
+    // A second pass registers the types of the fields, but not the struct that only groups them.
+    for f in fields {
+        for d in defs.items {
+            if d.name != name && !s.defs.items.any({ x => x.path == d.path }) { s.defs.items.push(d.clone()) }
+        }
+        e.params.push(Param {
+            name: f.name.clone(), wire: f.name.clone(), at: .Query, ty: f.ty.clone(), required: f.required, doc: f.doc.clone(),
+            rules: f.rules.clone(), default_json: f.default_json.clone(),
+        })
+    }
+}
+
+pub fn hyper.internal.set_body<T: Schema>(mut s: Spec, mut e: Endpoint, media: str) {
+    e.body = Payload { media: media.clone(), ty: T.describe(mut s.defs) }
+}
+pub fn hyper.internal.set_reply<T: Schema>(mut s: Spec, mut e: Endpoint) {
+    e.reply = Payload { media: "application/json", ty: T.describe(mut s.defs) }
+}
+/// A payload that no schema describes: raw bytes, text or a whole `http.Response`.
+pub fn hyper.internal.set_media(mut e: Endpoint, for_body: bool, media: str) {
+    let ty: Type = if media == "text/plain" { .Text } else if media == "application/octet-stream" { .Bytes } else { .Any }
+    if for_body { e.body = Payload { media: media.clone(), ty } } else { e.reply = Payload { media: media.clone(), ty } }
+}
+pub fn hyper.internal.add_failures<E: Failure>(mut e: Endpoint) {
+    for f in E.all() { e.failures.push(f.clone()) }
+}
+pub fn hyper.internal.add_meta(mut e: Endpoint, key: str, value: str) { e.meta.push((key.clone(), value.clone())) }
+pub fn hyper.internal.push(mut s: Spec, move e: Endpoint) { s.endpoints.push(e) }
+pub fn hyper.internal.set_info(mut s: Spec, title: str, version: str, description: str) {
+    if s.title.is_empty() {
+        s.title = title.clone()
+        s.version = version.clone()
+        s.description = description.clone()
+    }
+}
+pub fn hyper.internal.app_spec() -> Spec needs { App } { App.spec() }
+
+pub fn hyper.internal.register(mut b: http.RouterBuilder, prefix: str, api_path: str, index: u32, method: http.Method, path: str, reads_body: bool, max_body: u64) fails { http.RouteConflict } {
+    let _ = http.internal.register_leaf(
+        mut b, method, http.internal.join_path(prefix, path), route_id(api_path, index), .Reply, .Strict,
+        if max_body == 0 { .None } else { .Some(max_body) }, if reads_body { .Buffer {} } else { .Discard },
+    )?
+}
+
+/// The index of the operation for the matched route, or `count` when the route is another owner's.
+@inline
+pub fn hyper.internal.index_of(c: Ctx, api_path: str, count: u32) -> u32 {
+    let first = route_id(api_path, 0)
+    let id = c.req.route_id
+    if id != http.NO_ROUTE && id >= first && id - first < count { id - first } else { count }
+}
+
+/// `404`, or `405` with `Allow`.
+pub fn hyper.internal.unmatched(c: Ctx) -> http.Response {
+    if c.req.match_status == 405 {
+        return problem(405, "method_not_allowed", "This path has no such method.").with_header("Allow", c.req.allow)
+    }
+    problem(404, "not_found", "There is nothing at this path.")
+}
+
+pub fn hyper.internal.guard(c: Ctx, scopes: str) fails { http.Answered } { hyper.guard(c, scopes)? }
+pub fn hyper.internal.failed<E: Failure>(e: E) -> http.Response { E.one(e).response() }
+
+/// Reads one text value: as it is for a string or a plain enum, and as JSON for a number or a `bool`.
+priv fn read_text<T: Schema + std.Json>(text: str, place: str, name: str, rules: Rules) -> T fails { http.Answered } {
+    let value: T = try {
+        if Schema.is_text<T>() { std.json.decode<T>(std.json.encode(text))? } else { std.json.decode<T>(text)? }
+    } catch {
+        e => fail http.Answered { answer: invalid_one("$place.$name", "invalid_type", "expected ${e.expected}") },
+    }
+    let at: Vec<str> = []
+    let issues: Vec<Issue> = []
+    Schema.check<T>(value, rules, mut at, mut issues)
+    if issues.len() > 0 {
+        for i in mut issues { i.path = "$place.$name" }
+        fail http.Answered { answer: invalid(move issues) }
+    }
+    value
+}
+
+pub fn hyper.internal.path<T: Schema + std.Json>(c: Ctx, slot: u64, name: str, rest: bool, rules: Rules) -> T from {} fails { http.Answered } {
+    let text: str = try { http.internal.path_param<str>(c.req, 0, slot, if rest { .Wildcard } else { .SegmentStrict })? } catch {
+        http.Answered { .. } => fail http.Answered { answer: invalid_one("path.$name", "invalid", "is not a valid path segment") },
+    }
+    read_text<T>(text, "path", name, rules)?
+}
+
+/// Every value of `wire`: the query's `a=1&a=2`, one header or one cookie.
+priv fn values_of(c: Ctx, at: Where, wire: str) -> Vec<str> fails { http.Answered } {
+    match at {
+        .Query => {
+            let raw: str = std.bytes.to_str(c.req.query()) ?? ""
+            let pairs: Vec<(str, str)> = try { http.parse_query_pairs(raw)? } catch {
+                _ => fail http.Answered { answer: invalid_one("query", "invalid", "is not a valid query string") },
+            }
+            [v.clone() for (k, v) in pairs if k == wire]
+        },
+        .Header => match c.req.header(wire) { .Some(v) => [v], .None => [] },
+        .Cookie => match http.cookie_str_opt(c.req.wire(), c.req.rx.view_of(), wire) { .Some(v) => [v], .None => [] },
+        .Path => [],
+    }
+}
+
+pub fn hyper.internal.one<T: Schema + std.Json>(c: Ctx, at: Where, wire: str, rules: Rules) -> T from {} fails { http.Answered } {
+    let vs = values_of(c, at, wire)?
+    if vs.len() == 0 { fail http.Answered { answer: invalid_one("${at.name()}.$wire", "missing", "is required") } }
+    if vs.len() > 1 { fail http.Answered { answer: invalid_one("${at.name()}.$wire", "invalid", "must be given once") } }
+    read_text<T>(vs[0], at.name(), wire, rules)?
+}
+
+pub fn hyper.internal.maybe<T: Schema + std.Json>(c: Ctx, at: Where, wire: str, rules: Rules) -> Option<T> from {} fails { http.Answered } {
+    let vs = values_of(c, at, wire)?
+    if vs.len() == 0 { return .None }
+    if vs.len() > 1 { fail http.Answered { answer: invalid_one("${at.name()}.$wire", "invalid", "must be given once") } }
+    .Some(read_text<T>(vs[0], at.name(), wire, rules)?)
+}
+
+pub fn hyper.internal.many<T: Schema + std.Json>(c: Ctx, at: Where, wire: str, rules: Rules) -> Vec<T> from {} fails { http.Answered } {
+    let vs = values_of(c, at, wire)?
+    [read_text<T>(v, at.name(), wire, rules)? for v in vs]
+}
+
+/// `pairs` as the JSON object that `T` describes, so defaults, renames and rules work as in a body.
+priv fn read_pairs<T: Schema + std.Json>(pairs: Vec<(str, str)>, place: str) -> T fails { http.Answered } {
+    let (ty, defs) = describe<T>()
+    let fields: Vec<Field> = []
+    if ty is .Ref { name } {
+        if defs.find(name) is .Some(d) {
+            if d.shape is .Object { fields: fs, .. } { fields = fs.clone() }
+        }
+    }
+    let out: str = "{"
+    for f in fields {
+        let vs: Vec<str> = [v.clone() for (k, v) in pairs if k == f.name]
+        if vs.len() == 0 { continue }
+        if out.len() > 1 { out.push(",") }
+        out.push(std.json.encode(f.name))
+        out.push(":")
+        let (item, list) = match hyper.internal.unwrap_maybe(f.ty) { .List { item } => (std.Box.get(item).clone(), true), other => (other, false) }
+        if !list && vs.len() > 1 { fail http.Answered { answer: invalid_one("$place.${f.name}", "invalid", "must be given once") } }
+        if list { out.push("[") }
+        for i in 0..vs.len() {
+            if i > 0 { out.push(",") }
+            out.push(hyper.internal.text_as_json(vs[i], item, defs))
+        }
+        if list { out.push("]") }
+    }
+    out.push("}")
+    hyper.internal.read_json<T>(out, place)?
+}
+
+pub fn hyper.internal.unwrap_maybe(ty: Type) -> Type {
+    match ty { .Maybe { inner } => std.Box.get(inner).clone(), other => other.clone() }
+}
+
+/// `text` as a JSON value of `ty`: quoted, unless the type is a number or a `bool` and it parses.
+pub fn hyper.internal.text_as_json(text: str, ty: Type, defs: Defs) -> str {
+    let bare: bool = match ty { .Int { .. } | .Float { .. } | .Bool | .Any | .List { .. } | .Dict { .. } => true, .Ref { name } => !(defs.find(name) is .Some(d) && d.shape is .Choice { .. }), _ => false }
+    if bare && (try std.json.decode<std.json.Value>(text)).is_ok() { text.clone() } else { std.json.encode(text) }
+}
+
+/// Decodes and checks a JSON value. Every way to refuse it is `400 validation_failed`.
+pub fn hyper.internal.read_json<T: Schema + std.Json>(raw: [u8], place: str) -> T fails { http.Answered } {
+    let value: T = try { std.json.decode_bytes<T>(raw)? } catch {
+        e => {
+            let field = e.field ?? ""
+            let path = if field.is_empty() { place.clone() } else { "$place.$field" }
+            let code = if e.found is .Missing { "missing" } else { "invalid_type" }
+            fail http.Answered { answer: invalid_one(path, code, if e.found is .Missing { "is required" } else { "expected ${e.expected}" }) }
+        },
+    }
+    let at: Vec<str> = [place.clone()]
+    let issues: Vec<Issue> = []
+    Schema.check<T>(value, Rules {}, mut at, mut issues)
+    if issues.len() > 0 { fail http.Answered { answer: invalid(move issues) } }
+    value
+}
+
+pub fn hyper.internal.object<T: Schema + std.Json>(c: Ctx) -> T from {} fails { http.Answered } {
+    let raw: str = std.bytes.to_str(c.req.query()) ?? ""
+    let pairs: Vec<(str, str)> = try { http.parse_query_pairs(raw)? } catch {
+        _ => fail http.Answered { answer: invalid_one("query", "invalid", "is not a valid query string") },
+    }
+    read_pairs<T>(pairs, "query")?
+}
+
+priv fn media_is(c: Ctx, want: str) -> bool {
+    let given = c.header("Content-Type") ?? ""
+    let name = given[0..given.find(";") ?? given.len()].trim()
+    let low = std.text.ascii_lower_str(name)
+    low == want || (want == "application/json" && low.starts_with("application/") && low.ends_with("+json"))
+}
+
+priv fn need_media(c: Ctx, want: str) fails { http.Answered } {
+    if !media_is(c, want) {
+        fail http.Answered { answer: problem(415, "unsupported_media_type", "The body must be $want.", "Set the header Content-Type: $want.") }
+    }
+}
+
+pub fn hyper.internal.form_body<T: Schema + std.Json>(c: Ctx) -> T from {} fails { http.Answered } {
+    need_media(c, "application/x-www-form-urlencoded")?
+    let raw: str = std.bytes.to_str(c.req.body_bytes()) ?? "%"
+    let pairs: Vec<(str, str)> = try { http.parse_query_pairs(raw)? } catch {
+        _ => fail http.Answered { answer: invalid_one("body", "invalid", "is not a valid form") },
+    }
+    read_pairs<T>(pairs, "body")?
+}
+
+pub fn hyper.internal.json_body<T: Schema + std.Json>(c: Ctx) -> T from {} fails { http.Answered } {
+    need_media(c, "application/json")?
+    hyper.internal.read_json<T>(c.req.body_bytes(), "body")?
+}
+
+/// The rule of a refined parameter.
+pub fn hyper.internal.need_rule(ok: bool, at: Where, wire: str, what: str) fails { http.Answered } {
+    if !ok { fail http.Answered { answer: invalid_one("${at.name()}.$wire", "invalid", "must be $what") } }
+}
+
+pub fn hyper.internal.raw(c: Ctx) -> Vec<u8> { http.internal.body_raw_vec(c.req) }
+
+pub fn hyper.internal.principal(c: Ctx) -> Principal fails { http.Answered } {
+    hyper.guard(c, "")?
+    match c.principal { .Some(p) => p.clone(), .None => Principal { subject: "" } }
+}
+pub fn hyper.internal.principal_opt(c: Ctx) -> Option<Principal> { c.principal.clone() }

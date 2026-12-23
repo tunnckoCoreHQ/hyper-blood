@@ -1,0 +1,10 @@
+/// `hyper`: one API definition that gives a server, OpenAPI, MCP tools, a CLI and typed clients.
+Package {
+    name: "hyper"
+    version: "0.1.0"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "regex", source: .Blood }
+    ]
+}

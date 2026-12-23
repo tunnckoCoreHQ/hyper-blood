@@ -1,0 +1,318 @@
+/// What a type looks like on the wire. `@derive(hyper.Schema)` on a struct or an enum writes its
+/// JSON codec, its description for OpenAPI, MCP and the clients, and its checks, so the three
+/// can't drift apart.
+///
+///     @derive(hyper.Schema)
+///     pub struct NewTodo {
+///         /// What to do.
+///         @hyper.Schema(min_len: 1, max_len: 200) pub title: str,
+///         @hyper.Schema(min: 1, max: 5) pub priority: u8 = 3,
+///     }
+///
+/// A refined type (`type Port = u16 where 1 <= self && self <= 65535`) works as a field too: its
+/// rule is checked while the JSON is read, and simple bounds in it reach the description.
+namespace hyper
+
+/// The wire type of a value.
+@derive(Eq, Show)
+pub enum Type {
+    /// Any JSON value.
+    Any,
+    /// No value (an empty response body).
+    Nothing,
+    Bool,
+    Int { bits: u8, signed: bool },
+    Float { bits: u8 },
+    Text,
+    /// Raw bytes, outside JSON.
+    Bytes,
+    List { item: Box<Type> },
+    /// An object with free keys.
+    Dict { value: Box<Type> },
+    /// The value or `null`.
+    Maybe { inner: Box<Type> },
+    /// A named type: the key of its entry in [[Defs]].
+    Ref { name: str },
+}
+
+/// The limits of one field or parameter. An unset limit is `None` or `""`.
+@derive(Eq, Show)
+pub struct Rules {
+    pub min: Option<i64> = .None,
+    pub max: Option<i64> = .None,
+    pub min_len: Option<u64> = .None,
+    pub max_len: Option<u64> = .None,
+    /// A regular expression that must be found in the text.
+    pub pattern: str = "",
+    /// `email`, `uuid`, `uri`, `date`, `date-time`, `ipv4` or `hostname` is checked. Any other name is only described.
+    pub format: str = "",
+}
+
+pub fn Rules.is_empty(r: Rules) -> bool {
+    r.min.is_none() && r.max.is_none() && r.min_len.is_none() && r.max_len.is_none()
+        && r.pattern.is_empty() && r.format.is_empty()
+}
+
+@derive(Eq, Show)
+pub struct Field {
+    /// The key on the wire.
+    pub name: str,
+    pub ty: Type,
+    pub required: bool = true,
+    pub doc: str = "",
+    pub rules: Rules = Rules {},
+    /// The default as JSON, or `""`.
+    pub default_json: str = "",
+    /// An example as JSON, or `""`.
+    pub example: str = "",
+}
+
+@derive(Eq, Show)
+pub struct Variant {
+    pub name: str,
+    pub doc: str = "",
+    pub fields: Vec<Field> = [],
+}
+
+@derive(Eq, Show)
+pub enum Shape {
+    Object { fields: Vec<Field>, closed: bool },
+    /// Every variant is a plain string.
+    Choice { variants: Vec<Variant> },
+    /// `tag` is the key that holds the variant's name, or `""` for `{"Name": {..}}`.
+    Union { tag: str, variants: Vec<Variant> },
+    /// Another name for a type.
+    Alias { ty: Type },
+}
+
+@derive(Eq, Show)
+pub struct Def {
+    pub name: str,
+    /// The full name in Blood (`app.Todo`).
+    pub path: str,
+    pub doc: str = "",
+    pub shape: Shape,
+}
+
+/// Every named type that an API uses, each one once and in the order they were met.
+@derive(Eq, Show)
+pub struct Defs {
+    pub items: Vec<Def> = [],
+}
+
+pub fn Defs.find(d: Defs, name: str) -> Option<Def> {
+    for x in d.items {
+        if x.name == name { return .Some(x.clone()) }
+    }
+    .None
+}
+
+/// The name for `path`, and whether it is new. Two types with one short name get different
+/// names: `app.Todo` then `admin.Todo` are `Todo` and `admin_Todo`.
+pub fn Defs.open(mut d: Defs, path: str, short: str, doc: str) -> (str, bool) {
+    let name: str = short.clone()
+    let taken: bool = false
+    for x in d.items {
+        if x.path == path { return (x.name.clone(), false) }
+        if x.name == short { taken = true }
+    }
+    if taken { name = hyper.internal.safe_name(path) }
+    d.items.push(Def { name: name.clone(), path: path.clone(), doc: doc.clone(), shape: .Alias { ty: .Any } })
+    (name, true)
+}
+
+/// Sets the shape of an open definition.
+pub fn Defs.close(mut d: Defs, name: str, move shape: Shape) {
+    for i in 0..d.items.len() {
+        if d.items[i].name == name {
+            d.items[i].shape = move shape
+            return
+        }
+    }
+}
+
+/// One broken rule: where, a machine code and a message for people.
+@derive(Eq, Show, std.Json)
+pub struct Issue {
+    /// `items.0.title`, or `""` for the value itself.
+    pub path: str,
+    /// `too_small`, `too_big`, `too_short`, `too_long`, `invalid_format`, `invalid_type`, `missing` or `invalid`.
+    pub code: str,
+    pub message: str,
+}
+
+/// What `@hyper.Schema(..)` may set. The first block belongs to the JSON codec and means what
+/// it means in `std.json.Attrs`.
+pub struct SchemaAttrs {
+    pub omit_empty: bool = false,
+    pub rename: str = "",
+    pub alias: str = "",
+    pub rename_all: str = "",
+    pub default: bool = false,
+    pub raw: bool = false,
+    pub tag: str = "",
+    pub deny_unknown_fields: bool = false,
+
+    pub min: i64 = 0,
+    pub max: i64 = 0,
+    pub min_len: u64 = 0,
+    pub max_len: u64 = 0,
+    pub pattern: str = "",
+    pub format: str = "",
+    /// An example as JSON: `example: "\"milk\""`.
+    pub example: str = "",
+    /// The name of the type in the outputs, on a header only.
+    pub name: str = "",
+}
+
+/// A type that can cross the wire.
+@deriver(
+    derive_schema,
+    attrs: SchemaAttrs,
+    outputs: ["default", "impl std.Json for {T}"],
+    uses: [
+        std.Json, std.json.Bad, std.json.Token, std.json.lex, std.json.skip_ws, std.json.skip_value_at, std.json.check_depth_at, std.json.raw_value_at, std.json.put,
+        std.json.put_raw_or_null, std.Default, std.Option, std.Map.len, std.Vec,
+        Type, Rules, Field, Variant, Defs, Issue,
+        hyper.internal.opened, hyper.internal.name_of, hyper.internal.fields, hyper.internal.variants, hyper.internal.add_field, hyper.internal.add_variant,
+        hyper.internal.close_object, hyper.internal.close_enum, hyper.internal.ref_to, hyper.internal.rules, hyper.internal.enter, hyper.internal.leave,
+    ],
+)
+pub trait Schema {
+    /// The wire type. A named type adds its definition to `defs` once.
+    fn describe(mut defs: Defs) -> Type
+    /// Whether the value is one string in JSON, so a path or a query parameter holds it unquoted.
+    fn is_text() -> bool
+    /// Adds an issue to `out` for each rule that `x` breaks. `at` is the path to `x`.
+    fn check(x: Self, rules: Rules, mut at: Vec<str>, mut out: Vec<Issue>)
+}
+
+/// The issues of `x`, empty when it keeps every rule.
+pub fn check<T: Schema>(x: T) -> Vec<Issue> {
+    let at: Vec<str> = []
+    let out: Vec<Issue> = []
+    T.check(x, Rules {}, mut at, mut out)
+    out
+}
+
+/// `T`'s wire type and every definition it uses.
+pub fn describe<T: Schema>() -> (Type, Defs) {
+    let defs = Defs {}
+    let ty = T.describe(mut defs)
+    (ty, defs)
+}
+
+pub fn issue(at: Vec<str>, code: str, message: str) -> Issue {
+    Issue { path: std.text.join(at, "."), code: code.clone(), message: message.clone() }
+}
+
+priv fn check_int(value: i64, r: Rules, at: Vec<str>, mut out: Vec<Issue>) {
+    if r.min is .Some(min) && value < min { out.push(issue(at, "too_small", "must be at least $min")) }
+    if r.max is .Some(max) && value > max { out.push(issue(at, "too_big", "must be at most $max")) }
+}
+
+priv fn check_count(n: u64, unit: str, r: Rules, at: Vec<str>, mut out: Vec<Issue>) {
+    if r.min_len is .Some(min) && n < min { out.push(issue(at, "too_short", "must have at least $min $unit")) }
+    if r.max_len is .Some(max) && n > max { out.push(issue(at, "too_long", "must have at most $max $unit")) }
+}
+
+priv fn saturate(x: u64) -> i64 {
+    if x > 0x7fff_ffff_ffff_ffff { std.i64.MAX } else { x.to_i64() }
+}
+
+impl Schema for bool {
+    fn is_text() -> bool { false }
+    fn describe(mut _defs: Defs) -> Type { .Bool }
+    fn check(_x: Self, _rules: Rules, mut _at: Vec<str>, mut _out: Vec<Issue>) {}
+}
+impl Schema for u8 {
+    fn is_text() -> bool { false }
+    fn describe(mut _defs: Defs) -> Type { .Int { bits: 8, signed: false } }
+    fn check(x: Self, rules: Rules, mut at: Vec<str>, mut out: Vec<Issue>) { check_int(x.to_i64(), rules, at, mut out) }
+}
+impl Schema for u16 {
+    fn is_text() -> bool { false }
+    fn describe(mut _defs: Defs) -> Type { .Int { bits: 16, signed: false } }
+    fn check(x: Self, rules: Rules, mut at: Vec<str>, mut out: Vec<Issue>) { check_int(x.to_i64(), rules, at, mut out) }
+}
+impl Schema for u32 {
+    fn is_text() -> bool { false }
+    fn describe(mut _defs: Defs) -> Type { .Int { bits: 32, signed: false } }
+    fn check(x: Self, rules: Rules, mut at: Vec<str>, mut out: Vec<Issue>) { check_int(x.to_i64(), rules, at, mut out) }
+}
+impl Schema for u64 {
+    fn is_text() -> bool { false }
+    fn describe(mut _defs: Defs) -> Type { .Int { bits: 64, signed: false } }
+    fn check(x: Self, rules: Rules, mut at: Vec<str>, mut out: Vec<Issue>) { check_int(saturate(x), rules, at, mut out) }
+}
+impl Schema for i32 {
+    fn is_text() -> bool { false }
+    fn describe(mut _defs: Defs) -> Type { .Int { bits: 32, signed: true } }
+    fn check(x: Self, rules: Rules, mut at: Vec<str>, mut out: Vec<Issue>) { check_int(x.to_i64(), rules, at, mut out) }
+}
+impl Schema for i64 {
+    fn is_text() -> bool { false }
+    fn describe(mut _defs: Defs) -> Type { .Int { bits: 64, signed: true } }
+    fn check(x: Self, rules: Rules, mut at: Vec<str>, mut out: Vec<Issue>) { check_int(x, rules, at, mut out) }
+}
+impl Schema for f64 {
+    fn is_text() -> bool { false }
+    fn describe(mut _defs: Defs) -> Type { .Float { bits: 64 } }
+    fn check(x: Self, rules: Rules, mut at: Vec<str>, mut out: Vec<Issue>) {
+        if rules.min is .Some(min) && x < min.to_f64() { out.push(issue(at, "too_small", "must be at least $min")) }
+        if rules.max is .Some(max) && x > max.to_f64() { out.push(issue(at, "too_big", "must be at most $max")) }
+    }
+}
+impl Schema for str {
+    fn is_text() -> bool { true }
+    fn describe(mut _defs: Defs) -> Type { .Text }
+    fn check(x: Self, rules: Rules, mut at: Vec<str>, mut out: Vec<Issue>) {
+        if rules.min_len.is_some() || rules.max_len.is_some() {
+            check_count(hyper.internal.count_chars(x), "characters", rules, at, mut out)
+        }
+        if !rules.format.is_empty() && !hyper.internal.matches_format(x, rules.format) {
+            out.push(issue(at, "invalid_format", "must be a valid ${rules.format}"))
+        }
+        if !rules.pattern.is_empty() && !hyper.internal.matches_pattern(x, rules.pattern) {
+            out.push(issue(at, "invalid_format", "must match ${rules.pattern}"))
+        }
+    }
+}
+impl Schema for std.json.Value {
+    fn is_text() -> bool { false }
+    fn describe(mut _defs: Defs) -> Type { .Any }
+    fn check(_x: Self, _rules: Rules, mut _at: Vec<str>, mut _out: Vec<Issue>) {}
+}
+impl<T: Schema> Schema for Option<T> {
+    fn is_text() -> bool { T.is_text() }
+    fn describe(mut defs: Defs) -> Type { .Maybe { inner: Box.new(T.describe(mut defs)) } }
+    fn check(x: Self, rules: Rules, mut at: Vec<str>, mut out: Vec<Issue>) {
+        if x is .Some(v) { T.check(v, rules, mut at, mut out) }
+    }
+}
+impl<T: Schema> Schema for Vec<T> {
+    fn is_text() -> bool { false }
+    fn describe(mut defs: Defs) -> Type { .List { item: Box.new(T.describe(mut defs)) } }
+    fn check(x: Self, rules: Rules, mut at: Vec<str>, mut out: Vec<Issue>) {
+        check_count(x.len(), "items", rules, at, mut out)
+        for i in 0..x.len() {
+            hyper.internal.enter(mut at, "$i")
+            T.check(x[i], Rules {}, mut at, mut out)
+            hyper.internal.leave(mut at)
+        }
+    }
+}
+impl<T: Schema> Schema for Map<str, T> {
+    fn is_text() -> bool { false }
+    fn describe(mut defs: Defs) -> Type { .Dict { value: Box.new(T.describe(mut defs)) } }
+    fn check(x: Self, rules: Rules, mut at: Vec<str>, mut out: Vec<Issue>) {
+        check_count(x.len(), "entries", rules, at, mut out)
+        for k in x.keys_view() {
+            if x.get_view(k) is .Some(v) {
+                hyper.internal.enter(mut at, k)
+                T.check(v, Rules {}, mut at, mut out)
+                hyper.internal.leave(mut at)
+            }
+        }
+    }
+}

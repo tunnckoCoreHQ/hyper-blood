@@ -1,0 +1,368 @@
+/// Writes `@derive(hyper.Schema)`: the JSON codec through `std.meta.derive_json`, then
+/// `describe` and `check` from the same fields and attributes.
+namespace hyper
+
+priv const JSON_KEYS: [str; 8] = ["omit_empty", "rename", "alias", "rename_all", "default", "raw", "tag", "deny_unknown_fields"]
+
+priv fn ds_refuse(field: str, move reason: str) -> std.meta.Refused {
+    std.meta.Refused { field: field.clone(), reason }
+}
+
+priv fn ds_json_attrs(attrs: Vec<std.meta.AttrArg>) -> Vec<std.meta.AttrArg> {
+    let out: Vec<std.meta.AttrArg> = []
+    for a in attrs {
+        for k in JSON_KEYS {
+            if a.key == k { out.push(a.clone()) }
+        }
+    }
+    out
+}
+
+priv fn ds_json_fields(fields: Vec<std.meta.Field>) -> Vec<std.meta.Field> {
+    [std.meta.Field { attrs: ds_json_attrs(f.attrs), ..f.clone() } for f in fields]
+}
+
+/// `s` as `std.meta.derive_json` expects it: the trait is `std.Json`, and only its keys are left.
+priv fn ds_json_schema(s: std.meta.Schema) -> std.meta.Schema fails { std.meta.Refused } {
+    let out = s.clone()
+    out.trait_def = std.meta.declared_use(s, "std.Json")?
+    let at: u64 = s.target.id
+    if at < out.def_attrs.len() { out.def_attrs[at] = ds_json_attrs(s.def_attrs[at]) }
+    let info = std.meta.def_info(s, s.target)
+    let shape: std.meta.DefShape = match info.shape {
+        std.meta.DefShape.Struct { linear, fields } => std.meta.DefShape.Struct { linear, fields: ds_json_fields(fields) },
+        std.meta.DefShape.Enum { linear, variants } => std.meta.DefShape.Enum {
+            linear,
+            variants: [std.meta.Variant { attrs: ds_json_attrs(v.attrs), fields: ds_json_fields(v.fields), ..v.clone() } for v in variants],
+        },
+        _ => fail ds_refuse("", "`@derive(hyper.Schema)` works on a struct or an enum"),
+    }
+    out.defs[at] = std.meta.DefInfo { shape, ..info.clone() }
+    ds_state_json_trait(mut out)?
+    out
+}
+
+priv fn ds_push(mut s: std.meta.Schema, move node: std.meta.TyNode) -> std.meta.Ty {
+    s.types.push(node)
+    std.meta.Ty { id: s.types.len() - 1 }
+}
+
+priv fn ds_sig(name: str, move params: Vec<std.meta.ParamSig>, return_type: std.meta.Ty, move fails_list: Vec<std.meta.Def>) -> std.meta.FnSig {
+    std.meta.FnSig { name: name.clone(), params, return_type, fails: fails_list, needs: [] }
+}
+
+priv fn ds_param(name: str, ty: std.meta.Ty, convention: std.meta.Convention) -> std.meta.ParamSig {
+    std.meta.ParamSig { name: name.clone(), ty, convention, attrs: [], refined: .None }
+}
+
+/// States the signatures of `std.Json` in its definition. The compiler reflects a trait that is
+/// only named in `uses` without the `Self` types that `std.meta.derive_json` looks for.
+priv fn ds_state_json_trait(mut s: std.meta.Schema) fails { std.meta.Refused } {
+    let bad = std.meta.declared_use(s, "std.json.Bad")?
+    let me = ds_push(mut s, .SelfType)
+    let byte = ds_push(mut s, .Scalar { kind: .U8 })
+    let bytes = ds_push(mut s, .Slice { elem: byte })
+    let num = ds_push(mut s, .Scalar { kind: .U64 })
+    let none = ds_push(mut s, .Unit)
+    let info = std.meta.def_info(s, s.trait_def)
+    s.defs[s.trait_def.id] = std.meta.DefInfo { shape: .Trait { fns: [
+        ds_sig("to_json", [ds_param("x", me, .Read), ds_param("out", bytes, .Inout), ds_param("at", num, .Inout)], none, []),
+        ds_sig("from_json", [ds_param("bytes", bytes, .Read), ds_param("at", num, .Inout)], me, [bad]),
+        ds_sig("from_json_at", [ds_param("bytes", bytes, .Read), ds_param("at", num, .Inout), ds_param("depth", num, .Read)], me, [bad]),
+        ds_sig("absent", [], me, [bad]),
+    ] }, ..info }
+}
+
+/// `user_id` in the case that `rename_all` names, as `std.Json` spells it.
+pub fn hyper.internal.apply_case(ident: str, case: str) -> str {
+    if case.is_empty() { return ident.clone() }
+    let low: str = ""
+    let b: [u8] = ident
+    // A name in Blood is ASCII. Any other text stays as it is.
+    if b.any({ x => x >= 128 }) { return ident.clone() }
+    for i in 0..b.len() {
+        let upper: bool = b[i] >= 'A' && b[i] <= 'Z'
+        if upper && i > 0 && b[i - 1] != '_' && (!(b[i - 1] >= 'A' && b[i - 1] <= 'Z') || (i + 1 < b.len() && b[i + 1] >= 'a' && b[i + 1] <= 'z')) {
+            low.push("_")
+        }
+        std.text.push_byte(mut low, (if upper { b[i] + 32 } else { b[i] }) & 127)
+    }
+    let words = low.split("_").filter { w => !w.is_empty() }
+    match case {
+        "lowercase" => std.text.ascii_lower_str(ident),
+        "UPPERCASE" => std.text.ascii_upper_str(ident),
+        "snake_case" => std.text.join(words, "_"),
+        "kebab-case" => std.text.join(words, "-"),
+        "SCREAMING_SNAKE_CASE" => std.text.ascii_upper_str(std.text.join(words, "_")),
+        _ => {
+            let out: str = ""
+            for i in 0..words.len() {
+                if i == 0 && case == "camelCase" { out.push(words[i]) } else {
+                    out.push(std.text.ascii_upper_str(words[i][0..1].clone()))
+                    out.push(words[i][1..])
+                }
+            }
+            out
+        },
+    }
+}
+
+priv struct DsUses {
+    schema: std.meta.Def,
+    rules: std.meta.Def,
+    add_field: std.meta.Def,
+    fields_ty: std.meta.Ty,
+}
+
+/// The four optional limits of one field, folded with the bounds a refined type states.
+priv struct DsRules { has: u64, min: i64, max: i64, min_len: u64, max_len: u64, pattern: str, format: str }
+
+priv fn ds_num(text: str) -> Option<i64> { (try std.num.parse_i64(text.trim())).ok() }
+
+/// Reads `100 <= self && self <= 599` and `self.len() > 0` out of a refined type's rule. A part
+/// it can't read is left out of the description and is still checked by the codec.
+priv fn ds_read_rule(rule: str, mut r: DsRules) {
+    for part in rule.split("&&") {
+        let p = part.trim()
+        for op in ["<=", ">=", "<", ">"] {
+            let at: u64 = p.find(op) ?? std.u64.MAX
+            if at == std.u64.MAX { continue }
+            let left = p[0..at].trim()
+            let right = p[at + op.len()..].trim()
+            let flipped: bool = right == "self" || right.starts_with("self.len")
+            let subject = if flipped { right.clone() } else { left.clone() }
+            let .Some(n) = ds_num(if flipped { left } else { right }) else { break }
+            let up: bool = op.starts_with("<") != flipped
+            let edge: i64 = if op.len() == 2 { n } else if up { n - 1 } else { n + 1 }
+            if subject == "self" {
+                if up { r.max = edge; r.has = r.has | 2 } else { r.min = edge; r.has = r.has | 1 }
+            } else if subject.starts_with("self.len") && edge >= 0 {
+                if up { r.max_len = edge.to_u64(); r.has = r.has | 8 } else { r.min_len = edge.to_u64(); r.has = r.has | 4 }
+            }
+            break
+        }
+    }
+}
+
+priv fn ds_rules(f: std.meta.Field) -> DsRules fails { std.meta.Refused } {
+    let r = DsRules { has: 0, min: 0, max: 0, min_len: 0, max_len: 0, pattern: "", format: "" }
+    if f.refined is .Some(rf) { ds_read_rule(rf.rule, mut r) }
+    if std.meta.has_attr(f.attrs, "min")? { r.min = std.meta.attr_int(f.attrs, "min", 0)?; r.has = r.has | 1 }
+    if std.meta.has_attr(f.attrs, "max")? { r.max = std.meta.attr_int(f.attrs, "max", 0)?; r.has = r.has | 2 }
+    if std.meta.has_attr(f.attrs, "min_len")? { r.min_len = std.meta.attr_int(f.attrs, "min_len", 0)?.to_u64(); r.has = r.has | 4 }
+    if std.meta.has_attr(f.attrs, "max_len")? { r.max_len = std.meta.attr_int(f.attrs, "max_len", 0)?.to_u64(); r.has = r.has | 8 }
+    r.pattern = std.meta.attr_str(f.attrs, "pattern", "")?
+    r.format = std.meta.attr_str(f.attrs, "format", "")?
+    r
+}
+
+priv fn ds_rules_expr(mut b: std.meta.Builder, u: DsUses, r: DsRules) -> std.meta.Expr {
+    let (has, min, max) = (std.meta.u64_lit(mut b, r.has), std.meta.push_expr(mut b, .Lit { lit: .I64 { value: r.min } }), std.meta.push_expr(mut b, .Lit { lit: .I64 { value: r.max } }))
+    let (lo, hi) = (std.meta.u64_lit(mut b, r.min_len), std.meta.u64_lit(mut b, r.max_len))
+    let (pat, form) = (std.meta.str_lit(mut b, r.pattern), std.meta.str_lit(mut b, r.format))
+    quote { $(u.rules)($has, $min, $max, $lo, $hi, $pat, $form) }
+}
+
+/// The type a field is described by: the base of a refined type.
+priv fn ds_base(f: std.meta.Field) -> std.meta.Ty {
+    match f.refined { .Some(r) => r.base, .None => f.ty }
+}
+
+priv fn ds_wire(f: std.meta.Field, case: str) -> str fails { std.meta.Refused } {
+    let renamed = std.meta.attr_str(f.attrs, "rename", "")?
+    if renamed.is_empty() { hyper.internal.apply_case(f.name, case) } else { renamed }
+}
+
+priv fn ds_default_json(f: std.meta.Field) -> str {
+    let std.meta.Default.Literal { value } = f.default else { return "" }
+    match value {
+        .Bool { value: v } => if v { "true" } else { "false" },
+        .U8 { value: v } => "$v", .U16 { value: v } => "$v", .U32 { value: v } => "$v", .U64 { value: v } => "$v",
+        .I8 { value: v } => "$v", .I16 { value: v } => "$v", .I32 { value: v } => "$v", .I64 { value: v } => "$v",
+        .Int { high, low } => if high < 0 { "-${(low ^ std.u64.MAX) + 1}" } else { "$low" },
+        .Str { value: v } => std.json.encode(v),
+        _ => "",
+    }
+}
+
+priv fn ds_optional(s: std.meta.Schema, f: std.meta.Field) -> bool fails { std.meta.Refused } {
+    std.meta.instance_item(s, f.ty, "std.Option").is_some() || !(f.default is std.meta.Default.Required)
+        || std.meta.attr_bool(f.attrs, "default")? || std.meta.attr_bool(f.attrs, "omit_empty")?
+}
+
+/// `add_field` calls for `fields` into the local `hy_fs`.
+priv fn ds_field_steps(s: std.meta.Schema, mut b: std.meta.Builder, u: DsUses, fields: Vec<std.meta.Field>, case: str) -> Vec<std.meta.Expr> fails { std.meta.Refused } {
+    let out: Vec<std.meta.Expr> = []
+    for f in fields {
+        let d = std.meta.param(mut b, 0)
+        let fs = std.meta.local(mut b, "hy_fs")
+        let name = std.meta.str_lit(mut b, ds_wire(f, case)?)
+        let required = std.meta.bool_lit(mut b, !ds_optional(s, f)?)
+        let doc = std.meta.str_lit(mut b, f.doc.trim())
+        let rules = ds_rules_expr(mut b, u, ds_rules(f)?)
+        let default_json = std.meta.str_lit(mut b, ds_default_json(f))
+        let example = std.meta.str_lit(mut b, std.meta.attr_str(f.attrs, "example", "")?)
+        let ty = ds_base(f)
+        out.push(quote { $(u.add_field)::<$(ty)>(mut $d, mut $fs, $name, $required, $doc, move $rules, $default_json, $example) })
+    }
+    out
+}
+
+/// Whether a value of the type can break a rule by itself: a named type can, a plain one can't.
+priv fn ds_deep(s: std.meta.Schema, ty: std.meta.Ty) -> bool {
+    match std.meta.ty_node(s, ty) {
+        std.meta.TyNode.Named { .. } => {
+            for g in ["std.Option", "std.Vec"] {
+                if std.meta.instance_item(s, ty, g) is .Some(inner) { return ds_deep(s, inner) }
+            }
+            true
+        },
+        _ => false,
+    }
+}
+
+priv fn ds_check_step(s: std.meta.Schema, mut b: std.meta.Builder, u: DsUses, f: std.meta.Field, case: str, value: std.meta.Expr) -> Option<std.meta.Expr> fails { std.meta.Refused } {
+    let r = ds_rules(f)?
+    let ruled: bool = f.refined.is_none() && (r.has != 0 || !r.pattern.is_empty() || !r.format.is_empty())
+    if !ruled && !ds_deep(s, ds_base(f)) { return .None }
+    if f.refined.is_some() { return .None }
+    let at = std.meta.param(mut b, 2)
+    let out = std.meta.param(mut b, 3)
+    let name = std.meta.str_lit(mut b, ds_wire(f, case)?)
+    let rules = ds_rules_expr(mut b, u, r)
+    let ty = f.ty
+    .Some(quote {
+        hyper.internal.enter(mut $at, $name)
+        $(u.schema).check::<$(ty)>($value, $rules, mut $at, mut $out)
+        hyper.internal.leave(mut $at)
+    })
+}
+
+priv fn ds_check_body(s: std.meta.Schema, mut b: std.meta.Builder, u: DsUses, shape: std.meta.DefShape, case: str) -> std.meta.Expr fails { std.meta.Refused } {
+    match shape {
+        std.meta.DefShape.Struct { fields, .. } => {
+            let steps: Vec<std.meta.Expr> = []
+            for f in fields {
+                let x = std.meta.param(mut b, 0)
+                let v = std.meta.field_expr(mut b, x, f.name)
+                if ds_check_step(s, mut b, u, f, case, v)? is .Some(e) { steps.push(e) }
+            }
+            std.meta.block_stmts(mut b, steps)
+        },
+        std.meta.DefShape.Enum { variants, .. } => {
+            let arms: Vec<std.meta.MatchArm> = []
+            for v in variants {
+                let steps: Vec<std.meta.Expr> = []
+                let pfs: Vec<std.meta.PatField> = []
+                for i in 0..v.fields.len() {
+                    let f = v.fields[i]
+                    let bound = "hy_v$i"
+                    let value = std.meta.local(mut b, bound)
+                    let made = ds_check_step(s, mut b, u, f, "", value)?
+                    let pat = if made.is_some() { std.meta.bind_pat(mut b, bound) } else { std.meta.wild_pat(mut b) }
+                    pfs.push(std.meta.PatField { name: f.name.clone(), pat })
+                    if made is .Some(e) { steps.push(e) }
+                }
+                let pat = std.meta.push_pat(mut b, .Variant { ty: s.target, variant: v.name.clone(), fields: pfs })
+                let body = std.meta.block_stmts(mut b, steps)
+                arms.push(std.meta.arm(mut b, pat, body))
+            }
+            let x = std.meta.param(mut b, 0)
+            std.meta.match_expr(mut b, x, arms)
+        },
+        _ => std.meta.unit(mut b),
+    }
+}
+
+priv fn ds_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let json = ds_json_schema(s)?
+    let json_def = json.trait_def
+    let (types, pats, exprs, json_fns) = match std.meta.derive_json(json) {
+        std.meta.DerivePlan.Emit { types, pats, exprs, fns } => (types, pats, exprs, fns),
+        std.meta.DerivePlan.Refuse { field, reason } => fail std.meta.Refused { field, reason },
+        _ => fail ds_refuse("", "std.meta.derive_json returned an unknown plan"),
+    }
+    let b = std.meta.Builder { types, pats, exprs }
+    let info = std.meta.def_info(s, s.target)
+    let attrs = std.meta.def_attrs(s, s.target)
+    let case = std.meta.attr_str(attrs, "rename_all", "")?
+    let given = std.meta.attr_str(attrs, "name", "")?
+    let tag = std.meta.attr_str(attrs, "tag", "")?
+    let closed = std.meta.attr_bool(attrs, "deny_unknown_fields")?
+
+    let field_ty = std.meta.named_ty(mut b, std.meta.declared_use(s, "hyper.Field")?)
+    let fields_ty = std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, "std.Vec")?, args: [field_ty] })
+    let variant_ty = std.meta.named_ty(mut b, std.meta.declared_use(s, "hyper.Variant")?)
+    let variants_ty = std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, "std.Vec")?, args: [variant_ty] })
+    let u = DsUses {
+        schema: s.trait_def,
+        rules: std.meta.declared_use(s, "hyper.internal.rules")?,
+        add_field: std.meta.declared_use(s, "hyper.internal.add_field")?,
+        fields_ty,
+    }
+
+    let d = std.meta.param(mut b, 0)
+    let o = std.meta.local(mut b, "hy_o")
+    let path = std.meta.str_lit(mut b, info.path)
+    let name = std.meta.str_lit(mut b, if given.is_empty() { info.name.clone() } else { given })
+    let doc = std.meta.str_lit(mut b, info.doc.trim())
+    let fill: std.meta.Expr = match info.shape {
+        std.meta.DefShape.Struct { fields, .. } => {
+            let steps = ds_field_steps(s, mut b, u, fields, case)?
+            let shut = std.meta.bool_lit(mut b, closed)
+            let fs = std.meta.local(mut b, "hy_fs")
+            let new_fs = quote { hyper.internal.fields() }
+            let body = quote { ..$steps; hyper.internal.close_object(mut $d, $o, move $fs, $shut) }
+            std.meta.let_expr(mut b, "hy_fs", fields_ty, new_fs, body)
+        },
+        std.meta.DefShape.Enum { variants, .. } => {
+            let steps: Vec<std.meta.Expr> = []
+            for v in variants {
+                let inner = ds_field_steps(s, mut b, u, v.fields, "")?
+                let renamed = std.meta.attr_str(v.attrs, "rename", "")?
+                let vname = std.meta.str_lit(mut b, if renamed.is_empty() { hyper.internal.apply_case(v.name, case) } else { renamed })
+                let vs = std.meta.local(mut b, "hy_vs")
+                let vdoc = std.meta.str_lit(mut b, v.doc.trim())
+                let fs = std.meta.local(mut b, "hy_fs")
+                let new_fs = quote { hyper.internal.fields() }
+                let body = quote { ..$inner; hyper.internal.add_variant(mut $vs, $vname, $vdoc, move $fs) }
+                steps.push(std.meta.let_expr(mut b, "hy_fs", fields_ty, new_fs, body))
+            }
+            let t = std.meta.str_lit(mut b, tag)
+            let vs = std.meta.local(mut b, "hy_vs")
+            let new_vs = quote { hyper.internal.variants() }
+            let body = quote { ..$steps; hyper.internal.close_enum(mut $d, $o, $t, move $vs) }
+            std.meta.let_expr(mut b, "hy_vs", variants_ty, new_vs, body)
+        },
+        _ => fail ds_refuse("", "`@derive(hyper.Schema)` works on a struct or an enum"),
+    }
+    let (str_ty, bool_ty) = (std.meta.push_ty(mut b, .Str), std.meta.push_ty(mut b, .Bool))
+    let opened_ty = std.meta.push_ty(mut b, .Tuple { items: [str_ty, bool_ty] })
+    let open = quote { hyper.Defs.open(mut $d, $path, $name, $doc) }
+    let described = quote {
+        if hyper.internal.opened($o) { $fill }
+        hyper.internal.ref_to($o)
+    }
+    let describe = std.meta.let_expr(mut b, "hy_o", opened_ty, open, described)
+    let plain: bool = match info.shape {
+        std.meta.DefShape.Enum { variants, .. } => tag.is_empty() && !variants.any { v => v.fields.len() > 0 },
+        _ => false,
+    }
+    let is_text = std.meta.bool_lit(mut b, plain)
+    let check = ds_check_body(s, mut b, u, info.shape, case)?
+
+    let self_type = std.meta.named_ty(mut b, s.target)
+    std.meta.items(b, [
+        .Impl { trait_def: json_def, self_type, fns: json_fns },
+        .Impl { trait_def: s.trait_def, self_type, fns: [
+            std.meta.ImplFn { name: "describe", overflow: .Default, body: describe },
+            std.meta.ImplFn { name: "is_text", overflow: .Default, body: is_text },
+            std.meta.ImplFn { name: "check", overflow: .Default, body: check },
+        ] },
+    ])
+}
+
+@budget(max_steps: 12000000)
+pub fn derive_schema(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { ds_build(s)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+}

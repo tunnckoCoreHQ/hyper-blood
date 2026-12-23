@@ -1,0 +1,191 @@
+namespace hyper
+
+@derive(Schema, Eq, Show, Copy)
+@hyper.Schema(rename_all: "lowercase")
+enum ShopSort { Asc, Desc }
+
+type ShopLimit = u32 where 1 <= self && self <= 100
+
+@derive(Schema, Eq, Show)
+struct ShopItem { id: u64, @hyper.Schema(min_len: 1) name: str, sort: ShopSort = ShopSort.Asc }
+
+@derive(Schema, Eq, Show)
+struct ShopPage { @hyper.Schema(min: 1, max: 50) limit: u32 = 20, cursor: Option<str> = .None, tag: Vec<str> = [] }
+
+@derive(Failure)
+enum ShopError {
+    /// There is no item with this id.
+    @hyper.Failure(status: 404) ItemMissing { secret: str },
+    /// The name is taken.
+    @hyper.Failure(status: 409, code: "taken", fix: "Choose another name.") Taken,
+}
+
+/// The shop is closed.
+@derive(Failure)
+@hyper.Failure(status: 503)
+struct ShopClosed { why: str }
+
+@derive(Api)
+@hyper.api(prefix: "/v1", title: "Shop", version: "1.2.3", tags: "shop")
+service Shop {
+    /// One item.
+    ///
+    /// With its price.
+    @hyper.get(path: "/items/{id}", tool: true)
+    @hyper.docs(id: "The id of the item.")
+    fn get(id: u64) -> ShopItem fails { ShopError, ShopClosed }
+
+    @hyper.get(path: "/items")
+    @hyper.query_params(tags: "tag")
+    @hyper.headers(tenant: "X-Tenant")
+    @hyper.cookies(sid)
+    fn list(limit: Option<ShopLimit>, sort: Option<ShopSort>, tags: Vec<str>, tenant: str, sid: Option<str>) -> Vec<ShopItem>
+
+    @hyper.get(path: "/pages")
+    @hyper.query_struct(page)
+    fn page(page: ShopPage) -> ShopPage
+
+    @hyper.post(path: "/items", status: 201, scopes: "items:write")
+    @hyper.meta(cache: 60, plan: "pro")
+    fn add(item: ShopItem, who: Principal) -> ShopItem fails { ShopError }
+
+    @hyper.post(path: "/login")
+    @hyper.form(page)
+    fn login(page: ShopPage) -> str
+
+    @hyper.put(path: "/raw")
+    @hyper.raw_body(data)
+    fn raw(data: Vec<u8>) -> Vec<u8>
+
+    @hyper.delete(path: "/items/{id}")
+    fn remove(id: u64)
+
+    @hyper.get(path: "/files/*rest")
+    fn file(rest: str) -> http.With<str>
+
+    @hyper.get(path: "/ctx")
+    fn ctx(mut c: Ctx) -> http.Response
+}
+
+layer ShopLive: Shop {
+    fn get(id: u64) -> ShopItem fails { ShopError, ShopClosed } {
+        if id == 0 { fail ShopError.ItemMissing { secret: "SELECT" } }
+        if id == 1 { fail ShopClosed { why: "SELECT" } }
+        ShopItem { id, name: "x" }
+    }
+    fn list(limit: Option<ShopLimit>, sort: Option<ShopSort>, tags: Vec<str>, tenant: str, sid: Option<str>) -> Vec<ShopItem> {
+        let n: u32 = match limit { .Some(l) => l + 0, .None => 0 }
+        [ShopItem { id: n.to_u64(), name: "$tenant ${sid ?? "-"} ${std.text.join(tags, "+")}", sort: sort ?? ShopSort.Asc }]
+    }
+    fn page(page: ShopPage) -> ShopPage { page.clone() }
+    fn add(item: ShopItem, who: Principal) -> ShopItem fails { ShopError } {
+        if item.name == "dup" { fail .Taken }
+        ShopItem { name: "${item.name} by ${who.subject}", ..item.clone() }
+    }
+    fn login(page: ShopPage) -> str { "${page.limit}" }
+    fn raw(data: Vec<u8>) -> Vec<u8> { data.clone() }
+    fn remove(id: u64) {}
+    fn file(rest: str) -> http.With<str> { http.With.ok("file $rest").with_header("X-A", "1") }
+    fn ctx(mut c: Ctx) -> http.Response { c.set_header("X-B", "2"); http.Response.text(200, c.path()) }
+}
+
+@derive(Api)
+service Health { @hyper.get(path: "/health") fn health() -> str }
+layer HealthLive: Health { fn health() -> str { "ok" } }
+
+/// A plugin that knows every caller by a header.
+layer FakeAuth: App needs { App } {
+    fn spec() -> Spec { App.spec() }
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { App.routes(mut b)? }
+    fn handle(mut c: Ctx) -> http.Response {
+        if c.header("X-User") is .Some(u) { c.principal = .Some(Principal { subject: u, scopes: hyper.internal.words(c.header("X-Scopes") ?? "", " ") }) }
+        App.handle(mut c)
+    }
+}
+
+fn body_of(r: http.Response) -> str {
+    match r.body { .Text(t) => t.clone(), .Bytes(b) => std.bytes.to_str(b) ?? "", _ => "" }
+}
+
+const JSON_HEAD: str = "Content-Type: application/json\r\n"
+
+test "every kind of parameter reaches its operation" {
+    provide { ShopLive, Shop.App } {
+        let r = call(.Get, "/v1/items/7")
+        assert r.status == 200
+        assert body_of(r) == r#"{"id":7,"name":"x","sort":"asc"}"#
+        let l = call(.Get, "/v1/items?limit=5&sort=desc&tag=a&tag=b", "X-Tenant: acme\r\nCookie: sid=s1\r\n")
+        assert body_of(l) == r#"[{"id":5,"name":"acme s1 a+b","sort":"desc"}]"#
+        assert body_of(call(.Get, "/v1/pages?tag=x&limit=3")) == r#"{"limit":3,"cursor":null,"tag":["x"]}"#
+        assert body_of(call(.Post, "/v1/login", "Content-Type: application/x-www-form-urlencoded\r\n", "limit=9")) == "9"
+        assert body_of(call(.Put, "/v1/raw", "", "abc")) == "abc"
+        assert call(.Delete, "/v1/items/7").status == 204
+        let f = call(.Get, "/v1/files/a/b.txt")
+        assert body_of(f) == "file a/b.txt" && f.header("X-A") == .Some("1")
+        let c = call(.Get, "/v1/ctx")
+        assert body_of(c) == "/v1/ctx" && c.header("X-B") == .Some("2")
+    }
+}
+
+test "bad input is a 400 that names the place" {
+    provide { ShopLive, Shop.App } {
+        let r = call(.Get, "/v1/items?limit=500", "X-Tenant: a\r\n")
+        assert r.status == 400
+        assert body_of(r).contains(r#""code":"validation_failed""#) && body_of(r).contains("query.limit")
+        assert body_of(call(.Get, "/v1/items")).contains("header.X-Tenant")
+        assert body_of(call(.Get, "/v1/items/abc")).contains("path.id")
+        assert body_of(call(.Get, "/v1/pages?limit=51")).contains("query.limit")
+        assert call(.Get, "/nope").status == 404
+        let m = call(.Post, "/v1/items/7")
+        assert m.status == 405 && m.header("Allow").is_some()
+    }
+}
+
+test "an operation with a scope is closed without an auth plugin and to a caller without the scope" {
+    let item = r#"{"id":1,"name":"milk"}"#
+    provide { ShopLive, Shop.App } { assert call(.Post, "/v1/items", JSON_HEAD, item).status == 401 }
+    provide { ShopLive, Shop.App, FakeAuth } {
+        assert call(.Post, "/v1/items", JSON_HEAD.concat("X-User: ada\r\n"), item).status == 403
+        let ok = call(.Post, "/v1/items", JSON_HEAD.concat("X-User: ada\r\nX-Scopes: items:write\r\n"), item)
+        assert ok.status == 201 && body_of(ok).contains("milk by ada")
+        let head = JSON_HEAD.concat("X-User: ada\r\nX-Scopes: items:write\r\n")
+        assert call(.Post, "/v1/items", "X-User: ada\r\nX-Scopes: items:write\r\n", item).status == 415
+        assert body_of(call(.Post, "/v1/items", head, r#"{"id":1,"name":""}"#)).contains("body.name")
+        assert body_of(call(.Post, "/v1/items", head, r#"{"id":1}"#)).contains("is required")
+        let taken = call(.Post, "/v1/items", head, r#"{"id":1,"name":"dup"}"#)
+        assert taken.status == 409 && body_of(taken).contains(r#""code":"taken""#) && body_of(taken).contains("Choose another name.")
+    }
+}
+
+test "a failure answers with its status and never with its fields" {
+    provide { ShopLive, Shop.App } {
+        let r = call(.Get, "/v1/items/0")
+        assert r.status == 404 && body_of(r).contains("item_missing") && !body_of(r).contains("SELECT")
+        let s = call(.Get, "/v1/items/1")
+        assert s.status == 503 && body_of(s).contains("The shop is closed.") && !body_of(s).contains("SELECT")
+    }
+}
+
+test "two APIs share one app" {
+    provide { ShopLive, HealthLive, Shop.App, Health.Mount("/ops") } {
+        assert body_of(call(.Get, "/ops/health")) == "ok"
+        assert call(.Get, "/v1/items/7").status == 200
+        assert App.spec().endpoints.len() == 10
+        assert App.spec().title == "Shop"
+    }
+}
+
+test "the description holds what the definition says" {
+    let s = Shop.spec()
+    assert s.version == "1.2.3" && s.endpoints.len() == 9
+    let g = s.endpoints[0]
+    assert g.id() == "shop_get" && g.path == "/v1/items/{id}" && g.summary == "One item." && g.description == "With its price."
+    assert g.tool && !g.auth && g.tags == ["shop"]
+    assert g.params[0].doc == "The id of the item." && g.params[0].at is .Path
+    assert g.failures.len() == 3 && g.failures.any({ f => f.code == "item_missing" && f.message == "There is no item with this id." })
+    assert s.endpoints[1].params[0].rules.max == .Some(100) && !s.endpoints[1].params[0].required
+    assert s.endpoints[2].params.len() == 3
+    let a = s.endpoints[3]
+    assert a.auth && a.scopes == ["items:write"] && a.meta_of("cache") == .Some("60") && a.body.media == "application/json"
+    assert s.defs.find("ShopItem").is_some() && s.defs.find("ShopSort").is_some()
+}

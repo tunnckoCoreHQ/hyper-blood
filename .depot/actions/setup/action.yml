@@ -1,0 +1,24 @@
+name: Set up Blood
+description: Blood in the version that workspace.blood pins, checked against its SHA-256, and Clang.
+
+runs:
+  using: composite
+  steps:
+    - name: Install Clang
+      shell: bash
+      run: |
+        command -v clang > /dev/null && command -v ld.lld > /dev/null ||
+          { sudo apt-get update -qq && sudo apt-get install -y -qq clang lld > /dev/null; }
+        clang --version | head -n 1
+    - name: Install Blood
+      shell: bash
+      env:
+        SHA256: 1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8
+      run: |
+        version=$(sed -n 's/^ *toolchain: "\(.*\)".*/\1/p' workspace.blood)
+        curl -fsSL "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-linux-x86_64.tar.gz" -o "$RUNNER_TEMP/blood.tar.gz"
+        echo "$SHA256  $RUNNER_TEMP/blood.tar.gz" | sha256sum -c
+        mkdir -p "$RUNNER_TEMP/blood"
+        tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
+        echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+        "$RUNNER_TEMP/blood/blood" --version

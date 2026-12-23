@@ -1,0 +1,51 @@
+namespace hyper
+
+@derive(Schema, Eq, Show)
+@hyper.Schema(rename_all: "camelCase")
+struct SampleTodo {
+    /// What to do.
+    @hyper.Schema(min_len: 1, max_len: 5) title: str,
+    @hyper.Schema(min: 1, max: 5) how_much: u8 = 3,
+    tags: Vec<str> = [],
+    due_at: Option<str>,
+    kind: SampleKind,
+    children: Vec<SampleChild>,
+}
+
+@derive(Schema, Eq, Show)
+@hyper.Schema(rename_all: "snake_case")
+enum SampleKind { Work, FreeTime }
+
+@derive(Schema, Eq, Show)
+struct SampleChild { @hyper.Schema(format: "email") mail: str }
+
+@derive(Schema, Eq, Show)
+@hyper.Schema(tag: "type")
+enum SampleShape { Circle { @hyper.Schema(min: 1) r: u32 }, Empty }
+
+test "derive writes the codec, the description and the checks from one definition" {
+    let t: SampleTodo = std.json.decode(r#"{"title":"","howMuch":9,"kind":"free_time","children":[{"mail":"a@b.co"},{"mail":"nope"}]}"#)?
+    assert t.kind is .FreeTime
+    let issues = check(t)
+    assert issues.len() == 3
+    assert issues[0] == Issue { path: "title", code: "too_short", message: "must have at least 1 characters" }
+    assert issues[1].path == "howMuch"
+    assert issues[2].path == "children.1.mail"
+
+    let (ty, defs) = describe<SampleTodo>()
+    assert ty == .Ref { name: "SampleTodo" }
+    assert defs.items.len() == 3
+    let .Object { fields, closed } = defs.items[0].shape else { assert false; return }
+    assert !closed
+    assert fields[0].doc == "What to do."
+    assert fields[1].name == "howMuch" && !fields[1].required && fields[1].default_json == "3" && fields[1].rules.max == .Some(5)
+    assert !fields[3].required
+    assert std.json.encode(t).contains("\"howMuch\":9")
+}
+
+test "a tagged enum is a union" {
+    let (_, defs) = describe<SampleShape>()
+    let .Union { tag, variants } = defs.items[0].shape else { assert false; return }
+    assert tag == "type" && variants.len() == 2 && variants[0].fields[0].name == "r"
+    assert check<SampleShape>(.Circle { r: 0 }).len() == 1
+}

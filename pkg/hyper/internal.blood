@@ -1,0 +1,193 @@
+/// What the derives write calls to. Not for hand-written code: it can change in any version.
+namespace hyper.internal
+
+/// `app.admin.Todo` as `app_admin_Todo`.
+pub fn safe_name(path: str) -> str {
+    let out: str = ""
+    for b in std.bytes.of_str(path) {
+        let word: bool = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+        std.text.push_byte(mut out, if word && b < 128 { b } else { '_' })
+    }
+    out
+}
+
+pub fn opened(o: (str, bool)) -> bool { o.1 }
+pub fn name_of(o: (str, bool)) -> str { o.0.clone() }
+pub fn fields() -> Vec<hyper.Field> { [] }
+pub fn variants() -> Vec<hyper.Variant> { [] }
+pub fn ref_to(o: (str, bool)) -> hyper.Type { .Ref { name: o.0.clone() } }
+
+/// `has` says which of the four limits are set, one bit each.
+pub fn rules(has: u64, min: i64, max: i64, min_len: u64, max_len: u64, pattern: str, format: str) -> hyper.Rules {
+    hyper.Rules {
+        min: if has & 1 != 0 { .Some(min) } else { .None },
+        max: if has & 2 != 0 { .Some(max) } else { .None },
+        min_len: if has & 4 != 0 { .Some(min_len) } else { .None },
+        max_len: if has & 8 != 0 { .Some(max_len) } else { .None },
+        pattern: pattern.clone(),
+        format: format.clone(),
+    }
+}
+
+pub fn add_field<T: hyper.Schema>(mut d: hyper.Defs, mut out: Vec<hyper.Field>, name: str, required: bool, doc: str, move r: hyper.Rules, default_json: str, example: str) {
+    let ty = T.describe(mut d)
+    out.push(hyper.Field { name: name.clone(), ty, required, doc: doc.clone(), rules: r, default_json: default_json.clone(), example: example.clone() })
+}
+
+pub fn add_variant(mut out: Vec<hyper.Variant>, name: str, doc: str, move fs: Vec<hyper.Field>) {
+    out.push(hyper.Variant { name: name.clone(), doc: doc.clone(), fields: fs })
+}
+
+pub fn close_object(mut d: hyper.Defs, o: (str, bool), move fs: Vec<hyper.Field>, closed: bool) {
+    d.close(o.0, .Object { fields: fs, closed })
+}
+
+pub fn close_enum(mut d: hyper.Defs, o: (str, bool), tag: str, move vs: Vec<hyper.Variant>) {
+    let plain: bool = tag.is_empty()
+    for v in vs {
+        if v.fields.len() > 0 { plain = false }
+    }
+    d.close(o.0, if plain { .Choice { variants: vs } } else { .Union { tag: tag.clone(), variants: vs } })
+}
+
+@inline
+pub fn enter(mut at: Vec<str>, key: str) { at.push(key.clone()) }
+@inline
+pub fn leave(mut at: Vec<str>) { let _ = at.pop() ?? "" }
+
+pub fn count_chars(x: str) -> u64 {
+    let n: u64 = 0
+    for b in std.bytes.of_str(x) {
+        if b & 0xc0 != 0x80 { n += 1 }
+    }
+    n
+}
+
+pub fn matches_pattern(x: str, pattern: str) -> bool {
+    let made = try regex.Matcher.compile(pattern, regex.CompileOptions {})
+    if made is .Ok(m) { regex.is_match(m, x) } else { false }
+}
+
+priv fn digits(b: [u8], from: u64, n: u64) -> bool {
+    if from + n > b.len() { return false }
+    for i in from..from + n {
+        if b[i] < '0' || b[i] > '9' { return false }
+    }
+    true
+}
+
+priv fn label_ok(l: str) -> bool {
+    let b: [u8] = l
+    if b.len() == 0 || b.len() > 63 || b[0] == '-' || b[b.len() - 1] == '-' { return false }
+    for c in b {
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-') { return false }
+    }
+    true
+}
+
+priv fn hostname_ok(h: str) -> bool {
+    if h.len() == 0 || h.len() > 253 { return false }
+    for l in h.split(".") {
+        if !label_ok(l) { return false }
+    }
+    true
+}
+
+priv fn email_ok(x: str) -> bool {
+    let at: u64 = x.find("@") ?? 0
+    if at == 0 || at > 64 || x.len() > 254 { return false }
+    let host: str = x[at + 1..]
+    let b: [u8] = x
+    for i in 0..at {
+        if b[i] <= ' ' || b[i] >= 127 || b[i] == ',' || b[i] == '<' || b[i] == '>' || b[i] == '(' || b[i] == ')' || b[i] == ';' || b[i] == ':' || b[i] == '"' { return false }
+        if b[i] == '.' && (i == 0 || i + 1 == at || b[i + 1] == '.') { return false }
+    }
+    host.contains(".") && hostname_ok(host)
+}
+
+priv fn uuid_ok(x: str) -> bool {
+    let b: [u8] = x
+    if b.len() != 36 { return false }
+    for i in 0..36 {
+        let c = b[i]
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if c != '-' { return false }
+        } else if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) { return false }
+    }
+    true
+}
+
+priv fn num2(b: [u8], at: u64) -> u64 { (b[at] - '0').to_u64() * 10 + (b[at + 1] - '0').to_u64() }
+
+priv fn date_ok(x: str) -> bool {
+    let b: [u8] = x
+    if b.len() != 10 || !digits(b, 0, 4) || b[4] != '-' || !digits(b, 5, 2) || b[7] != '-' || !digits(b, 8, 2) { return false }
+    let year: u64 = num2(b, 0) * 100 + num2(b, 2)
+    let month: u64 = num2(b, 5)
+    let day: u64 = num2(b, 8)
+    let leap: bool = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    let last: u64 = match month {
+        2 => if leap { 29 } else { 28 },
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+    month >= 1 && month <= 12 && day >= 1 && day <= last
+}
+
+priv fn date_time_ok(x: str) -> bool {
+    let b: [u8] = x
+    if b.len() < 20 || !date_ok(x[0..10]) || (b[10] != 'T' && b[10] != 't') { return false }
+    if !digits(b, 11, 2) || b[13] != ':' || !digits(b, 14, 2) || b[16] != ':' || !digits(b, 17, 2) { return false }
+    if num2(b, 11) > 23 || num2(b, 14) > 59 || num2(b, 17) > 60 { return false }
+    let at: u64 = 19
+    if b[at] == '.' {
+        at += 1
+        let start = at
+        while at < b.len() && b[at] >= '0' && b[at] <= '9' { at += 1 }
+        if at == start { return false }
+    }
+    if at >= b.len() { return false }
+    if b[at] == 'Z' || b[at] == 'z' { return at + 1 == b.len() }
+    (b[at] == '+' || b[at] == '-') && b.len() == at + 6 && digits(b, at + 1, 2) && b[at + 3] == ':' && digits(b, at + 4, 2)
+        && num2(b, at + 1) <= 23 && num2(b, at + 4) <= 59
+}
+
+priv fn uri_ok(x: str) -> bool {
+    let colon: u64 = x.find(":") ?? 0
+    let b: [u8] = x
+    if colon == 0 || colon + 1 >= b.len() { return false }
+    for i in 0..b.len() {
+        let c = b[i]
+        if c <= ' ' || c >= 127 || c == '<' || c == '>' || c == '"' || c == '\\' || c == '^' || c == '`' || c == '{' || c == '|' || c == '}' { return false }
+        if i < colon {
+            let alpha: bool = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+            if !(alpha || (i > 0 && ((c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.'))) { return false }
+        }
+    }
+    true
+}
+
+priv fn ipv4_ok(x: str) -> bool {
+    let parts = x.split(".")
+    if parts.len() != 4 { return false }
+    for p in parts {
+        let b: [u8] = p
+        if b.len() == 0 || b.len() > 3 || !digits(b, 0, b.len()) || (b.len() > 1 && b[0] == '0') { return false }
+        if (std.num.parse_u64(p) ?? 256) > 255 { return false }
+    }
+    true
+}
+
+/// Whether `x` has the format. A name that isn't known here is true: it's only described.
+pub fn matches_format(x: str, format: str) -> bool {
+    match format {
+        "email" => email_ok(x),
+        "uuid" => uuid_ok(x),
+        "date" => date_ok(x),
+        "date-time" => date_time_ok(x),
+        "uri" => uri_ok(x),
+        "hostname" => hostname_ok(x),
+        "ipv4" => ipv4_ok(x),
+        _ => true,
+    }
+}

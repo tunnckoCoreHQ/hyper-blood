@@ -1,0 +1,639 @@
+/// Writes `@derive(hyper.Api)`. `ap_plan` reads the service into one [[ApOp]] per operation, and
+/// the rest writes the description, the routes and the dispatcher from that plan.
+namespace hyper
+
+priv const AP_METHODS: [str; 8] = ["get", "post", "put", "patch", "delete", "head", "options", "query"]
+priv const AP_METHOD_NAMES: [str; 8] = ["Get", "Post", "Put", "Patch", "Delete", "Head", "Options", "Query"]
+priv const AP_BINDS: [str; 7] = ["query_params", "query_struct", "headers", "cookies", "body", "form", "raw_body"]
+priv const AP_ROUTE_KEYS: [str; 12] = ["path", "status", "summary", "description", "tags", "auth", "public", "scopes", "deprecated", "tool", "hidden", "max_body"]
+priv const AP_API_KEYS: [str; 7] = ["prefix", "title", "version", "description", "tags", "auth", "scopes"]
+priv const AP_TAKEN: [str; 4] = ["spec", "extend", "register", "dispatch"]
+priv const AP_EXTEND: u64 = 0
+priv const AP_REGISTER: u64 = 2
+priv const AP_DISPATCH: u64 = 3
+
+@derive(Copy)
+priv enum ApFrom { Path { slot: u64, rest: bool }, Query, Header, Cookie, Struct, Json, Form, Raw, Context, Request, Caller, MaybeCaller }
+
+@derive(Copy)
+priv enum ApCount { One, Maybe, Many }
+
+priv struct ApParam {
+    name: str,
+    wire: str,
+    ty: std.meta.Ty,
+    /// The type of one value: `T` of `Option<T>` and `Vec<T>`, and the base of a refined type.
+    inner: std.meta.Ty,
+    count: ApCount,
+    from: ApFrom,
+    convention: std.meta.Convention,
+    option: std.meta.Def,
+    doc: str,
+    rules: DsRules,
+    refined: Option<ApRefined>,
+}
+
+priv struct ApRefined { def: std.meta.Def, rule: std.meta.Refined }
+
+@derive(Copy)
+priv enum ApReply { Nothing, Text, Bytes, Whole, Json, WithNothing, WithText, WithBytes, WithJson }
+
+priv struct ApOp {
+    name: str,
+    method: str,
+    path: str,
+    status: u16,
+    summary: str,
+    description: str,
+    tags: str,
+    auth: bool,
+    scopes: str,
+    flags: u64,
+    max_body: u64,
+    meta: Vec<(str, str)>,
+    params: Vec<ApParam>,
+    ret: std.meta.Ty,
+    ret_inner: std.meta.Ty,
+    reply: ApReply,
+    answers: bool,
+    errors: Vec<std.meta.Def>,
+}
+
+priv fn ap_has(list: [str], x: str) -> bool {
+    for y in list { if y == x { return true } }
+    false
+}
+
+priv struct ApPlan { name: str, path: str, prefix: str, title: str, version: str, description: str, ops: Vec<ApOp> }
+
+priv fn ap_named(s: std.meta.Schema, ty: std.meta.Ty) -> str {
+    match std.meta.ty_node(s, ty) {
+        std.meta.TyNode.Named { def, .. } => { let i = std.meta.def_info(s, def); if i.generic_path.is_empty() { i.path } else { i.generic_path } },
+        std.meta.TyNode.View { elem } => ap_named(s, elem),
+        _ => "",
+    }
+}
+
+priv fn ap_text(a: std.meta.AttrArg) -> str {
+    match a.value {
+        .Str { value } => value.clone(),
+        .Int { value } => "$value",
+        .Bool { value } => if value { "true" } else { "false" },
+        .Variant { name } => name.clone(),
+        .Fn { .. } => "",
+    }
+}
+
+/// The names in `{}` and `*` of a path, in order.
+priv fn ap_captures(path: str) -> Vec<(str, bool)> {
+    let out: Vec<(str, bool)> = []
+    for seg in path.split("/") {
+        if seg.starts_with("*") { out.push((seg[1..].clone(), true)); continue }
+        let open: u64 = seg.find("{") ?? std.u64.MAX
+        let close: u64 = seg.find("}") ?? std.u64.MAX
+        if open < close && close != std.u64.MAX { out.push((seg[open + 1..close].clone(), false)) }
+    }
+    out
+}
+
+priv fn ap_reply(s: std.meta.Schema, ty: std.meta.Ty) -> (ApReply, std.meta.Ty) {
+    match std.meta.ty_node(s, ty) {
+        std.meta.TyNode.Unit => return (.Nothing, ty),
+        std.meta.TyNode.Str => return (.Text, ty),
+        _ => (),
+    }
+    if ap_named(s, ty) == "http.Response" { return (.Whole, ty) }
+    if ap_is_bytes(s, ty) { return (.Bytes, ty) }
+    if std.meta.instance_item(s, ty, "http.With") is .Some(inner) {
+        let kind: ApReply = match std.meta.ty_node(s, inner) {
+            std.meta.TyNode.Unit => .WithNothing,
+            std.meta.TyNode.Str => .WithText,
+            _ => if ap_is_bytes(s, inner) { .WithBytes } else { .WithJson },
+        }
+        return (kind, inner)
+    }
+    (.Json, ty)
+}
+
+priv fn ap_is_bytes(s: std.meta.Schema, ty: std.meta.Ty) -> bool {
+    match std.meta.instance_item(s, ty, "std.Vec") {
+        .Some(item) => std.meta.ty_node(s, item) is std.meta.TyNode.Scalar { kind: std.meta.Scalar.U8 },
+        .None => false,
+    }
+}
+
+priv fn ap_count(s: std.meta.Schema, ty: std.meta.Ty) -> (ApCount, std.meta.Ty) {
+    if std.meta.instance_item(s, ty, "std.Option") is .Some(i) { return (.Maybe, i) }
+    if std.meta.instance_item(s, ty, "std.Vec") is .Some(i) { return (.Many, i) }
+    (.One, ty)
+}
+
+priv fn ap_is(s: std.meta.Schema, a: std.meta.Attr, name: str) -> bool { std.meta.def_info(s, a.by).path == "hyper.$name" }
+
+priv fn ap_param(s: std.meta.Schema, op: std.meta.OpSig, p: std.meta.ParamSig, captures: Vec<(str, bool)>, takes_body: bool) -> ApParam fails { std.meta.Refused } {
+    let bind: str = ""
+    let wire: str = p.name.clone()
+    let doc: str = ""
+    for a in op.attrs {
+        for arg in a.args {
+            if arg.key != p.name { continue }
+            if ap_is(s, a, "docs") { doc = ap_text(arg) }
+            for b in AP_BINDS {
+                if ap_is(s, a, b) {
+                    if !bind.is_empty() { fail ds_refuse(p.name, "`${p.name}` is bound twice: @hyper.$bind and @hyper.$b") }
+                    bind = b.clone()
+                    if arg.value is .Str { value } && !value.is_empty() { wire = value.clone() }
+                }
+            }
+        }
+    }
+    let (count, inner) = ap_count(s, p.ty)
+    let from: ApFrom = match bind {
+        "query_params" => .Query,
+        "query_struct" => .Struct,
+        "headers" => .Header,
+        "cookies" => .Cookie,
+        "body" => .Json,
+        "form" => .Form,
+        "raw_body" => .Raw,
+        _ => {
+            let named = ap_named(s, p.ty)
+            let slot: Option<(u64, bool)> = .None
+            for i in 0..captures.len() { if captures[i].0 == p.name { slot = .Some((i, captures[i].1)) } }
+            if named == "hyper.Ctx" { .Context }
+            else if named == "http.Request" { .Request }
+            else if named == "hyper.Principal" { .Caller }
+            else if count is .Maybe && ap_named(s, inner) == "hyper.Principal" { .MaybeCaller }
+            else if slot is .Some(at) { .Path { slot: at.0, rest: at.1 } }
+            else if takes_body { .Json }
+            else { .Query }
+        },
+    }
+    if from is .Raw && !ap_is_bytes(s, p.ty) { fail ds_refuse(p.name, "a raw body has the type `Vec<u8>`") }
+    let rules = DsRules { has: 0, min: 0, max: 0, min_len: 0, max_len: 0, pattern: "", format: "" }
+    let base = inner
+    let refined: Option<ApRefined> = .None
+    if std.meta.ty_node(s, inner) is std.meta.TyNode.Named { def, .. } {
+        if std.meta.def_info(s, def).shape is std.meta.DefShape.Refined { refined: r } {
+            if count is .Many { fail ds_refuse(p.name, "a list of a refined type is not supported; use a list of its base type") }
+            if !(from is .Path { .. } | .Query | .Header | .Cookie) { fail ds_refuse(p.name, "a refined type works for a path, query, header or cookie parameter and for a field") }
+            ds_read_rule(r.rule, mut rules)
+            base = r.base
+            refined = .Some(ApRefined { def, rule: r.clone() })
+        }
+    }
+    ApParam { name: p.name.clone(), wire, ty: p.ty, inner: base, count, from, convention: p.convention, option: std.meta.declared_use(s, "std.Option")?, doc, rules, refined }
+}
+
+priv fn ap_op(s: std.meta.Schema, op: std.meta.OpSig, header: Vec<std.meta.AttrArg>) -> ApOp fails { std.meta.Refused } {
+    let name = op.sig.name.clone()
+    let method: str = ""
+    let args: Vec<std.meta.AttrArg> = []
+    let pairs: Vec<(str, str)> = []
+    for a in op.attrs {
+        for i in 0..8 {
+            if ap_is(s, a, AP_METHODS[i]) {
+                if !method.is_empty() { fail ds_refuse(name, "an operation has one route") }
+                method = AP_METHOD_NAMES[i].clone()
+                args = a.args.clone()
+            }
+        }
+        if ap_is(s, a, "meta") { for arg in a.args { pairs.push((arg.key.clone(), ap_text(arg))) } }
+        for b in AP_BINDS {
+            if ap_is(s, a, b) || ap_is(s, a, "docs") {
+                for arg in a.args {
+                    if !op.sig.params.any({ p => p.name == arg.key }) { fail ds_refuse(name, "`${name}` has no parameter `${arg.key}`") }
+                }
+            }
+        }
+    }
+    if method.is_empty() { fail ds_refuse(name, "write a route: `@hyper.get(path: \"/$name\")`") }
+    for a in args {
+        if !ap_has(AP_ROUTE_KEYS, a.key) {
+            fail ds_refuse(name, "unknown route key `${a.key}`; a key for a plugin goes in `@hyper.meta(..)`")
+        }
+    }
+    let path = std.meta.attr_str(args, "path", "")?
+    if !path.starts_with("/") { fail ds_refuse(name, "the route needs a `path` that starts with `/`") }
+    let captures = ap_captures(path)
+    let takes_body: bool = method == "Post" || method == "Put" || method == "Patch" || method == "Query"
+    let params: Vec<ApParam> = []
+    let bodies: u64 = 0
+    for p in op.sig.params {
+        let made = ap_param(s, op, p, captures, takes_body)?
+        if made.from is .Json | .Form | .Raw { bodies += 1 }
+        if std.meta.is_inout(p.convention) && !(made.from is .Context) { fail ds_refuse(p.name, "only a `hyper.Ctx` can be `mut`") }
+        params.push(made)
+    }
+    if bodies > 1 { fail ds_refuse(name, "an operation reads the body once; bind the other parameters with `@hyper.query_params(..)` or `@hyper.headers(..)`") }
+    if bodies > 0 && (method == "Get" || method == "Head") { fail ds_refuse(name, "a ${method} request has no body") }
+    for (cap, _) in captures {
+        if !params.any({ p => p.name == cap && p.from is .Path { .. } }) { fail ds_refuse(name, "`{$cap}` in the path has no parameter") }
+    }
+    let (reply, ret_inner) = ap_reply(s, op.sig.return_type)
+    let status: i64 = std.meta.attr_int(args, "status", if reply is .Nothing { 204 } else { 200 })?
+    if status < 200 || status > 399 { fail ds_refuse(name, "the `status` of a success is 200 to 399") }
+    let answers: bool = false
+    let errors: Vec<std.meta.Def> = []
+    for e in op.sig.fails {
+        if std.meta.def_info(s, e).path == "http.Answered" { answers = true } else { errors.push(e) }
+    }
+    let doc = op.doc.trim()
+    let first: u64 = doc.find("\n") ?? doc.len()
+    let scopes = std.meta.attr_str(args, "scopes", std.meta.attr_str(header, "scopes", "")?)?
+    let public: bool = std.meta.attr_bool(args, "public")?
+    if public && (std.meta.attr_bool(args, "auth")? || std.meta.has_attr(args, "scopes")?) { fail ds_refuse(name, "a public route has no `auth` and no `scopes`") }
+    let auth: bool = !public && (std.meta.attr_bool(args, "auth")? || std.meta.attr_bool(header, "auth")? || !scopes.is_empty())
+    ApOp {
+        name: name.clone(), method, path, status: status.to_u16(),
+        summary: std.meta.attr_str(args, "summary", doc[0..first].clone())?,
+        description: std.meta.attr_str(args, "description", doc[first..].trim().clone())?,
+        tags: std.meta.attr_str(args, "tags", std.meta.attr_str(header, "tags", "")?)?,
+        auth, scopes: if public { "" } else { scopes },
+        flags: (if std.meta.attr_bool(args, "deprecated")? { 1 } else { 0 }) | (if std.meta.attr_bool(args, "tool")? { 2 } else { 0 }) | (if std.meta.attr_bool(args, "hidden")? { 4 } else { 0 }),
+        max_body: std.meta.attr_int(args, "max_body", 0)?.to_u64(),
+        meta: pairs, params, ret: op.sig.return_type, ret_inner, reply, answers, errors,
+    }
+}
+
+priv fn ap_plan(s: std.meta.Schema) -> ApPlan fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    let std.meta.DefShape.Service { ops, attrs, doc, .. } = info.shape else { fail ds_refuse("", "`@derive(hyper.Api)` works on a service") }
+    let header: Vec<std.meta.AttrArg> = []
+    for a in attrs { if ap_is(s, a, "api") { header = a.args.clone() } }
+    for a in header {
+        if !ap_has(AP_API_KEYS, a.key) { fail ds_refuse("", "unknown key `${a.key}` in `@hyper.api(..)`") }
+    }
+    let list: Vec<ApOp> = []
+    for op in ops {
+        if ap_has(AP_TAKEN, op.sig.name) { fail ds_refuse(op.sig.name, "`${op.sig.name}` is a name that the derive writes") }
+        list.push(ap_op(s, op, header)?)
+    }
+    if list.len() == 0 || list.len() > 4096 { fail ds_refuse("", "an API has 1 to 4096 operations") }
+    let prefix = std.meta.attr_str(header, "prefix", "/")?
+    if prefix.contains("{") || prefix.contains("*") { fail ds_refuse("", "a prefix has no parameters") }
+    ApPlan {
+        prefix, title: std.meta.attr_str(header, "title", info.name)?, version: std.meta.attr_str(header, "version", "0.0.0")?,
+        description: std.meta.attr_str(header, "description", doc.trim())?, name: info.name.clone(), path: info.path.clone(), ops: list,
+    }
+}
+
+// ── Emitters ────────────────────────────────────────────────────────────────────────────────
+
+priv fn ap_u16(mut b: std.meta.Builder, v: u16) -> std.meta.Expr { std.meta.push_expr(mut b, .Lit { lit: .U16 { value: v } }) }
+priv fn ap_u32(mut b: std.meta.Builder, v: u32) -> std.meta.Expr { std.meta.push_expr(mut b, .Lit { lit: .U32 { value: v } }) }
+priv fn ap_str(mut b: std.meta.Builder, v: str) -> std.meta.Expr { std.meta.str_lit(mut b, v) }
+
+priv struct ApTypes { spec: std.meta.Ty, ctx: std.meta.Ty, router: std.meta.Ty, response: std.meta.Ty, text: std.meta.Ty, num: std.meta.Ty, endpoint: std.meta.Ty, unit: std.meta.Ty, method: std.meta.Def, answered: std.meta.Def, rules: DsUses }
+
+priv fn ap_types(s: std.meta.Schema, mut b: std.meta.Builder) -> ApTypes fails { std.meta.Refused } {
+    let unit = std.meta.push_ty(mut b, .Unit)
+    ApTypes {
+        spec: std.meta.named_ty(mut b, std.meta.declared_use(s, "hyper.Spec")?),
+        ctx: std.meta.named_ty(mut b, std.meta.declared_use(s, "hyper.Ctx")?),
+        router: std.meta.named_ty(mut b, std.meta.declared_use(s, "http.RouterBuilder")?),
+        response: std.meta.named_ty(mut b, std.meta.declared_use(s, "http.Response")?),
+        text: std.meta.push_ty(mut b, .Str),
+        num: std.meta.push_ty(mut b, .Scalar { kind: .U32 }),
+        endpoint: std.meta.named_ty(mut b, std.meta.declared_use(s, "hyper.Endpoint")?),
+        unit,
+        method: std.meta.declared_use(s, "http.Method")?,
+        answered: std.meta.declared_use(s, "http.Answered")?,
+        rules: DsUses { schema: s.trait_def, rules: std.meta.declared_use(s, "hyper.internal.rules")?, add_field: s.trait_def, fields_ty: unit },
+    }
+}
+
+priv fn ap_sig(name: str, ty: std.meta.Ty, convention: std.meta.Convention) -> std.meta.ParamSig { ds_param(name, ty, convention) }
+
+priv fn ap_where(mut b: std.meta.Builder, from: ApFrom) -> std.meta.Expr {
+    match from {
+        .Path { .. } => quote { hyper.Where.Path },
+        .Header => quote { hyper.Where.Header },
+        .Cookie => quote { hyper.Where.Cookie },
+        _ => quote { hyper.Where.Query },
+    }
+}
+
+/// `fn T.extend(mut s: hyper.Spec, prefix: str)`.
+priv fn ap_extend(mut b: std.meta.Builder, t: ApTypes, plan: ApPlan) -> std.meta.Expr {
+    let s = std.meta.param(mut b, 0)
+    let prefix = std.meta.param(mut b, 1)
+    let steps: Vec<std.meta.Expr> = []
+    let (title, version, about) = (ap_str(mut b, plan.title), ap_str(mut b, plan.version), ap_str(mut b, plan.description))
+    steps.push(quote { hyper.internal.set_info(mut $s, $title, $version, $about) })
+    let own_prefix = ap_str(mut b, plan.prefix)
+    for i in 0..plan.ops.len() {
+        let op = plan.ops[i]
+        let e = std.meta.local(mut b, "hy_e")
+        let inner: Vec<std.meta.Expr> = []
+        for p in op.params {
+            let ty = p.inner
+            let name = ap_str(mut b, p.name)
+            let wire = ap_str(mut b, p.wire)
+            let doc = ap_str(mut b, p.doc)
+            match p.from {
+                .Path { .. } | .Query | .Header | .Cookie => {
+                    let at = ap_where(mut b, p.from)
+                    let required = std.meta.bool_lit(mut b, p.count is .One)
+                    let rules = ds_rules_expr(mut b, t.rules, p.rules)
+                    // The description of a repeated parameter is its whole list.
+                    let shown = if p.count is .Many { p.ty } else { ty }
+                    inner.push(quote { hyper.internal.add_param::<$(shown)>(mut $s, mut $e, $name, $wire, $at, $required, $doc, move $rules) })
+                },
+                .Struct => { inner.push(quote { hyper.internal.add_struct_params::<$(ty)>(mut $s, mut $e) }) },
+                .Json => { let whole = p.ty; inner.push(quote { hyper.internal.set_body::<$(whole)>(mut $s, mut $e, "application/json") }) },
+                .Form => { inner.push(quote { hyper.internal.set_body::<$(ty)>(mut $s, mut $e, "application/x-www-form-urlencoded") }) },
+                .Raw => { inner.push(quote { hyper.internal.set_media(mut $e, true, "application/octet-stream") }) },
+                _ => (),
+            }
+        }
+        let rt = op.ret_inner
+        match op.reply {
+            .Json | .WithJson => { inner.push(quote { hyper.internal.set_reply::<$(rt)>(mut $s, mut $e) }) },
+            .Text | .WithText => { inner.push(quote { hyper.internal.set_media(mut $e, false, "text/plain") }) },
+            .Bytes | .WithBytes => { inner.push(quote { hyper.internal.set_media(mut $e, false, "application/octet-stream") }) },
+            .Whole => { inner.push(quote { hyper.internal.set_media(mut $e, false, "*/*") }) },
+            .Nothing | .WithNothing => (),
+        }
+        for er in op.errors {
+            let ety = std.meta.named_ty(mut b, er)
+            inner.push(quote { hyper.internal.add_failures::<$(ety)>(mut $e) })
+        }
+        for (k, v) in op.meta {
+            let (ke, ve) = (ap_str(mut b, k), ap_str(mut b, v))
+            inner.push(quote { hyper.internal.add_meta(mut $e, $ke, $ve) })
+        }
+        let (owner, index, api_name, name) = (ap_str(mut b, plan.path), ap_u32(mut b, i.to_u32()), ap_str(mut b, plan.name), ap_str(mut b, op.name))
+        let method = std.meta.enum_unit(mut b, t.method, op.method)
+        let (path, status, summary, desc) = (ap_str(mut b, op.path), ap_u16(mut b, op.status), ap_str(mut b, op.summary), ap_str(mut b, op.description))
+        let (tags, auth, scopes, flags) = (ap_str(mut b, op.tags), std.meta.bool_lit(mut b, op.auth), ap_str(mut b, op.scopes), std.meta.u64_lit(mut b, op.flags))
+        let made = quote { hyper.internal.endpoint($owner, $index, $api_name, $name, $method, http.internal.join_path($prefix, $own_prefix), $path, $status, $summary, $desc, $tags, $auth, $scopes, $flags) }
+        let body = quote { ..$inner; hyper.internal.push(mut $s, move $e) }
+        steps.push(std.meta.let_expr(mut b, "hy_e", t.endpoint, made, body))
+    }
+    std.meta.block_stmts(mut b, steps)
+}
+
+priv fn ap_register(mut b: std.meta.Builder, t: ApTypes, plan: ApPlan) -> std.meta.Expr {
+    let steps: Vec<std.meta.Expr> = []
+    for i in 0..plan.ops.len() {
+        let op = plan.ops[i]
+        let r = std.meta.param(mut b, 0)
+        let prefix = std.meta.param(mut b, 1)
+        let (own, owner, index) = (ap_str(mut b, plan.prefix), ap_str(mut b, plan.path), ap_u32(mut b, i.to_u32()))
+        let method = std.meta.enum_unit(mut b, t.method, op.method)
+        let reads: bool = op.params.any { p => p.from is .Json | .Form | .Raw | .Request | .Context }
+        let (path, body, max) = (ap_str(mut b, op.path), std.meta.bool_lit(mut b, reads), std.meta.u64_lit(mut b, op.max_body))
+        steps.push(quote { hyper.internal.register(mut $r, http.internal.join_path($prefix, $own), $owner, $index, $method, $path, $body, $max)? })
+    }
+    std.meta.block_stmts(mut b, steps)
+}
+
+priv fn ap_answered_arm(mut b: std.meta.Builder, t: ApTypes) -> std.meta.MatchArm {
+    let bound = std.meta.bind_pat(mut b, "hy_answer")
+    let pat = std.meta.push_pat(mut b, .Struct { ty: t.answered, fields: [std.meta.PatField { name: "answer", pat: bound }] })
+    let body = std.meta.local(mut b, "hy_answer")
+    std.meta.arm(mut b, pat, body)
+}
+
+/// One arm for each error type, and for each variant of an enum error.
+priv fn ap_error_arms(s: std.meta.Schema, mut b: std.meta.Builder, t: ApTypes, op: ApOp) -> Vec<std.meta.MatchArm> {
+    let arms: Vec<std.meta.MatchArm> = []
+    if op.answers { arms.push(ap_answered_arm(mut b, t)) }
+    for i in 0..op.errors.len() {
+        let def = op.errors[i]
+        let ety = std.meta.named_ty(mut b, def)
+        if i + 1 == op.errors.len() {
+            let pat = std.meta.bind_pat(mut b, "hy_err")
+            let e = std.meta.local(mut b, "hy_err")
+            let body = quote { hyper.internal.failed::<$(ety)>($e) }
+            arms.push(std.meta.arm(mut b, pat, body))
+            continue
+        }
+        // The value is rebuilt, because an arm that binds the whole error must be the last.
+        match std.meta.def_info(s, def).shape {
+            std.meta.DefShape.Enum { variants, .. } => for v in variants {
+                let (pfs, made) = ap_rebuild(mut b, def, .Some(v.name.clone()), v.fields)
+                let pat = std.meta.push_pat(mut b, .Variant { ty: def, variant: v.name.clone(), fields: pfs })
+                let body = quote { hyper.internal.failed::<$(ety)>($made) }
+                arms.push(std.meta.arm(mut b, pat, body))
+            },
+            std.meta.DefShape.Struct { fields, .. } => {
+                let (pfs, made) = ap_rebuild(mut b, def, .None, fields)
+                let pat = std.meta.push_pat(mut b, .Struct { ty: def, fields: pfs })
+                let body = quote { hyper.internal.failed::<$(ety)>($made) }
+                arms.push(std.meta.arm(mut b, pat, body))
+            },
+            _ => (),
+        }
+    }
+    arms
+}
+
+priv fn ap_rebuild(mut b: std.meta.Builder, def: std.meta.Def, variant: Option<str>, fields: Vec<std.meta.Field>) -> (Vec<std.meta.PatField>, std.meta.Expr) {
+    let pfs: Vec<std.meta.PatField> = []
+    let inits: Vec<std.meta.FieldInit> = []
+    for i in 0..fields.len() {
+        let bound = "hy_f$i"
+        pfs.push(std.meta.PatField { name: fields[i].name.clone(), pat: std.meta.bind_pat(mut b, bound) })
+        inits.push(std.meta.FieldInit { name: fields[i].name.clone(), value: std.meta.local(mut b, bound) })
+    }
+    let made = match variant {
+        .Some(v) => if std.meta.is_positional(fields) { std.meta.positional_variant(mut b, def, v, inits) } else {
+            std.meta.push_expr(mut b, .EnumInit { ty: def, type_args: [], variant: v.clone(), fields: inits })
+        },
+        .None => std.meta.push_expr(mut b, .StructInit { ty: def, type_args: [], fields: inits }),
+    }
+    (pfs, made)
+}
+
+/// The base value of a refined parameter, checked with the rule of the type and built into it.
+priv fn ap_refine(mut b: std.meta.Builder, r: ApRefined, p: ApParam, read: std.meta.Expr) -> std.meta.Expr {
+    let name = "hy_raw"
+    let raw = std.meta.local(mut b, name)
+    let base = p.inner
+    let holds = std.meta.holds(mut b, r.rule, raw)
+    let made = std.meta.refined_value(mut b, r.def, raw)
+    let what = ap_str(mut b, std.meta.refined_what(r.rule))
+    let wire = ap_str(mut b, p.wire)
+    let at = ap_where(mut b, p.from)
+    if p.count is .Maybe {
+        let read_opt = std.meta.local(mut b, "hy_opt")
+        let inner = quote { hyper.internal.need_rule($holds, $at, $wire, $what)?; std.Option.Some { value: $made } }
+        let some = std.meta.push_pat(mut b, .Variant { ty: p.option, variant: "Some", fields: [std.meta.PatField { name: "value", pat: std.meta.bind_pat(mut b, name) }] })
+        let none = std.meta.push_pat(mut b, .Variant { ty: p.option, variant: "None", fields: [] })
+        let empty = quote { std.Option.None }
+        let arms: Vec<std.meta.MatchArm> = [std.meta.arm(mut b, some, inner), std.meta.arm(mut b, none, empty)]
+        let _ = read_opt
+        return std.meta.match_expr(mut b, read, arms)
+    }
+    let checked = quote { hyper.internal.need_rule($holds, $at, $wire, $what)?; $made }
+    std.meta.let_expr(mut b, name, base, read, checked)
+}
+
+/// One operation: guard, read each parameter, call, encode.
+priv fn ap_call(s: std.meta.Schema, mut b: std.meta.Builder, t: ApTypes, op: ApOp) -> std.meta.Expr {
+    let c = std.meta.param(mut b, 0)
+    let lets: Vec<(str, std.meta.Ty, std.meta.Expr)> = []
+    let args: Vec<std.meta.CallArg> = []
+    let can_answer: bool = op.auth
+    for i in 0..op.params.len() {
+        let p = op.params[i]
+        if p.from is .Context | .Request {
+            let v = if p.from is .Context { c } else { std.meta.field_expr(mut b, c, "req") }
+            args.push(std.meta.CallArg { convention: p.convention, value: v })
+            continue
+        }
+        let ty = p.inner
+        let wire = ap_str(mut b, p.wire)
+        let rules = ds_rules_expr(mut b, t.rules, p.rules)
+        let at = ap_where(mut b, p.from)
+        let whole = p.ty
+        let value: std.meta.Expr = match p.from {
+            .Path { slot, rest } => {
+                let (n, r) = (std.meta.u64_lit(mut b, slot), std.meta.bool_lit(mut b, rest))
+                quote { hyper.internal.path::<$(ty)>($c, $n, $wire, $r, $rules)? }
+            },
+            .Query | .Header | .Cookie => match p.count {
+                .One => quote { hyper.internal.one::<$(ty)>($c, $at, $wire, $rules)? },
+                .Maybe => quote { hyper.internal.maybe::<$(ty)>($c, $at, $wire, $rules)? },
+                .Many => quote { hyper.internal.many::<$(ty)>($c, $at, $wire, $rules)? },
+            },
+            .Struct => quote { hyper.internal.object::<$(whole)>($c)? },
+            .Json => quote { hyper.internal.json_body::<$(whole)>($c)? },
+            .Form => quote { hyper.internal.form_body::<$(whole)>($c)? },
+            .Raw => quote { hyper.internal.raw($c) },
+            .Caller => quote { hyper.internal.principal($c)? },
+            _ => quote { hyper.internal.principal_opt($c) },
+        }
+        if p.refined is .Some(r) { value = ap_refine(mut b, r, p, value) }
+        if !(p.from is .Raw | .MaybeCaller) { can_answer = true }
+        let bound = "hy_p$i"
+        lets.push((bound.clone(), p.ty, value))
+        args.push(std.meta.CallArg { convention: p.convention, value: std.meta.local(mut b, bound) })
+    }
+    let raw_call = std.meta.push_expr(mut b, .Call { callee: s.target, type_args: [], has_member: true, member: op.name.clone(), args })
+    let called = if op.answers || op.errors.len() > 0 { std.meta.push_expr(mut b, .Propagate { value: raw_call }) } else { raw_call }
+    let st = ap_u16(mut b, op.status)
+    let out = std.meta.local(mut b, "hy_out")
+    let rt = op.ret_inner
+    let encoded: std.meta.Expr = match op.reply {
+        .Nothing => quote { http.internal.response_empty($st) },
+        .Text => quote { http.internal.response_text($st, move $out) },
+        .Bytes => quote { http.internal.response_bytes($st, move $out) },
+        .Whole => out,
+        .Json => quote { http.internal.response_json::<$(rt)>($st, $out) },
+        .WithNothing => quote { http.internal.with_empty::<$(rt)>(move $out) },
+        .WithText => quote { http.internal.with_text(move $out) },
+        .WithBytes => quote { http.internal.with_bytes(move $out) },
+        .WithJson => quote { http.internal.with_json::<$(rt)>(move $out) },
+    }
+    let body = std.meta.let_expr(mut b, "hy_out", op.ret, called, encoded)
+    let arms = ap_error_arms(s, mut b, t, op)
+    if arms.len() > 0 { body = std.meta.push_expr(mut b, .Try { body, arms, pass_on: false }) }
+    let i: u64 = lets.len()
+    while i > 0 {
+        i -= 1
+        body = std.meta.let_expr(mut b, lets[i].0, lets[i].1, lets[i].2, body)
+    }
+    if op.auth {
+        let scopes = ap_str(mut b, op.scopes)
+        body = quote { hyper.internal.guard($c, $scopes)?; $body }
+    }
+    if can_answer {
+        let arm = ap_answered_arm(mut b, t)
+        body = std.meta.push_expr(mut b, .Try { body, arms: [arm], pass_on: false })
+    }
+    body
+}
+
+/// `fn T.dispatch(mut c: hyper.Ctx, index: u32) -> http.Response needs { T }`.
+priv fn ap_dispatch(s: std.meta.Schema, mut b: std.meta.Builder, t: ApTypes, plan: ApPlan) -> std.meta.Expr {
+    let arms: Vec<std.meta.MatchArm> = []
+    for i in 0..plan.ops.len() {
+        let pat = std.meta.push_pat(mut b, .Lit { lit: .U32 { value: i.to_u32() } })
+        let body = ap_call(s, mut b, t, plan.ops[i])
+        arms.push(std.meta.arm(mut b, pat, body))
+    }
+    let c = std.meta.param(mut b, 0)
+    let wild = std.meta.wild_pat(mut b)
+    let miss = quote { hyper.internal.unmatched($c) }
+    arms.push(std.meta.arm(mut b, wild, miss))
+    let index = std.meta.param(mut b, 1)
+    std.meta.match_expr(mut b, index, arms)
+}
+
+priv fn ap_emitted(mut b: std.meta.Builder, item: u64, move args: Vec<std.meta.CallArg>) -> std.meta.Expr {
+    std.meta.push_expr(mut b, .Call { callee: std.meta.emitted_def(item), type_args: [], has_member: false, member: "", args })
+}
+
+priv fn ap_layer(s: std.meta.Schema, mut b: std.meta.Builder, t: ApTypes, plan: ApPlan, mounted: bool) -> std.meta.Item fails { std.meta.Refused } {
+    let app = std.meta.declared_use(s, "hyper.App")?
+    let service = std.meta.named_ty(mut b, s.target)
+    let prefix = if mounted { std.meta.local(mut b, "prefix") } else { ap_str(mut b, "/") }
+    let count = ap_u32(mut b, plan.ops.len().to_u32())
+    let owner = ap_str(mut b, plan.path)
+
+    let sp = std.meta.local(mut b, "hy_s")
+    let ext = ap_emitted(mut b, AP_EXTEND, [std.meta.inout_arg(sp), std.meta.read_arg(prefix)])
+    let first = if mounted { quote { hyper.internal.app_spec() } } else { quote { hyper.Spec {} } }
+    let spec_tail = quote { $ext; $sp }
+    let spec = std.meta.let_expr(mut b, "hy_s", t.spec, first, spec_tail)
+
+    let r = std.meta.local(mut b, "b")
+    let reg_call = ap_emitted(mut b, AP_REGISTER, [std.meta.inout_arg(r), std.meta.read_arg(prefix)])
+    let reg = std.meta.push_expr(mut b, .Propagate { value: reg_call })
+    let routes = if mounted { quote { $app.routes(mut $r)?; $reg } } else { reg }
+
+    let c = std.meta.local(mut b, "c")
+    let at = std.meta.local(mut b, "hy_i")
+    let run = ap_emitted(mut b, AP_DISPATCH, [std.meta.inout_arg(c), std.meta.read_arg(at)])
+    let chosen = if mounted { quote { if $at < $count { $run } else { $app.handle(mut $c) } } } else { run }
+    let find = quote { hyper.internal.index_of($c, $owner, $count) }
+    let handle = std.meta.let_expr(mut b, "hy_i", t.num, find, chosen)
+
+    let app_ty = std.meta.named_ty(mut b, app)
+    .Layer {
+        name: if mounted { "${plan.name}.Mount" } else { "${plan.name}.App" },
+        params: if mounted { [ap_sig("prefix", t.text, .Read)] } else { [] },
+        needs: if mounted { [app_ty, service] } else { [service] },
+        ops: [
+            std.meta.ImplFn { name: "spec", overflow: .Default, body: spec },
+            std.meta.ImplFn { name: "routes", overflow: .Default, body: routes },
+            std.meta.ImplFn { name: "handle", overflow: .Default, body: handle },
+        ],
+        target: .Some(app),
+    }
+}
+
+priv fn ap_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let plan = ap_plan(s)?
+    let b = std.meta.builder(s)
+    let t = ap_types(s, mut b)?
+    let service = std.meta.named_ty(mut b, s.target)
+
+    let extend = ap_extend(mut b, t, plan)
+    let sp = std.meta.local(mut b, "hy_s")
+    let slash = ap_str(mut b, "/")
+    let ext = ap_emitted(mut b, AP_EXTEND, [std.meta.inout_arg(sp), std.meta.read_arg(slash)])
+    let empty = quote { hyper.Spec {} }
+    let tail = quote { $ext; $sp }
+    let spec = std.meta.let_expr(mut b, "hy_s", t.spec, empty, tail)
+    let register = ap_register(mut b, t, plan)
+    let dispatch = ap_dispatch(s, mut b, t, plan)
+    let app = ap_layer(s, mut b, t, plan, false)?
+    let mount = ap_layer(s, mut b, t, plan, true)?
+    std.meta.items(b, [
+        .Fn { name: "${plan.name}.extend", params: [ap_sig("s", t.spec, .Inout), ap_sig("prefix", t.text, .Read)], return_type: t.unit, needs: [], overflow: .Default, body: extend },
+        .Fn { name: "${plan.name}.spec", params: [], return_type: t.spec, needs: [], overflow: .Default, body: spec },
+        .Fn { name: "${plan.name}.register", params: [ap_sig("b", t.router, .Inout), ap_sig("prefix", t.text, .Read)], return_type: t.unit, needs: [], overflow: .Default, body: register },
+        .Fn { name: "${plan.name}.dispatch", params: [ap_sig("c", t.ctx, .Inout), ap_sig("index", t.num, .Read)], return_type: t.response, needs: [service], overflow: .Default, body: dispatch },
+        app,
+        mount,
+    ])
+}
+
+@budget(max_steps: 24000000)
+pub fn derive_api(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { ap_build(s)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+}

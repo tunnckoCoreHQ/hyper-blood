@@ -1,0 +1,54 @@
+---
+title: Glossary
+description: The terms of hyper-blood, one meaning each
+---
+
+# Glossary
+
+This glossary owns the terms of hyper-blood. Use one term for one concept, and repeat it. The file `GLOSSARY.md` in the root is a link to this page.
+
+## Language
+
+**API**:
+A Blood `service` with `@derive(hyper.Api)`.
+_Avoid_: Router, controller
+
+**Operation**:
+One function of an API, with its route.
+_Avoid_: Handler, endpoint function
+
+**Spec**:
+The value `hyper.Spec` that describes the APIs of an app. Every output reads it.
+_Avoid_: Contract, manifest
+
+**Output**:
+Something made from the spec: the OpenAPI document, the MCP tools, the CLI or a client.
+_Avoid_: Projection, target
+
+**App**:
+The service `hyper.App`: a spec, routes, and the function that answers a request.
+_Avoid_: Server
+
+**Plugin**:
+A layer that wraps an app and is itself an app.
+_Avoid_: Middleware, component
+
+**Caller**:
+Who sends the request, as a `hyper.Principal`. An auth plugin finds it out.
+_Avoid_: User, identity
+
+**Failure**:
+An error type that an operation may answer with, with its status and code.
+_Avoid_: Exception
+
+**Issue**:
+One broken rule in the input: a path, a code and a message.
+_Avoid_: Validation error
+
+**Stable release**:
+A version with the tag `v<version>`.
+_Avoid_: Production release, latest
+
+**Nightly**:
+The last commit of `master`.
+_Avoid_: Canary, snapshot
