@@ -7,7 +7,7 @@ priv fn usage() -> u8 needs { std.sys.Stdio } {
 
 /// `serve <port>` runs the API, and `generate <language> <folder>` writes its client.
 pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict } {
-    provide { std.sys.Host, ItemsLive, FilesLive, AccessLive, HealthLive, Items.App, Files.Mount("/"), Access.Mount("/"), Health.Mount("/ops"), ShopAuth } {
+    provide { std.sys.Host, ItemsLive, FilesLive, AccessLive, HealthLive, CoreLive, Items.App, Files.Mount("/"), Access.Mount("/"), Health.Mount("/ops"), Core.Mount("/"), ShopAuth } {
         let args = std.os.args()
         if args.len() == 2 && args[0] == "serve" {
             hyper.serve((std.num.parse_u64(args[1]) ?? 8080).to_u16())?

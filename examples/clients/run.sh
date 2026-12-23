@@ -182,6 +182,14 @@ PROJECT
       swiftc -parse-as-library -strict-concurrency=complete -warnings-as-errors -emit-module -emit-library -module-name Shop Shop.swift -o libShop.so
       swiftc -parse-as-library Shop.swift check.swift -o check && ./check'
     ;;
+  c)
+    cp "$here/checks/check.c" .
+    # shellcheck disable=SC2016
+    nix develop --ignore-environment --keep BASE_URL --keep HOME --impure --expr 'let p = (builtins.getFlake "nixpkgs").legacyPackages.${builtins.currentSystem}; in
+      p.mkShell { hardeningDisable = [ "fortify" ]; packages = [ p.gcc p.curl p.yyjson ]; }' -c bash -c '
+      gcc -std=c11 -O1 -g -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+        shop.c check.c -lcurl -lyyjson -o check && ./check'
+    ;;
   *)
     echo "no check for $language" >&2
     exit 2

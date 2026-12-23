@@ -56,8 +56,8 @@ config() {
 }
 
 # Adds the pair $1=$2 to the query, a header, a cookie or the form.
-add_query() { query+="&$1=$(escape "$2")"; }
-add_form() { form+="&$1=$(escape "$2")"; }
+add_query() { query+="&$(escape "$1")=$(escape "$2")"; }
+add_form() { form+="&$(escape "$1")=$(escape "$2")"; }
 add_header() { headers+=("$1: $2"); }
 add_cookie() {
   case $2 in
@@ -204,6 +204,8 @@ pub fn curl(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
         to stderr as the server wrote it, with its code, and the exit status is 22. No redirect
         is followed, so the credentials never reach another host.
         """)
+    c.line("# A name on the wire may hold a dollar.")
+    c.line("# shellcheck disable=SC2016")
     c.line("set -euo pipefail")
     c.line("")
     c.line("BASE=$${${name}_BASE_URL:-${if p.base_url.is_empty() { "" } else { p.base_url.clone() }}}")

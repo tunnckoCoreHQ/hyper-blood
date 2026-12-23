@@ -30,6 +30,7 @@ The third argument is `hyper.client.Options { package: "todos", base_url: "https
 | Swift | `swift` | Swift 5.10 and Foundation, on Linux |
 | Dart | `dart` | Dart 3.11 and `package:http` |
 | Elixir | `elixir` | Elixir 1.18 and its standard library |
+| C | `c` | C11 with libcurl and yyjson |
 | curl | `curl` | Bash and `curl` |
 
 ## What every client has
@@ -38,7 +39,7 @@ The third argument is `hyper.client.Options { package: "todos", base_url: "https
 - **Operations.** There is one method for each operation, grouped by API, with your doc comments.
 - **Optional values.** A field or an argument with a default can be left out, and then the server fills it in.
 - **Failures.** Each failure has a type or a value of its own, with its `status`, `code`, `message`, `fix` and `issues`. A failure that the spec does not name still has its status and its code.
-- **Credentials.** A client sends a bearer token, a name and password, an API key or cookies. Outside Rust, Blood and curl you can give it a function when they change.
+- **Credentials.** A client sends a bearer token, a name and password, an API key or cookies. Outside Rust, Blood, C and curl you can give it a function when they change.
 - **Your own transport.** You can replace the function that sends the request, for tests or for retries.
 
 Operations with `hidden: true` stay out of every client, with the types that only they use.
@@ -246,3 +247,21 @@ bash todos.sh todos_add '{"title":"milk"}'
 ```
 
 The script prints the answer of the server. A failure goes to stderr with its code, and the exit status is 22. The credentials come from the environment, and the script keeps them out of the list of processes.
+
+## C
+
+```c
+todos_client client = {.base_url = "http://localhost:8080", .auth = {.bearer = token}};
+todos_arena *arena = todos_arena_new();
+todos_error error;
+todos_todo todo;
+
+if (todos_todos_get(&client, arena, 7, &todo, &error) == TODOS_OK) {
+    puts(todo.title);
+} else if (error.code == TODOS_ERROR_TODO_MISSING) {
+    puts(error.message);
+}
+todos_arena_free(arena);
+```
+
+There is a header and a source file, for a program that links libcurl and yyjson. The arena holds every reply and every error, and one call frees them all. A value that can be left out is behind a pointer, and `NULL` leaves it out. A field for any JSON is its text. A string with a zero byte in a reply is refused, because text in C ends there. Call `curl_global_init` before you start threads.

@@ -4,7 +4,8 @@ namespace check
 fn problem_of(e: shop.Error) -> shop.Problem {
     match e {
         .ItemMissing { problem } | .NameTaken { problem } | .ShopClosed { problem } | .ValidationFailed { problem } | .Unauthorized { problem }
-            | .Forbidden { problem } | .NotFound { problem } | .MethodNotAllowed { problem } | .UnsupportedMediaType { problem } | .Other { problem } => problem.clone(),
+            | .Forbidden { problem } | .NotFound { problem } | .MethodNotAllowed { problem } | .UnsupportedMediaType { problem }
+            | .N2Odd { problem } | .Transport { problem } | .Ok { problem } | .Other { problem } => problem.clone(),
         .Request { cause } => shop.Problem { status: 0, code: "request", message: cause.describe() },
         .Refused { reason } => shop.Problem { status: 0, code: "refused", message: reason.clone() },
         .Unexpected { status, reason } => shop.Problem { status, code: "unexpected", message: reason.clone() },

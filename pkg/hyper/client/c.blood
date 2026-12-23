@@ -1,0 +1,1170 @@
+/// The C client: a header and a source file over libcurl and yyjson.
+///
+/// The code below spells its names with `hyapi_` and `HYAPI_`, and [[c]] puts the name of the package there.
+namespace hyper.client
+
+priv const C_RESERVED: str = "auto break case char const continue default do double else enum extern float for goto if inline int long register restrict return short signed sizeof static struct switch typedef union unsigned void volatile while bool true false class delete new private public protected namespace template this throw try catch operator virtual friend using typename explicit export mutable and or not xor kind errno stdin stdout stderr NULL"
+priv const C_TYPES: str = "arena auth bytes client code error issue json ok pair request response transport arena_new arena_free code_name opt string bool u8 u16 u32 u64 i8 i16 i32 i64 f32 f64"
+
+priv const C_HEAD: str = r#"
+/** Bytes that may hold a zero. */
+typedef struct {
+    const void *data;
+    size_t len;
+} hyapi_bytes;
+
+typedef struct {
+    const char *name;
+    const char *value;
+} hyapi_pair;
+
+/** Holds everything that a call gives back. */
+typedef struct hyapi_arena hyapi_arena;
+
+/** NULL when there is no memory. */
+hyapi_arena *hyapi_arena_new(void);
+
+/** Frees every reply and every error that the arena holds. */
+void hyapi_arena_free(hyapi_arena *arena);
+
+/** The credentials of the caller. Those that are not NULL go with every request. */
+typedef struct {
+    const char *bearer;
+    const char *username;
+    const char *password;
+    const char *api_key;
+    /** X-API-Key when it is NULL. */
+    const char *api_key_header;
+    const hyapi_pair *cookies;
+    size_t cookie_count;
+} hyapi_auth;
+
+/** What a transport sends. */
+typedef struct {
+    const char *method;
+    const char *url;
+    const hyapi_pair *headers;
+    size_t header_count;
+    /** Its data is NULL when there is no body. */
+    hyapi_bytes body;
+    long timeout_ms;
+} hyapi_request;
+
+/** The names of the headers are in lower case. */
+typedef struct {
+    long status;
+    const hyapi_pair *headers;
+    size_t header_count;
+    hyapi_bytes body;
+} hyapi_response;
+
+/** Sends a request, and returns NULL or the reason why there is no answer. */
+typedef const char *(*hyapi_transport)(void *data, const hyapi_request *request, hyapi_arena *arena, hyapi_response *response);
+
+/** Where the API is, and who calls it. One client works for many threads. */
+typedef struct {
+    const char *base_url;
+    hyapi_auth auth;
+    const hyapi_pair *headers;
+    size_t header_count;
+    /** 30 seconds when it is 0, and no limit when it is below 0. */
+    long timeout_ms;
+    /** Sends the requests. It is libcurl when it is NULL, and that follows no redirect. */
+    hyapi_transport transport;
+    void *transport_data;
+} hyapi_client;
+
+/** One broken rule in the input. */
+typedef struct {
+    const char *path;
+    const char *code;
+    const char *message;
+} hyapi_issue;
+
+/** Why a call failed. The arena of the call holds it. */
+typedef struct {
+    hyapi_code code;
+    /** 0 when there is no answer. */
+    long status;
+    /** The name of the code on the wire. */
+    const char *name;
+    const char *message;
+    /** What the caller can do about it, or NULL. */
+    const char *fix;
+    const hyapi_issue *issues;
+    size_t issue_count;
+    hyapi_bytes body;
+} hyapi_error;
+
+/** JSON text: any value. */
+typedef const char *hyapi_json;
+"#
+
+priv const C_RUNTIME: str = r#"
+#if defined(__GNUC__)
+#define HYAPI_UNUSED __attribute__((unused))
+#else
+#define HYAPI_UNUSED
+#endif
+
+struct block {
+    struct block *next;
+    max_align_t data[];
+};
+
+struct hyapi_arena {
+    struct block *blocks;
+    /** The first name that a reader could not read. */
+    const char *why;
+};
+
+hyapi_arena *hyapi_arena_new(void) { return calloc(1, sizeof(hyapi_arena)); }
+
+void hyapi_arena_free(hyapi_arena *arena) {
+    if (!arena) return;
+    for (struct block *b = arena->blocks; b;) {
+        struct block *next = b->next;
+        free(b);
+        b = next;
+    }
+    free(arena);
+}
+
+static void *take(hyapi_arena *a, size_t count, size_t size) {
+    if (size && count > (SIZE_MAX - sizeof(struct block)) / size) return NULL;
+    struct block *b = calloc(1, sizeof(struct block) + count * size);
+    if (!b) return NULL;
+    b->next = a->blocks;
+    a->blocks = b;
+    return b->data;
+}
+
+/** Text that grows. `bad` stays set once there was no memory. */
+struct buffer {
+    hyapi_arena *arena;
+    char *data;
+    size_t len, cap;
+    bool bad;
+};
+
+static void put(struct buffer *b, const void *data, size_t len) {
+    if (b->bad) return;
+    if (len >= b->cap - b->len) {
+        size_t cap = b->cap ? b->cap : 64;
+        while (len >= cap - b->len) {
+            if (cap > SIZE_MAX / 2) {
+                b->bad = true;
+                return;
+            }
+            cap *= 2;
+        }
+        char *data2 = take(b->arena, cap, 1);
+        if (!data2) {
+            b->bad = true;
+            return;
+        }
+        if (b->len) memcpy(data2, b->data, b->len);
+        b->data = data2;
+        b->cap = cap;
+    }
+    if (len) memcpy(b->data + b->len, data, len);
+    b->len += len;
+    b->data[b->len] = 0;
+}
+
+static void puts_to(struct buffer *b, const char *text) { put(b, text, strlen(text)); }
+
+static const char *copy(hyapi_arena *a, const char *text, size_t len) {
+    char *out = take(a, len + 1, 1);
+    if (out && len) memcpy(out, text, len);
+    return out;
+}
+
+static void escape(struct buffer *b, const char *text) {
+    static const char hex[] = "0123456789ABCDEF";
+    for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
+        if ((*p >= '0' && *p <= '9') || (*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') || strchr("-._~", *p)) {
+            put(b, p, 1);
+        } else {
+            char code[3] = {'%', hex[*p >> 4], hex[*p & 15]};
+            put(b, code, 3);
+        }
+    }
+}
+
+struct pairs {
+    hyapi_pair *items;
+    size_t len, cap;
+};
+
+struct call {
+    const hyapi_client *client;
+    hyapi_arena *arena;
+    hyapi_error *error;
+    const char *method;
+    yyjson_mut_doc *doc;
+    struct buffer path;
+    struct pairs query, headers, cookies, form;
+    const char *media;
+    hyapi_bytes body;
+    /** Why the call can't be sent. */
+    const char *refused;
+    bool no_memory;
+};
+
+static void refuse(struct call *c, const char *why) {
+    if (!c->refused) c->refused = why;
+}
+
+static void append(struct call *c, struct pairs *to, const char *name, const char *value) {
+    if (to->len == to->cap) {
+        size_t cap = to->cap ? to->cap * 2 : 8;
+        hyapi_pair *items = take(c->arena, cap, sizeof(hyapi_pair));
+        if (!items) {
+            c->no_memory = true;
+            return;
+        }
+        if (to->len) memcpy(items, to->items, to->len * sizeof(hyapi_pair));
+        to->items = items;
+        to->cap = cap;
+    }
+    to->items[to->len++] = (hyapi_pair){name, value};
+}
+
+/** Sets a pair whose name is there once. */
+static void set(struct call *c, struct pairs *to, const char *name, const char *value) {
+    for (size_t i = 0; i < to->len; i++) {
+        if (curl_strequal(to->items[i].name, name)) {
+            to->items[i].value = value;
+            return;
+        }
+    }
+    append(c, to, name, value);
+}
+
+/** A value outside JSON: a string stays as it is, and null is NULL. */
+static const char *text_of(struct call *c, yyjson_mut_val *v) {
+    if (!v) {
+        refuse(c, "an argument is not UTF-8 text or a value of its type");
+        return NULL;
+    }
+    if (yyjson_mut_is_null(v)) return NULL;
+    if (yyjson_mut_is_str(v)) return yyjson_mut_get_str(v);
+    size_t len = 0;
+    char *text = yyjson_mut_val_write(v, 0, &len);
+    if (!text) {
+        refuse(c, "an argument is not a JSON value");
+        return NULL;
+    }
+    const char *out = copy(c->arena, text, len);
+    free(text);
+    if (!out) c->no_memory = true;
+    return out;
+}
+
+/** A list repeats its name. */
+HYAPI_UNUSED static void add(struct call *c, struct pairs *to, const char *name, yyjson_mut_val *v, bool list) {
+    if (list && yyjson_mut_is_arr(v)) {
+        size_t i, n;
+        yyjson_mut_val *item;
+        yyjson_mut_arr_foreach(v, i, n, item) { add(c, to, name, item, false); }
+        return;
+    }
+    const char *text = text_of(c, v);
+    if (text) append(c, to, name, text);
+}
+
+/** Adds one segment of the path. A URL drops "." and "..", so they would reach another operation. */
+HYAPI_UNUSED static void segment(struct call *c, yyjson_mut_val *v) {
+    const char *text = text_of(c, v);
+    if (!text || !*text || !strcmp(text, ".") || !strcmp(text, "..")) {
+        refuse(c, "a path parameter can't be empty, \".\" or \"..\"");
+        return;
+    }
+    escape(&c->path, text);
+}
+
+/** Adds the rest of the path, which keeps its slashes. */
+HYAPI_UNUSED static void rest(struct call *c, yyjson_mut_val *v) {
+    const char *text = text_of(c, v);
+    if (!text) text = "";
+    for (;;) {
+        const char *end = strchr(text, '/');
+        size_t len = end ? (size_t)(end - text) : strlen(text);
+        segment(c, yyjson_mut_strncpy(c->doc, text, len));
+        if (!end) return;
+        puts_to(&c->path, "/");
+        text = end + 1;
+    }
+}
+
+static void put_pairs(struct buffer *b, const struct pairs *pairs) {
+    for (size_t i = 0; i < pairs->len; i++) {
+        if (i) puts_to(b, "&");
+        escape(b, pairs->items[i].name);
+        puts_to(b, "=");
+        escape(b, pairs->items[i].value);
+    }
+}
+
+HYAPI_UNUSED static void json_body(struct call *c, yyjson_mut_val *v) {
+    size_t len = 0;
+    char *text = v ? yyjson_mut_val_write(v, 0, &len) : NULL;
+    if (!text) {
+        refuse(c, "the body has a string that is not UTF-8, or a value that JSON can't hold");
+        return;
+    }
+    c->body = (hyapi_bytes){copy(c->arena, text, len), len};
+    free(text);
+    if (!c->body.data) c->no_memory = true;
+    c->media = "application/json";
+}
+
+HYAPI_UNUSED static void form_body(struct call *c) {
+    struct buffer b = {.arena = c->arena};
+    put_pairs(&b, &c->form);
+    if (b.bad) c->no_memory = true;
+    c->body = (hyapi_bytes){b.data ? b.data : "", b.len};
+    c->media = "application/x-www-form-urlencoded";
+}
+
+/* The transport over libcurl. */
+
+struct reply {
+    struct buffer body;
+    struct buffer line;
+    hyapi_pair *headers;
+    size_t len, cap;
+};
+
+static size_t on_body(char *data, size_t size, size_t count, void *to) {
+    struct reply *r = to;
+    put(&r->body, data, size * count);
+    return r->body.bad ? 0 : size * count;
+}
+
+static size_t on_header(char *data, size_t size, size_t count, void *to) {
+    struct reply *r = to;
+    size_t len = size * count;
+    const char *colon = memchr(data, ':', len);
+    /* A status line starts the headers again, such as after 100 Continue. */
+    if (len > 5 && !memcmp(data, "HTTP/", 5)) r->len = 0;
+    if (!colon) return len;
+    if (r->len == r->cap) {
+        size_t cap = r->cap ? r->cap * 2 : 16;
+        hyapi_pair *headers = take(r->body.arena, cap, sizeof(hyapi_pair));
+        if (!headers) return 0;
+        if (r->len) memcpy(headers, r->headers, r->len * sizeof(hyapi_pair));
+        r->headers = headers;
+        r->cap = cap;
+    }
+    char *name = take(r->body.arena, len + 1, 1);
+    if (!name) return 0;
+    size_t n = (size_t)(colon - data);
+    for (size_t i = 0; i < n; i++) name[i] = data[i] >= 'A' && data[i] <= 'Z' ? (char)(data[i] + 32) : data[i];
+    size_t from = n + 1, end = len;
+    while (from < end && (data[from] == ' ' || data[from] == '\t')) from++;
+    while (end > from && (data[end - 1] == '\r' || data[end - 1] == '\n' || data[end - 1] == ' ')) end--;
+    memcpy(name + n + 1, data + from, end - from);
+    r->headers[r->len++] = (hyapi_pair){name, name + n + 1};
+    return len;
+}
+
+static const char *over_curl(void *data, const hyapi_request *request, hyapi_arena *arena, hyapi_response *response) {
+    (void)data;
+    CURL *curl = curl_easy_init();
+    if (!curl) return "libcurl did not start";
+    struct reply reply = {.body = {.arena = arena}};
+    struct curl_slist *lines = NULL;
+    bool good = true;
+    for (size_t i = 0; good && i < request->header_count; i++) {
+        struct buffer line = {.arena = arena};
+        const char *value = request->headers[i].value;
+        puts_to(&line, request->headers[i].name);
+        puts_to(&line, *value ? ": " : ";");
+        puts_to(&line, value);
+        struct curl_slist *more = line.bad ? NULL : curl_slist_append(lines, line.data);
+        good = more != NULL;
+        if (more) lines = more;
+    }
+    struct curl_slist *more = good ? curl_slist_append(lines, "Expect:") : NULL;
+    if (!more) {
+        curl_slist_free_all(lines);
+        curl_easy_cleanup(curl);
+        return "there is no memory";
+    }
+    lines = more;
+    curl_easy_setopt(curl, CURLOPT_URL, request->url);
+    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "http,https");
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, lines);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+    curl_easy_setopt(curl, CURLOPT_PATH_AS_IS, 1L);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, request->timeout_ms);
+    if (request->body.data) {
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)request->body.len);
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDS, (const char *)request->body.data);
+    }
+    if (!strcmp(request->method, "HEAD")) curl_easy_setopt(curl, CURLOPT_NOBODY, 1L);
+    curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, request->method);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, on_body);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &reply);
+    curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, on_header);
+    curl_easy_setopt(curl, CURLOPT_HEADERDATA, &reply);
+    CURLcode done = curl_easy_perform(curl);
+    if (done == CURLE_OK) curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->status);
+    curl_slist_free_all(lines);
+    curl_easy_cleanup(curl);
+    if (done != CURLE_OK) return curl_easy_strerror(done);
+    response->headers = reply.headers;
+    response->header_count = reply.len;
+    response->body = (hyapi_bytes){reply.body.data ? reply.body.data : "", reply.body.len};
+    return NULL;
+}
+
+/* The call. */
+
+static struct call start(const hyapi_client *client, hyapi_arena *arena, hyapi_error *error, const char *method) {
+    struct call c = {.client = client, .arena = arena, .error = error, .method = method, .path = {.arena = arena}};
+    c.doc = yyjson_mut_doc_new(NULL);
+    if (!c.doc) c.no_memory = true;
+    puts_to(&c.path, "");
+    return c;
+}
+
+static hyapi_code failed(struct call *c, hyapi_code code, long status, const char *name, const char *message) {
+    if (c->error) *c->error = (hyapi_error){.code = code, .status = status, .name = name, .message = message};
+    return code;
+}
+
+static const char *base64(hyapi_arena *a, const char *name, const char *password) {
+    static const char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    struct buffer in = {.arena = a}, out = {.arena = a};
+    puts_to(&in, name);
+    puts_to(&in, ":");
+    puts_to(&in, password ? password : "");
+    puts_to(&out, "Basic ");
+    if (in.bad) return NULL;
+    const unsigned char *data = (const unsigned char *)in.data;
+    for (size_t i = 0; i < in.len; i += 3) {
+        size_t n = in.len - i;
+        uint32_t word = (uint32_t)data[i] << 16 | (n > 1 ? (uint32_t)data[i + 1] << 8 : 0) | (n > 2 ? data[i + 2] : 0);
+        char four[4] = {digits[word >> 18], digits[word >> 12 & 63], n > 1 ? digits[word >> 6 & 63] : '=', n > 2 ? digits[word & 63] : '='};
+        put(&out, four, 4);
+    }
+    return out.bad ? NULL : out.data;
+}
+
+static const char *joined(hyapi_arena *a, const char *first, const char *second) {
+    struct buffer b = {.arena = a};
+    puts_to(&b, first);
+    puts_to(&b, second);
+    return b.bad ? NULL : b.data;
+}
+
+static const char *problem_text(hyapi_arena *a, yyjson_val *problem, const char *key) {
+    yyjson_val *v = yyjson_obj_get(problem, key);
+    return yyjson_is_str(v) && yyjson_get_len(v) ? copy(a, yyjson_get_str(v), yyjson_get_len(v)) : NULL;
+}
+
+static hyapi_code failure(struct call *c, const hyapi_response *reply) {
+    /* The body of an error page is not JSON. The status still says what happened. */
+    yyjson_doc *doc = yyjson_read(reply->body.data, reply->body.len, 0);
+    yyjson_val *problem = yyjson_doc_get_root(doc);
+    const char *name = problem_text(c->arena, problem, "code");
+    hyapi_code code = name ? code_of(name) : HYAPI_ERROR_UNKNOWN;
+    if (c->error) {
+        char status[32];
+        snprintf(status, sizeof status, "HTTP %ld", reply->status);
+        const char *message = problem_text(c->arena, problem, "detail");
+        if (!message) message = problem_text(c->arena, problem, "title");
+        if (!message) message = copy(c->arena, status, strlen(status));
+        *c->error = (hyapi_error){.code = code, .status = reply->status, .name = name ? name : "unknown", .message = message ? message : "", .fix = problem_text(c->arena, problem, "fix"), .body = reply->body};
+        yyjson_val *list = yyjson_obj_get(problem, "issues"), *x;
+        hyapi_issue *issues = take(c->arena, yyjson_arr_size(list) + 1, sizeof(hyapi_issue));
+        size_t i, n;
+        yyjson_arr_foreach(list, i, n, x) {
+            if (!issues) break;
+            const char *path = problem_text(c->arena, x, "path"), *rule = problem_text(c->arena, x, "code"), *text = problem_text(c->arena, x, "message");
+            issues[c->error->issue_count++] = (hyapi_issue){path ? path : "", rule ? rule : "", text ? text : ""};
+        }
+        c->error->issues = issues;
+    }
+    yyjson_doc_free(doc);
+    return code;
+}
+
+/** Sends the call and frees what only the call needs. */
+static hyapi_code finish(struct call *c, hyapi_response *reply) {
+    const hyapi_client *client = c->client;
+    const hyapi_auth *auth = &client->auth;
+    hyapi_arena *a = c->arena;
+    struct pairs headers = {0}, cookies = {0};
+    for (size_t i = 0; i < client->header_count; i++) set(c, &headers, client->headers[i].name, client->headers[i].value);
+    const char *value = "";
+    if (auth->username) set(c, &headers, "Authorization", (value = base64(a, auth->username, auth->password)));
+    if (!value) c->no_memory = true;
+    if (auth->bearer) set(c, &headers, "Authorization", (value = joined(a, "Bearer ", auth->bearer)));
+    if (!value) c->no_memory = true;
+    if (auth->api_key) set(c, &headers, auth->api_key_header ? auth->api_key_header : "X-API-Key", auth->api_key);
+    if (c->media) set(c, &headers, "Content-Type", c->media);
+    for (size_t i = 0; i < c->headers.len; i++) set(c, &headers, c->headers.items[i].name, c->headers.items[i].value);
+    for (size_t i = 0; i < auth->cookie_count; i++) append(c, &cookies, auth->cookies[i].name, auth->cookies[i].value);
+    for (size_t i = 0; i < c->cookies.len; i++) append(c, &cookies, c->cookies.items[i].name, c->cookies.items[i].value);
+    struct buffer jar = {.arena = a};
+    for (size_t i = 0; i < cookies.len; i++) {
+        for (const unsigned char *p = (const unsigned char *)cookies.items[i].value; *p; p++) {
+            if (*p <= ' ' || *p == 127 || strchr(";,\"\\", *p)) refuse(c, "a cookie has a character that a cookie can't hold");
+        }
+        if (i) puts_to(&jar, "; ");
+        puts_to(&jar, cookies.items[i].name);
+        puts_to(&jar, "=");
+        puts_to(&jar, cookies.items[i].value);
+    }
+    if (cookies.len && jar.data) set(c, &headers, "Cookie", jar.data);
+    if (!c->no_memory) {
+        for (size_t i = 0; i < headers.len; i++) {
+            if (strpbrk(headers.items[i].value, "\r\n")) refuse(c, "a header has a line break");
+        }
+    }
+
+    struct buffer url = {.arena = a};
+    const char *base = client->base_url ? client->base_url : HYAPI_BASE_URL;
+    size_t len = strlen(base);
+    while (len && base[len - 1] == '/') len--;
+    put(&url, base, len);
+    puts_to(&url, c->path.data ? c->path.data : "");
+    if (c->query.len) {
+        puts_to(&url, "?");
+        put_pairs(&url, &c->query);
+    }
+    if (url.bad || jar.bad || c->path.bad) c->no_memory = true;
+
+    hyapi_code code = HYAPI_OK;
+    if (c->no_memory) {
+        code = failed(c, HYAPI_ERROR_MEMORY, 0, "memory", "there is no memory");
+    } else if (c->refused) {
+        code = failed(c, HYAPI_ERROR_ARGUMENT, 0, "argument", c->refused);
+    } else {
+        long timeout = client->timeout_ms == 0 ? 30000 : client->timeout_ms < 0 ? 0 : client->timeout_ms;
+        hyapi_request request = {c->method, url.data, headers.items, headers.len, c->media ? c->body : (hyapi_bytes){0}, timeout};
+        const char *why = (client->transport ? client->transport : over_curl)(client->transport_data, &request, a, reply);
+        if (why) {
+            code = failed(c, HYAPI_ERROR_TRANSPORT, 0, "transport", why);
+        } else if (reply->status < 200 || reply->status >= 400) {
+            code = failure(c, reply);
+        }
+    }
+    yyjson_mut_doc_free(c->doc);
+    c->doc = NULL;
+    return code;
+}
+
+/** Text ends at its first zero, so a reply with one inside is refused. */
+HYAPI_UNUSED static hyapi_code finish_text(struct call *c, const char **out) {
+    hyapi_response reply = {0};
+    hyapi_code code = finish(c, &reply);
+    if (code != HYAPI_OK) return code;
+    if (reply.body.len && memchr(reply.body.data, 0, reply.body.len)) return failed(c, HYAPI_ERROR_RESPONSE, reply.status, "response", "the text has a zero in it");
+    *out = copy(c->arena, reply.body.data, reply.body.len);
+    return *out ? HYAPI_OK : failed(c, HYAPI_ERROR_MEMORY, 0, "memory", "there is no memory");
+}
+
+HYAPI_UNUSED static hyapi_code unreadable(struct call *c, const hyapi_response *reply) {
+    const char *why = c->arena->why ? c->arena->why : "the body is not JSON";
+    hyapi_code code = failed(c, HYAPI_ERROR_RESPONSE, reply->status, "response", joined(c->arena, "the answer is not what the spec says: ", why));
+    if (c->error) c->error->body = reply->body;
+    return code;
+}
+
+/* Readers fail with the reason in the arena. Writers give NULL for a value that JSON can't hold. */
+
+static bool wrong(hyapi_arena *a, const char *why) {
+    if (!a->why) a->why = why;
+    return false;
+}
+
+#define HYAPI_INT(name, type, least, most)                                                                       \
+    HYAPI_UNUSED static bool read_##name(hyapi_arena *a, yyjson_val *v, type *out) {                               \
+        if (yyjson_is_uint(v) ? yyjson_get_uint(v) > (uint64_t)(most) : !yyjson_is_sint(v) || yyjson_get_sint(v) < (least)) \
+            return wrong(a, "expected an integer (" #name ")");                                                \
+        *out = yyjson_is_uint(v) ? (type)yyjson_get_uint(v) : (type)yyjson_get_sint(v);                        \
+        return true;                                                                                           \
+    }
+#define HYAPI_WRITE(name, type, how)                                                                             \
+    HYAPI_UNUSED static yyjson_mut_val *write_##name(yyjson_mut_doc *d, const type *v) { return how; }
+
+HYAPI_INT(u8, uint8_t, 0, UINT8_MAX)
+HYAPI_INT(u16, uint16_t, 0, UINT16_MAX)
+HYAPI_INT(u32, uint32_t, 0, UINT32_MAX)
+HYAPI_INT(u64, uint64_t, 0, UINT64_MAX)
+HYAPI_INT(i8, int8_t, INT8_MIN, INT8_MAX)
+HYAPI_INT(i16, int16_t, INT16_MIN, INT16_MAX)
+HYAPI_INT(i32, int32_t, INT32_MIN, INT32_MAX)
+HYAPI_INT(i64, int64_t, INT64_MIN, INT64_MAX)
+HYAPI_WRITE(u8, uint8_t, yyjson_mut_uint(d, *v))
+HYAPI_WRITE(u16, uint16_t, yyjson_mut_uint(d, *v))
+HYAPI_WRITE(u32, uint32_t, yyjson_mut_uint(d, *v))
+HYAPI_WRITE(u64, uint64_t, yyjson_mut_uint(d, *v))
+HYAPI_WRITE(i8, int8_t, yyjson_mut_sint(d, *v))
+HYAPI_WRITE(i16, int16_t, yyjson_mut_sint(d, *v))
+HYAPI_WRITE(i32, int32_t, yyjson_mut_sint(d, *v))
+HYAPI_WRITE(i64, int64_t, yyjson_mut_sint(d, *v))
+HYAPI_WRITE(f32, float, yyjson_mut_real(d, (double)*v))
+HYAPI_WRITE(f64, double, yyjson_mut_real(d, *v))
+HYAPI_WRITE(bool, bool, yyjson_mut_bool(d, *v))
+HYAPI_WRITE(string, char *const, *v ? yyjson_mut_strcpy(d, *v) : NULL)
+
+HYAPI_UNUSED static bool read_f64(hyapi_arena *a, yyjson_val *v, double *out) {
+    if (!yyjson_is_num(v)) return wrong(a, "expected a number");
+    *out = yyjson_get_num(v);
+    return true;
+}
+
+HYAPI_UNUSED static bool read_f32(hyapi_arena *a, yyjson_val *v, float *out) {
+    double wide = 0;
+    if (!read_f64(a, v, &wide)) return false;
+    *out = (float)wide;
+    return true;
+}
+
+HYAPI_UNUSED static bool read_bool(hyapi_arena *a, yyjson_val *v, bool *out) {
+    if (!yyjson_is_bool(v)) return wrong(a, "expected true or false");
+    *out = yyjson_get_bool(v);
+    return true;
+}
+
+HYAPI_UNUSED static bool read_string(hyapi_arena *a, yyjson_val *v, const char **out) {
+    if (!yyjson_is_str(v)) return wrong(a, "expected a string");
+    if (strlen(yyjson_get_str(v)) != yyjson_get_len(v)) return wrong(a, "a string has a zero in it");
+    *out = copy(a, yyjson_get_str(v), yyjson_get_len(v));
+    return *out ? true : wrong(a, "there is no memory");
+}
+
+HYAPI_UNUSED static bool read_json(hyapi_arena *a, yyjson_val *v, hyapi_json *out) {
+    size_t len = 0;
+    char *text = yyjson_val_write(v, 0, &len);
+    if (!text) return wrong(a, "there is no memory");
+    *out = copy(a, text, len);
+    free(text);
+    return *out ? true : wrong(a, "there is no memory");
+}
+
+HYAPI_UNUSED static yyjson_mut_val *write_json(yyjson_mut_doc *d, const hyapi_json *v) {
+    if (!*v) return yyjson_mut_null(d);
+    yyjson_doc *doc = yyjson_read(*v, strlen(*v), YYJSON_READ_BIGNUM_AS_RAW);
+    yyjson_mut_val *out = doc ? yyjson_val_mut_copy(d, yyjson_doc_get_root(doc)) : NULL;
+    yyjson_doc_free(doc);
+    return out;
+}
+
+/** Adds a member. It gives false when there is no value. */
+HYAPI_UNUSED static bool member(yyjson_mut_doc *d, yyjson_mut_val *object, const char *name, yyjson_mut_val *v) {
+    return v && yyjson_mut_obj_add(object, yyjson_mut_str(d, name), v);
+}
+"#
+
+/// The part of a name that says the type: `item`, `string`, `item_array`, `u64_opt`.
+priv fn c_name(p: Plan, ty: hyper.Type) -> str {
+    match ty {
+        .Any | .Nothing => "json",
+        .Bool => "bool",
+        .Int { bits, signed } => "${if signed { "i" } else { "u" }}$bits",
+        .Float { bits } => "f$bits",
+        .Text => "string",
+        .Bytes => "bytes",
+        .List { item } => "${c_name(p, std.Box.get(item))}_array",
+        .Dict { value } => "${c_name(p, std.Box.get(value))}_dict",
+        .Maybe { inner } => if std.Box.get(inner) is .Any { "json" } else { "${c_name(p, std.Box.get(inner))}_opt" },
+        .Ref { name } => p.type_id(name),
+    }
+}
+
+/// The type in C, which ends in a space or a `*`.
+priv fn c_type(p: Plan, ty: hyper.Type) -> str {
+    match ty {
+        .Bool => "bool ",
+        .Int { bits, signed } => "${if signed { "" } else { "u" }}int${bits}_t ",
+        .Float { bits } => if bits == 32 { "float " } else { "double " },
+        .Text => "const char *",
+        .Maybe { inner } => match std.Box.get(inner) { .Any => "hyapi_json ", .Text => "const char *", other => "${c_type(p, other)}*" },
+        _ => "hyapi_${c_name(p, ty)} ",
+    }
+}
+
+/// How a field or an argument holds `ty`: a struct is behind a pointer, and so is a value that can be left out.
+priv fn c_slot(p: Plan, ty: hyper.Type, optional: bool) -> hyper.Type {
+    if ty is .Any || (!optional && !(ty is .Ref { .. } && !p.is_text(ty))) { ty.clone() } else { .Maybe { inner: Box.new(ty.clone()) } }
+}
+
+/// Every list, dictionary and optional value in `ty`, the inner ones first.
+priv fn c_parts(p: Plan, ty: hyper.Type, mut out: Vec<hyper.Type>) {
+    match ty {
+        .List { item } => c_parts(p, std.Box.get(item), mut out),
+        .Dict { value } => c_parts(p, std.Box.get(value), mut out),
+        .Maybe { inner } => c_parts(p, std.Box.get(inner), mut out),
+        _ => return,
+    }
+    let name = c_name(p, ty)
+    if name != "json" && !out.any({ x => c_name(p, x) == name }) { out.push(ty.clone()) }
+}
+
+priv fn c_containers(p: Plan) -> Vec<hyper.Type> {
+    let out: Vec<hyper.Type> = []
+    for t in p.types {
+        match t.shape {
+            .Object { fields } => for f in fields { c_parts(p, c_slot(p, f.ty, f.optional), mut out) },
+            .Union { variants, .. } => for v in variants { for f in v.fields { c_parts(p, c_slot(p, f.ty, f.optional), mut out) } },
+            .Choice { .. } => (),
+        }
+    }
+    for g in p.groups {
+        for op in g.ops {
+            for a in op.args { c_parts(p, c_slot(p, a.ty, a.optional), mut out) }
+            c_parts(p, op.reply_ty, mut out)
+        }
+    }
+    out
+}
+
+priv fn c_fields(p: Plan, mut c: Code, fields: Vec<PlanField>) {
+    for f in fields {
+        c.doc(f.doc)
+        c.line("${c_type(p, c_slot(p, f.ty, f.optional))}${f.id};")
+    }
+    if fields.len() == 0 { c.line("char empty_;") }
+}
+
+priv fn c_declare(p: Plan, mut c: Code, t: PlanType) {
+    match t.shape {
+        .Object { fields } => {
+            c.line("")
+            c.doc(t.doc)
+            c.open("struct hyapi_${t.id} {")
+            c_fields(p, mut c, fields)
+            c.close("};")
+        },
+        .Union { variants, .. } => {
+            for v in variants {
+                if v.fields.len() == 0 { continue }
+                c.line("")
+                c.doc(v.doc)
+                c.open("typedef struct {")
+                c_fields(p, mut c, v.fields)
+                c.close("} hyapi_${v.type_id};")
+            }
+            c.line("")
+            c.open("typedef enum {")
+            for v in variants {
+                c.doc(v.doc)
+                c.line("HYAPI_${std.text.ascii_upper_str(v.type_id)},")
+            }
+            c.close("} hyapi_${t.id}_kind;")
+            c.line("")
+            c.doc(std.text.join([x.clone() for x in [t.doc.clone(), "`kind` says which member of `as` is set."] if !x.is_empty()], "\n"))
+            c.open("struct hyapi_${t.id} {")
+            c.line("hyapi_${t.id}_kind kind;")
+            if variants.any({ v => v.fields.len() > 0 }) {
+                c.open("union {")
+                for v in variants { if v.fields.len() > 0 { c.line("hyapi_${v.type_id} ${v.id};") } }
+                c.close("} as;")
+            }
+            c.close("};")
+        },
+        .Choice { .. } => (),
+    }
+}
+
+/// The statements that read `fields` of the object `v` into `out`.
+priv fn c_read_fields(p: Plan, mut c: Code, fields: Vec<PlanField>, out: str) {
+    c.line("if (!yyjson_is_obj(v)) return wrong(a, \"expected an object\");")
+    if fields.len() == 0 {
+        c.line("(void)out;")
+        return
+    }
+    c.line("yyjson_val *f;")
+    for f in fields {
+        let read = "read_${c_name(p, c_slot(p, f.ty, f.optional))}(a, f, &$out${f.id})"
+        c.line("f = yyjson_obj_get(v, ${lit(f.wire)});")
+        if f.optional { c.line("if (f && !yyjson_is_null(f) && !$read) return false;") }
+        else if f.ty is .Any { c.line("if (!f || !$read) return wrong(a, ${lit("the field ${f.wire}")});") }
+        else { c.line("if (!f || ${if c_slot(p, f.ty, false) is .Maybe { .. } { "yyjson_is_null(f) || " } else { "" }}!$read) return wrong(a, ${lit("the field ${f.wire}")});") }
+    }
+}
+
+priv fn c_write_fields(p: Plan, mut c: Code, fields: Vec<PlanField>, from: str) {
+    for f in fields {
+        let at = "$from${f.id}"
+        let put = "if (!member(d, o, ${lit(f.wire)}, write_${c_name(p, c_slot(p, f.ty, f.optional))}(d, &$at))) return NULL;"
+        c.line(if f.optional { "if ($at) $put".replace("if ($at) if (!", "if ($at && !") } else { put })
+    }
+}
+
+priv fn c_codec(p: Plan, mut c: Code, t: PlanType) {
+    let me = "hyapi_${t.id}"
+    c.line("")
+    c.open("HYAPI_UNUSED static bool read_${t.id}(hyapi_arena *a, yyjson_val *v, $me *out) {")
+    match t.shape {
+        .Object { fields } => { c_read_fields(p, mut c, fields, "out->"); c.line("return true;") },
+        .Choice { values } => {
+            for v in values { c.line("if (yyjson_equals_str(v, ${lit(v.wire)})) return *out = HYAPI_${std.text.ascii_upper_str(v.id)}, true;") }
+            c.line("return wrong(a, ${lit("${t.name} has no such value")});")
+        },
+        .Union { tag, variants } => {
+            for v in variants {
+                c.open(
+                    if !tag.is_empty() { "if (yyjson_equals_str(yyjson_obj_get(v, ${lit(tag)}), ${lit(v.wire)})) {" }
+                    else if v.fields.len() == 0 { "if (yyjson_equals_str(v, ${lit(v.wire)})) {" }
+                    else { "if (yyjson_obj_get(v, ${lit(v.wire)})) {" },
+                )
+                c.line("out->kind = HYAPI_${std.text.ascii_upper_str(v.type_id)};")
+                if v.fields.len() > 0 {
+                    if tag.is_empty() { c.line("v = yyjson_obj_get(v, ${lit(v.wire)});") }
+                    c_read_fields(p, mut c, v.fields, "out->as.${v.id}.")
+                }
+                c.line("return true;")
+                c.close("}")
+            }
+            c.line("return wrong(a, ${lit("${t.name} has no such variant")});")
+        },
+    }
+    c.close("}")
+    c.line("")
+    c.open("HYAPI_UNUSED static yyjson_mut_val *write_${t.id}(yyjson_mut_doc *d, const $me *v) {")
+    match t.shape {
+        .Object { fields } => {
+            c.line("yyjson_mut_val *o = yyjson_mut_obj(d);")
+            c_write_fields(p, mut c, fields, "v->")
+            if fields.len() == 0 { c.line("(void)v;") }
+            c.line("return o;")
+        },
+        .Choice { values } => {
+            c.line("switch (*v) {")
+            for v in values { c.line("case HYAPI_${std.text.ascii_upper_str(v.id)}: return yyjson_mut_str(d, ${lit(v.wire)});") }
+            c.line("}")
+            c.line("return NULL;")
+        },
+        .Union { tag, variants } => {
+            if variants.any({ v => !tag.is_empty() || v.fields.len() > 0 }) { c.line("yyjson_mut_val *o = yyjson_mut_obj(d);") }
+            c.line("switch (v->kind) {")
+            for v in variants {
+                c.line("case HYAPI_${std.text.ascii_upper_str(v.type_id)}:")
+                c.depth += 1
+                if tag.is_empty() && v.fields.len() == 0 { c.line("return yyjson_mut_str(d, ${lit(v.wire)});") } else {
+                    if !tag.is_empty() { c.line("if (!member(d, o, ${lit(tag)}, yyjson_mut_str(d, ${lit(v.wire)}))) return NULL;") }
+                    c_write_fields(p, mut c, v.fields, "v->as.${v.id}.")
+                    if tag.is_empty() {
+                        c.open("{")
+                        c.line("yyjson_mut_val *outer = yyjson_mut_obj(d);")
+                        c.line("return member(d, outer, ${lit(v.wire)}, o) ? outer : NULL;")
+                        c.close("}")
+                    } else { c.line("return o;") }
+                }
+                c.depth -= 1
+            }
+            c.line("}")
+            c.line("return NULL;")
+        },
+    }
+    c.close("}")
+}
+
+priv fn c_container(p: Plan, mut c: Code, ty: hyper.Type) {
+    let name = c_name(p, ty)
+    let me = c_type(p, ty)
+    c.line("")
+    match ty {
+        .Maybe { inner } => {
+            let of = std.Box.get(inner)
+            let sub = c_name(p, of)
+            c.open("HYAPI_UNUSED static bool read_$name(hyapi_arena *a, yyjson_val *v, $me*out) {")
+            c.line("*out = NULL;")
+            c.line("if (yyjson_is_null(v)) return true;")
+            if of is .Text { c.line("return read_string(a, v, out);") } else {
+                c.line("*out = take(a, 1, sizeof **out);")
+                c.line("return *out ? read_$sub(a, v, *out) : wrong(a, \"there is no memory\");")
+            }
+            c.close("}")
+            c.line("")
+            c.open("HYAPI_UNUSED static yyjson_mut_val *write_$name(yyjson_mut_doc *d, ${if of is .Text { "const char *const " } else { "${c_type(p, of)}*const " }}*v) {")
+            c.line("return *v ? write_$sub(d, ${if of is .Text { "v" } else { "*v" }}) : yyjson_mut_null(d);")
+            c.close("}")
+        },
+        .List { item } => {
+            let sub = c_name(p, std.Box.get(item))
+            c.open("HYAPI_UNUSED static bool read_$name(hyapi_arena *a, yyjson_val *v, $me*out) {")
+            c.line("if (!yyjson_is_arr(v)) return wrong(a, \"expected a list\");")
+            c.line("out->items = take(a, yyjson_arr_size(v), sizeof *out->items);")
+            c.line("out->len = 0;")
+            c.line("if (!out->items) return wrong(a, \"there is no memory\");")
+            c.line("size_t i, n;")
+            c.line("yyjson_val *x;")
+            c.open("yyjson_arr_foreach(v, i, n, x) {")
+            c.line("if (!read_$sub(a, x, &out->items[i])) return false;")
+            c.line("out->len++;")
+            c.close("}")
+            c.line("return true;")
+            c.close("}")
+            c.line("")
+            c.open("HYAPI_UNUSED static yyjson_mut_val *write_$name(yyjson_mut_doc *d, const $me*v) {")
+            c.line("yyjson_mut_val *out = yyjson_mut_arr(d);")
+            c.open("for (size_t i = 0; i < v->len; i++) {")
+            c.line("yyjson_mut_val *x = write_$sub(d, &v->items[i]);")
+            c.line("if (!x || !yyjson_mut_arr_append(out, x)) return NULL;")
+            c.close("}")
+            c.line("return out;")
+            c.close("}")
+        },
+        .Dict { value } => {
+            let sub = c_name(p, std.Box.get(value))
+            c.open("HYAPI_UNUSED static bool read_$name(hyapi_arena *a, yyjson_val *v, $me*out) {")
+            c.line("if (!yyjson_is_obj(v)) return wrong(a, \"expected an object\");")
+            c.line("out->items = take(a, yyjson_obj_size(v), sizeof *out->items);")
+            c.line("out->len = 0;")
+            c.line("if (!out->items) return wrong(a, \"there is no memory\");")
+            c.line("size_t i, n;")
+            c.line("yyjson_val *k, *x;")
+            c.open("yyjson_obj_foreach(v, i, n, k, x) {")
+            c.line("if (!read_string(a, k, &out->items[i].key) || !read_$sub(a, x, &out->items[i].value)) return false;")
+            c.line("out->len++;")
+            c.close("}")
+            c.line("return true;")
+            c.close("}")
+            c.line("")
+            c.open("HYAPI_UNUSED static yyjson_mut_val *write_$name(yyjson_mut_doc *d, const $me*v) {")
+            c.line("yyjson_mut_val *out = yyjson_mut_obj(d);")
+            c.open("for (size_t i = 0; i < v->len; i++) {")
+            c.line("yyjson_mut_val *k = write_string(d, &v->items[i].key), *x = write_$sub(d, &v->items[i].value);")
+            c.line("if (!k || !x || !yyjson_mut_obj_add(out, k, x)) return NULL;")
+            c.close("}")
+            c.line("return out;")
+            c.close("}")
+        },
+        _ => (),
+    }
+}
+
+/// An argument as it is passed: a list and a struct by a pointer that is not changed.
+priv fn c_arg(p: Plan, ty: hyper.Type) -> str {
+    if ty is .List { .. } | .Dict { .. } || (ty is .Ref { .. } && !p.is_text(ty)) { "const ${c_type(p, ty)}*" } else { c_type(p, ty) }
+}
+
+priv fn c_signature(p: Plan, op: PlanOp) -> str {
+    let params: Vec<str> = ["const hyapi_client *client", "hyapi_arena *arena"]
+    for a in op.args { if !a.optional { params.push("${c_arg(p, a.ty)}${a.id}") } }
+    if op.args.any({ a => a.optional }) { params.push("const hyapi_${op.type_id} *options") }
+    match op.reply {
+        "" => (),
+        "*/*" => { params.push("hyapi_response *out") },
+        _ => { params.push("${c_type(p, op.reply_ty)}*out") },
+    }
+    params.push("hyapi_error *error")
+    "hyapi_code hyapi_${op.id}(${std.text.join(params, ", ")})"
+}
+
+priv fn c_method(p: Plan, mut c: Code, op: PlanOp) {
+    c.line("")
+    c.open("${c_signature(p, op)} {")
+    c.line("struct call c = start(client, arena, error, ${lit(op.method)});")
+    c.open("if (c.doc) {")
+    for part in op.parts {
+        match part {
+            .Text { text } => c.line("puts_to(&c.path, ${lit(text)});"),
+            .Arg { id, rest } => for a in op.args {
+                if a.id == id { c.line("${if rest { "rest" } else { "segment" }}(&c, write_${c_name(p, a.ty)}(c.doc, &$id));") }
+            },
+        }
+    }
+    for a in op.args {
+        let by_pointer: bool = c_arg(p, a.ty).starts_with("const hyapi_")
+        let name = c_name(p, c_slot(p, a.ty, a.optional))
+        let write = if a.optional { "write_$name(c.doc, &options->${a.field})" } else { "write_${c_name(p, a.ty)}(c.doc, ${if by_pointer { a.id.clone() } else { "&${a.id}" }})" }
+        let guard = if a.optional { "if (options && options->${a.field}) " } else { "" }
+        let list = if a.ty is .List { .. } { "true" } else { "false" }
+        match a.place {
+            .Query => c.line("${guard}add(&c, &c.query, ${lit(a.wire)}, $write, $list);"),
+            .Header => c.line("${guard}add(&c, &c.headers, ${lit(a.wire)}, $write, $list);"),
+            .Cookie => c.line("${guard}add(&c, &c.cookies, ${lit(a.wire)}, $write, $list);"),
+            .Path => (),
+            .Body => match op.body {
+                "application/json" => c.line("json_body(&c, $write);"),
+                "application/x-www-form-urlencoded" => {
+                    if a.ty is .Ref { name: of } && p.shape_of(of) is .Some(s) && s is .Object { fields } {
+                        for f in fields {
+                            c.line("${if f.optional { "if (${a.id}->${f.id}) " } else { "" }}add(&c, &c.form, ${lit(f.wire)}, write_${c_name(p, c_slot(p, f.ty, f.optional))}(c.doc, &${a.id}->${f.id}), ${if f.ty is .List { .. } { "true" } else { "false" }});")
+                        }
+                    }
+                    c.line("form_body(&c);")
+                },
+                _ => {
+                    c.line("c.body = ${a.id}.data ? ${a.id} : (hyapi_bytes){\"\", 0};")
+                    c.line("c.media = ${lit(op.body)};")
+                },
+            },
+        }
+    }
+    c.close("}")
+    match op.reply {
+        "text/plain" => c.line("return finish_text(&c, out);"),
+        _ => {
+            c.line("hyapi_response reply = {0};")
+            if op.reply.is_empty() { c.line("return finish(&c, &reply);") } else {
+                c.line("hyapi_code code = finish(&c, &reply);")
+                c.line("if (code != HYAPI_OK) return code;")
+                match op.reply {
+                    "*/*" => { c.line("*out = reply;"); c.line("return HYAPI_OK;") },
+                    "application/octet-stream" => { c.line("*out = reply.body;"); c.line("return HYAPI_OK;") },
+                    _ => {
+                        c.line("arena->why = NULL;")
+                        c.line("yyjson_doc *doc = yyjson_read(reply.body.data, reply.body.len, YYJSON_READ_BIGNUM_AS_RAW);")
+                        c.line("bool good = doc && read_${c_name(p, op.reply_ty)}(arena, yyjson_doc_get_root(doc), out);")
+                        c.line("yyjson_doc_free(doc);")
+                        c.line("return good ? HYAPI_OK : unreadable(&c, &reply);")
+                    },
+                }
+            }
+        },
+    }
+    c.close("}")
+}
+
+/// Two files, `<package>.h` and `<package>.c`, for C11.
+pub fn c(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
+    let p = plan(spec, options, Style {
+        types: "snake_case", fields: "snake_case", args: "snake_case", methods: "snake_case", values: "snake_case", reserved: C_RESERVED, types_taken: C_TYPES,
+        args_taken: "client arena options out error c reply code doc good", failure: "", failures_apart: "unknown transport argument response memory", joined: true, flat: true,
+        methods_taken: C_TYPES,
+    })
+    let upper = std.text.ascii_upper_str(p.package)
+    let kinds = c_containers(p)
+    let h = Code {}
+    h.doc(std.text.join([x.clone() for x in [p.banner(), p.description.clone()] if !x.is_empty()], "\n\n"))
+    h.line("#ifndef HYAPI_H")
+    h.line("#define HYAPI_H")
+    h.line("")
+    for used in ["stdbool", "stddef", "stdint"] { h.line("#include <$used.h>") }
+    h.line("")
+    h.line("#ifdef __cplusplus")
+    h.line("extern \"C\" {")
+    h.line("#endif")
+    h.line("")
+    h.line("/** The server that the client was made for. */")
+    h.line("#define HYAPI_BASE_URL ${lit(p.base_url)}")
+    h.line("")
+    h.line("/** What a call returns: HYAPI_OK, or why it failed. */")
+    h.open("typedef enum {")
+    h.line("HYAPI_OK = 0,")
+    for f in p.failures {
+        h.doc(std.text.join([x.clone() for x in [f.message.clone(), f.fix.clone()] if !x.is_empty()], " "))
+        h.line("HYAPI_ERROR_${std.text.ascii_upper_str(f.id)},")
+    }
+    for (name, doc) in [("UNKNOWN", "The server answered with a failure that the spec does not name."), ("TRANSPORT", "There is no answer."), ("ARGUMENT", "An argument can't be sent. Nothing left the client."), ("RESPONSE", "The answer is not what the spec says."), ("MEMORY", "There is no memory.")] {
+        h.doc(doc)
+        h.line("HYAPI_ERROR_$name,")
+    }
+    h.close("} hyapi_code;")
+    h.block(C_HEAD)
+    h.line("")
+    for t in p.types {
+        match t.shape {
+            .Choice { values } => {
+                h.doc(t.doc)
+                h.open("typedef enum {")
+                for v in values {
+                    h.doc(v.doc)
+                    h.line("HYAPI_${std.text.ascii_upper_str(v.id)},")
+                }
+                h.close("} hyapi_${t.id};")
+                h.line("")
+            },
+            _ => h.line("typedef struct hyapi_${t.id} hyapi_${t.id};"),
+        }
+    }
+    for ty in kinds {
+        match ty {
+            .List { item } => {
+                let of = c_type(p, std.Box.get(item))
+                h.line("")
+                h.open("typedef struct {")
+                h.line("$of*items;")
+                h.line("size_t len;")
+                h.close("} hyapi_${c_name(p, ty)};")
+            },
+            .Dict { .. } => {
+                h.line("")
+                h.open("typedef struct {")
+                h.line("struct hyapi_${c_name(p, ty)}_entry *items;")
+                h.line("size_t len;")
+                h.close("} hyapi_${c_name(p, ty)};")
+            },
+            _ => (),
+        }
+    }
+    for t in p.types { c_declare(p, mut h, t) }
+    // An entry holds its value, so it comes after the types.
+    for ty in kinds {
+        let .Dict { value } = ty else { continue }
+        h.line("")
+        h.open("struct hyapi_${c_name(p, ty)}_entry {")
+        h.line("const char *key;")
+        h.line("${c_type(p, std.Box.get(value))}value;")
+        h.close("};")
+    }
+    for g in p.groups {
+        for op in g.ops {
+            if op.args.any({ a => a.optional }) {
+                h.line("")
+                h.line("/** What hyapi_${op.id} takes and can be left out, as NULL. */")
+                h.open("typedef struct {")
+                for a in op.args {
+                    if !a.optional { continue }
+                    h.doc(a.doc)
+                    h.line("${c_type(p, c_slot(p, a.ty, true))}${a.field};")
+                }
+                h.close("} hyapi_${op.type_id};")
+            }
+            let docs: Vec<str> = [op.doc.clone()]
+            let args = ["`${a.id}`: ${a.doc.replace("\n", " ")}" for a in op.args if !a.optional && !a.doc.is_empty()]
+            if args.len() > 0 { docs.push(std.text.join(args, "\n")) }
+            if op.failures.len() > 0 { docs.push("Fails with ${std.text.join(["HYAPI_ERROR_${std.text.ascii_upper_str(f.id)}" for f in op.failures], ", ")}.") }
+            if op.deprecated { docs.push("Deprecated.") }
+            h.line("")
+            h.doc(std.text.join(docs, "\n\n"))
+            h.line("${c_signature(p, op)};")
+        }
+    }
+    h.line("")
+    h.line("#ifdef __cplusplus")
+    h.line("}")
+    h.line("#endif")
+    h.line("")
+    h.line("#endif")
+
+    let s = Code {}
+    s.line("/* ${p.banner()} */")
+    s.line("#include \"${p.package}.h\"")
+    s.line("")
+    for used in ["stdio", "stdlib", "string"] { s.line("#include <$used.h>") }
+    s.line("")
+    s.line("#include <curl/curl.h>")
+    s.line("#include <yyjson.h>")
+    s.line("")
+    s.open("static hyapi_code code_of(const char *name) {")
+    for f in p.failures { s.line("if (!strcmp(name, ${lit(f.code)})) return HYAPI_ERROR_${std.text.ascii_upper_str(f.id)};") }
+    s.line("return HYAPI_ERROR_UNKNOWN;")
+    s.close("}")
+    s.block(C_RUNTIME)
+    s.line("")
+    for t in p.types {
+        s.line("HYAPI_UNUSED static bool read_${t.id}(hyapi_arena *a, yyjson_val *v, hyapi_${t.id} *out);")
+        s.line("HYAPI_UNUSED static yyjson_mut_val *write_${t.id}(yyjson_mut_doc *d, const hyapi_${t.id} *v);")
+    }
+    for ty in kinds { c_container(p, mut s, ty) }
+    for t in p.types { c_codec(p, mut s, t) }
+    for g in p.groups { for op in g.ops { c_method(p, mut s, op) } }
+    [
+        File { path: "${p.package}.h", text: h.text.replace("hyapi_", "${p.package}_").replace("HYAPI_", "${upper}_") },
+        File { path: "${p.package}.c", text: s.text.replace("hyapi_", "${p.package}_").replace("HYAPI_", "${upper}_") },
+    ]
+}
+
