@@ -14,6 +14,7 @@ The app in `examples/id` runs as it is, with a sign-in page and one API.
 ```rust
 provide {
     std.sys.Host
+    std.os.Libc
     std.Log.Null
     hyper.store.Memory(64 * 1024 * 1024)
     NotesLive
@@ -22,8 +23,11 @@ provide {
     hyper.oauth.provider.Clients.Fixed(clients)
     hyper.oauth.provider.Keys.Live([private_jwk], "")
     hyper.oauth.provider.Provider(hyper.oauth.provider.Config { issuer: "https://id.example" })
+    hyper.SocketPeers
 } { hyper.serve(8080)? }
 ```
+
+The provider limits how often one address starts a sign-in, so the server does not start without a source for the [address of the caller](api.md#the-address-of-the-caller). `std.os.Libc` needs `ffi: Ffi {}` in `package.blood`.
 
 ## Endpoints
 

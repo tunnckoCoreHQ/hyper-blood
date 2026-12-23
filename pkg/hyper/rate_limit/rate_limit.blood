@@ -77,6 +77,7 @@ pub layer Plugin(move config: Config): hyper.App needs { hyper.App, hyper.store.
 
     fn spec() -> hyper.Spec {
         let s = hyper.App.spec()
+        s.needs_address.push("hyper.rate_limit")
         for e in mut s.endpoints {
             if config.limit == 0 && !rules.contains(e.route) { continue }
             e.add_failure(LIMITED)

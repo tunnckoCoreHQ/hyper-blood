@@ -38,6 +38,7 @@ priv fn sv_config(o: Serve) -> http.Config {
 ///
 ///     hyper.run(hyper.Serve { port: 3000, public: true })?
 pub fn run(options: Serve) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs } fails { std.sys.IoError, http.RouteConflict } {
+    sv_ready(options)?
     let signals = std.sys.Signals.open([.Int, .Term])?
     defer signals.close() ?? ()
     if !options.unix.is_empty() || !options.cert.is_empty() {
@@ -51,6 +52,11 @@ pub fn run(options: Serve) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll
     provide { Http } {
         http.serve_with(options.port, serve, { _ => if sv_stopped(signals) { http.TickAction.Stop } else { http.TickAction.Continue } })?
     }
+}
+
+/// Refuses to start an app whose plugins cannot do their work.
+priv fn sv_ready(options: Serve) needs { App } fails { std.sys.IoError } {
+    if hyper.internal.address_gap(App.spec(), options.unix.is_empty() && options.cert.is_empty()) is .Some(why) { fail std.sys.io(.Invalid, why) }
 }
 
 priv fn sv_stopped(signals: std.sys.SignalWatcher) -> bool needs { std.sys.Signals } {
@@ -68,6 +74,7 @@ priv fn sv_plain(options: Serve, signals: std.sys.SignalWatcher) needs { App, st
 ///         hyper.run_live(hyper.Serve { port: 3000 })?
 ///     }
 pub fn run_live(options: Serve) needs { App, Source, http.SseHub, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs } fails { std.sys.IoError, http.RouteConflict } {
+    sv_ready(options)?
     let signals = std.sys.Signals.open([.Int, .Term])?
     defer signals.close() ?? ()
     provide { OnWire(!options.cert.is_empty(), options.hsts_seconds), HttpLive, SocketHub.None } { sv_bound(options, signals)? }
@@ -79,6 +86,7 @@ pub fn run_live(options: Serve) needs { App, Source, http.SseHub, std.sys.Clock,
 ///         hyper.run_sockets(hyper.Serve { port: 3000 })?
 ///     }
 pub fn run_sockets(options: Serve) needs { App, Source, Sockets, SocketHub, http.SseHub, std.tasks.Tasks, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs } fails { std.sys.IoError, http.RouteConflict } {
+    sv_ready(options)?
     // Linux blocks a signal for one thread, and a new thread takes that over. So this comes before the
     // first task, or a signal ends the process on a thread that does not block it.
     let early = std.sys.Signals.open([.Int, .Term])?

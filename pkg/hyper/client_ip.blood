@@ -27,6 +27,7 @@ pub fn client_ip(c: Ctx) -> str {
 /// `X-Forwarded-For`. The caller is the entry `count` places from the right. The caller itself
 /// wrote every entry further left. Put it after [[SocketPeers]] in `provide`.
 pub layer TrustedProxies(count: u64): App needs { App } {
+    fn spec() -> Spec { ci_from(.Header) }
     fn handle(mut c: Ctx) -> http.Response { c.proxies = count; App.handle(mut c) }
     ..
 }
@@ -34,6 +35,7 @@ pub layer TrustedProxies(count: u64): App needs { App } {
 /// The edge in front of the app always overwrites the header `name`, such as `CF-Connecting-IP`,
 /// with the address of the caller. Only safe when nobody can reach the app without that edge.
 pub layer TrustedHeader(name: str): App needs { App } {
+    fn spec() -> Spec { ci_from(.Header) }
     fn handle(mut c: Ctx) -> http.Response { c.ip_header = name.clone(); App.handle(mut c) }
     ..
 }
@@ -127,6 +129,7 @@ pub layer PeerNet: std.sys.Net needs { std.sys.Net, PeerSlot } {
 }
 
 pub layer PeerApp: App needs { App, PeerSlot, std.os.Libc } {
+    fn spec() -> Spec { ci_from(.Socket) }
     fn handle(mut c: Ctx) -> http.Response {
         let raw = PeerSlot.current()
         // A TLS connection can answer from bytes that it already holds, so the noted socket may be another one.
@@ -148,3 +151,22 @@ pub layer PeerApp: App needs { App, PeerSlot, std.os.Libc } {
 /// It knows IPv4 addresses, and none on a server that speaks TLS itself: put TLS in a proxy and use
 /// [[TrustedProxies]].
 pub bundle SocketPeers = { PeerSlot.Live, PeerNet, PeerApp }
+
+/// The spec of the app, which now knows the address from `source`. A header stays the better one.
+priv fn ci_from(source: Address) -> Spec needs { App } {
+    let s = App.spec()
+    if !(s.address is .Header) { s.address = source }
+    s
+}
+
+/// Why a server cannot start: a plugin guards something by the address of the caller, and nothing
+/// tells the address. Such a plugin would refuse everybody, or count everybody as one.
+pub fn hyper.internal.address_gap(s: Spec, socket_works: bool) -> Option<str> {
+    if s.needs_address.is_empty() || s.address is .Header || (s.address is .Socket && socket_works) { return .None }
+    let who = std.text.join(s.needs_address, ", ")
+    .Some(if socket_works {
+        "$who needs the address of the caller: add hyper.SocketPeers, or behind a proxy hyper.TrustedProxies or hyper.TrustedHeader"
+    } else {
+        "$who needs the address of the caller, and a server with TLS or a Unix socket cannot read it: put a proxy in front, and add hyper.TrustedProxies or hyper.TrustedHeader"
+    })
+}

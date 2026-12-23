@@ -40,7 +40,7 @@ A limit that is not a limit, such as `10 per minute`, stops the start with `hype
 A known caller is counted by its subject. Everybody else is counted by the address from `hyper.client_ip`, and a whole `/64` of IPv6 is one caller.
 
 - Put the plugin before the auth plugin in `provide`. The auth plugin then runs first, and the limit knows the caller.
-- Without `hyper.SocketPeers` the address is unknown, and all unknown callers share one limit. Behind a proxy, add `hyper.TrustedProxies` or `hyper.TrustedHeader`, else all callers have the address of the proxy.
+- Without `hyper.SocketPeers`, or a trusted header, the server does not start, because all callers would share one limit. Behind a proxy, add `hyper.TrustedProxies` or `hyper.TrustedHeader`, else all callers have the address of the proxy.
 
 ## Headers
 
