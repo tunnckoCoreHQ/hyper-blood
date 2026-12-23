@@ -19,9 +19,9 @@ pub struct Key {
     pub scopes: Vec<str> = [],
 }
 
-pub fn Key.of(id: str, secret: str, scopes: Vec<str> = []) -> Key fails { hyper.auth.WeakSecret } {
+pub fn Key.of(id: str, secret: str, scopes: Vec<str> = []) -> Key fails { hyper.BadConfig } {
     if secret.trim().len() < MIN_KEY {
-        fail hyper.auth.WeakSecret { of: id.clone(), why: "an API key has at least $MIN_KEY bytes; make one with hyper.api_key.issue" }
+        fail hyper.BadConfig { plugin: "api_key", reason: "$id: an API key has at least $MIN_KEY bytes; make one with hyper.api_key.issue" }
     }
     Key { id: id.clone(), hash: hyper.auth.digest(secret), scopes: scopes.clone() }
 }
@@ -40,7 +40,7 @@ pub shareable service Keys {
 }
 
 /// Keys that the app knows when it starts.
-pub layer Static(keys: Vec<Key>): Keys fails { hyper.auth.WeakSecret } {
+pub layer Static(keys: Vec<Key>): Keys fails { hyper.BadConfig } {
     let known: Vec<Key> = checked(keys)?
 
     fn find(hash: str) -> Option<Key> {
@@ -52,11 +52,11 @@ pub layer Static(keys: Vec<Key>): Keys fails { hyper.auth.WeakSecret } {
     }
 }
 
-priv fn checked(keys: Vec<Key>) -> Vec<Key> fails { hyper.auth.WeakSecret } {
+priv fn checked(keys: Vec<Key>) -> Vec<Key> fails { hyper.BadConfig } {
     for k in keys {
-        if k.id.is_empty() { fail hyper.auth.WeakSecret { of: "a key", why: "a key needs an id" } }
+        if k.id.is_empty() { fail hyper.BadConfig { plugin: "api_key", reason: "a key needs an id" } }
         if k.hash.len() != 64 || !std.enc.is_lower_hex(k.hash) {
-            fail hyper.auth.WeakSecret { of: k.id.clone(), why: "the hash is not a SHA-256 in hex; use hyper.api_key.Key.of" }
+            fail hyper.BadConfig { plugin: "api_key", reason: "${k.id}: the hash is not a SHA-256 in hex; use hyper.api_key.Key.of" }
         }
     }
     keys.clone()

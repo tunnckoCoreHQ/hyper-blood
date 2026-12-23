@@ -18,7 +18,7 @@ layer VaultLive: Vault {
 const CI: str = "sk_0123456789abcdef0123456789abcdef"
 const ROOT: str = "sk_fedcba9876543210fedcba9876543210"
 
-fn keys() -> Vec<Key> fails { hyper.auth.WeakSecret } { [Key.of("ci", CI, ["read"])?, Key.of("root", ROOT, ["admin", "read"])?] }
+fn keys() -> Vec<Key> fails { hyper.BadConfig } { [Key.of("ci", CI, ["read"])?, Key.of("root", ROOT, ["admin", "read"])?] }
 fn text(r: http.Response) -> str { match r.body { .Text(t) => t.clone(), _ => "" } }
 
 test "a key in either header names its caller, and scopes hold" {
@@ -67,7 +67,7 @@ test "a short key, an empty key and a hash that is none are refused at boot" {
     assert (try Key.of("ci", "short")).is_err()
     for hash in ["", "abc", CI, "Z123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] {
         let bad: Vec<Key> = [Key { id: "ci", hash: hash.clone() }]
-        let started = try { provide { Static(bad) } { true } } catch { hyper.auth.WeakSecret { .. } => false }
+        let started = try { provide { Static(bad) } { true } } catch { hyper.BadConfig { .. } => false }
         assert !started
     }
 }

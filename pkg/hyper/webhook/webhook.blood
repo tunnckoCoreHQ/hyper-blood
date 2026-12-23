@@ -33,9 +33,6 @@ pub struct Source {
     pub remember_ms: u64 = 86_400_000,
 }
 
-/// Why the app does not start.
-@derive(Eq, Show)
-pub struct BadSource { pub source: str, pub why: str }
 
 @derive(hyper.Failure, Copy, Eq, Show)
 pub enum Refused {
@@ -187,26 +184,26 @@ pub fn sign(source: Source, id: str, now_s: u64, body: [u8]) -> Vec<(str, str)> 
 priv fn first(keys: Vec<Vec<u8>>) -> Vec<u8> { keys.get_cloned(0) ?? [] }
 
 /// Why a source cannot guard anything, or nothing.
-pub fn Source.check(s: Source) fails { BadSource } {
-    if s.name.is_empty() { fail BadSource { source: "?", why: "a source needs a name" } }
-    if s.secrets.is_empty() { fail BadSource { source: s.name.clone(), why: "it has no secret" } }
+pub fn Source.check(s: Source) fails { hyper.BadConfig } {
+    if s.name.is_empty() { fail hyper.BadConfig { plugin: "webhook", reason: "a source needs a name" } }
+    if s.secrets.is_empty() { fail hyper.BadConfig { plugin: "webhook", reason: "${s.name}: it has no secret" } }
     let least: u64 = if s.scheme is .Standard { 24 } else { 16 }
     for secret in s.secrets {
-        if key_of(s.scheme, secret).len() < least { fail BadSource { source: s.name.clone(), why: "a secret is not valid, or shorter than $least bytes" } }
+        if key_of(s.scheme, secret).len() < least { fail hyper.BadConfig { plugin: "webhook", reason: "${s.name}: a secret is not valid, or shorter than $least bytes" } }
     }
     if s.scheme is .Hmac { header, .. } {
-        if header.is_empty() { fail BadSource { source: s.name.clone(), why: "the header has no name" } }
+        if header.is_empty() { fail hyper.BadConfig { plugin: "webhook", reason: "${s.name}: the header has no name" } }
     }
 }
 
 /// The source of each operation that has one.
-priv fn bind(sources: Vec<Source>) -> Vec<(u32, u64)> needs { hyper.App } fails { BadSource } {
+priv fn bind(sources: Vec<Source>) -> Vec<(u32, u64)> needs { hyper.App } fails { hyper.BadConfig } {
     for s in sources { s.check()? }
     let out: Vec<(u32, u64)> = []
     for e in hyper.App.spec().endpoints {
         let .Some(name) = e.meta_of("webhook") else { continue }
-        let at = sources.find_index({ s => s.name == name }) ?? fail BadSource { source: name, why: "the operation ${e.id()} names it, and no source has this name" }
-        if e.body.media.is_empty() { fail BadSource { source: name, why: "the operation ${e.id()} takes no body, so there is nothing to check" } }
+        let at = sources.find_index({ s => s.name == name }) ?? fail hyper.BadConfig { plugin: "webhook", reason: "$name: the operation ${e.id()} names it, and no source has this name" }
+        if e.body.media.is_empty() { fail hyper.BadConfig { plugin: "webhook", reason: "$name: the operation ${e.id()} takes no body, so there is nothing to check" } }
         out.push((e.route, at))
     }
     out
@@ -217,7 +214,7 @@ priv fn bind(sources: Vec<Source>) -> Vec<(u32, u64)> needs { hyper.App } fails 
 /// The same delivery is handled once: a second one gets `200` with no body when the first went well,
 /// and `409` while it still runs. After an answer that is not `2xx`, the sender may try again.
 /// The id and the time are in `ctx` as `webhook.id` and `webhook.timestamp`.
-pub layer Webhooks(sources: Vec<Source>): hyper.App needs { hyper.App, hyper.store.Store, std.sys.Clock } fails { BadSource } {
+pub layer Webhooks(sources: Vec<Source>): hyper.App needs { hyper.App, hyper.store.Store, std.sys.Clock } fails { hyper.BadConfig } {
     let bound: Vec<(u32, u64)> = bind(sources)?
 
     fn handle(mut c: hyper.Ctx) -> http.Response {

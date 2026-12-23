@@ -152,7 +152,7 @@ test "an app with a weak secret or an unknown source does not start" {
         assert !starts([sources()[1].clone(), Source { name: "github", scheme: .GitHub, secrets: [SECRET.clone(), ""] }])
     }
     let started = try { provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), HooksLive, Hooks.App, Webhooks([]) } { true } } catch {
-        BadSource { .. } => false,
+        hyper.BadConfig { .. } => false,
         hyper.store.Unavailable { .. } => true,
     }
     assert !started

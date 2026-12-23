@@ -14,7 +14,7 @@ layer OfficeLive: Office {
 
 const PASSWORD: str = "pässword:12"
 
-fn users() -> Vec<User> fails { hyper.auth.WeakSecret } { [User.of("ada", PASSWORD, ["admin"])?, User.of("bob", "correct horse")?] }
+fn users() -> Vec<User> fails { hyper.BadConfig } { [User.of("ada", PASSWORD, ["admin"])?, User.of("bob", "correct horse")?] }
 fn text(r: http.Response) -> str { match r.body { .Text(t) => t.clone(), _ => "" } }
 fn login(name: str, password: str, scheme: str = "Basic") -> str { "Authorization: $scheme ${std.enc.base64_str("$name:$password", .Standard)}\r\n" }
 

@@ -1,14 +1,6 @@
 /// What the sign-in plugins share: credentials from a header, hashes, and refusals.
 namespace hyper.auth
 
-/// A secret that is too short to guard anything. The app does not start with it.
-@derive(Eq, Show)
-pub struct WeakSecret {
-    /// Whose secret it is. Never the secret itself.
-    pub of: str,
-    pub why: str,
-}
-
 /// The credential after `scheme` in the header `Authorization`, or `.None` when the header has another scheme.
 pub fn credential(c: hyper.Ctx, scheme: str) -> Option<str> {
     let .Some(given) = c.header("Authorization") else { return .None }

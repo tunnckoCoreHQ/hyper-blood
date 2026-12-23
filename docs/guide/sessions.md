@@ -60,7 +60,7 @@ These functions need the store, so the layer of your API says `needs { hyper.sto
 | `insecure` | `false` | Cookies without `Secure` and `__Host-`, for plain HTTP that is not `localhost` |
 | `csrf` | on | See the next section |
 
-A setting that cannot work stops the app at boot with `BadConfig`.
+A setting that cannot work stops the app at boot with `hyper.BadConfig`.
 
 ## Requests from other sites
 

@@ -12,10 +12,10 @@ pub const MIN_PASSWORD: u64 = 12
 /// A user that the app knows when it starts. It holds the hash of the password.
 pub struct User { pub name: str, hash: str, pub scopes: Vec<str> }
 
-pub fn User.of(name: str, password: str, scopes: Vec<str> = []) -> User fails { hyper.auth.WeakSecret } {
-    if name.is_empty() || name.contains(":") { fail hyper.auth.WeakSecret { of: "a user", why: "a name is not empty and has no colon" } }
+pub fn User.of(name: str, password: str, scopes: Vec<str> = []) -> User fails { hyper.BadConfig } {
+    if name.is_empty() || name.contains(":") { fail hyper.BadConfig { plugin: "basic", reason: "a name is not empty and has no colon" } }
     if password.trim().len() < MIN_PASSWORD {
-        fail hyper.auth.WeakSecret { of: name.clone(), why: "a password has at least $MIN_PASSWORD bytes" }
+        fail hyper.BadConfig { plugin: "basic", reason: "$name: a password has at least $MIN_PASSWORD bytes" }
     }
     User { name: name.clone(), hash: hyper.auth.digest(password), scopes: scopes.clone() }
 }

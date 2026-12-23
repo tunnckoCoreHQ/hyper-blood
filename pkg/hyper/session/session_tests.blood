@@ -70,6 +70,7 @@ layer SiteLive: Site needs { hyper.store.Store } {
         if kind == "other" { meanwhile(live.id, "cart", "2"); set(mut c, "theme", "dark") }
         if kind == "over" { let _ = end_all("ada") ?? 0; set(mut c, "theme", "dark") }
         if kind == "over-scopes" { let _ = end_all("ada") ?? 0; set_scopes(mut c, ["admin"]) }
+        if kind == "unlisted" { hyper.store.Store.set(index_key("ada"), "[]", 0) ?? (); set_scopes(mut c, ["admin"]) }
     }
     fn cached(mut c: hyper.Ctx) {
         c.set_header("cache-control", "public, max-age=60")
@@ -272,11 +273,12 @@ test "two requests at once lose no update" {
 }
 
 test "a slow request does not bring back a session that ended" {
-    for kind in ["over", "over-scopes"] {
+    for kind in ["over", "over-scopes", "unlisted"] {
         provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}) } {
             let jar = Jar {}
             login(mut jar)
             let r = send(mut jar, .Post, "/race/$kind")
+            assert cookies(r).len() == (if kind == "over" { 0 } else { 2 })
             for l in cookies(r) { assert l.contains("Max-Age=0") }
             assert who(mut jar) == "nobody" && sessions_of("ada")?.is_empty()
         }
