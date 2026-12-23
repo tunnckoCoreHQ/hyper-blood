@@ -1,0 +1,106 @@
+namespace hyper.jwt
+
+@derive(hyper.Api)
+@hyper.api(title: "Notes", version: "1.0.0")
+service Notes {
+    @hyper.get(path: "/open")
+    fn open(who: Option<hyper.Principal>) -> str
+    @hyper.get(path: "/me", auth: true)
+    fn me(who: hyper.Principal) -> str
+    @hyper.post(path: "/notes", scopes: "notes:read notes:write")
+    fn add(who: hyper.Principal) -> str
+}
+
+layer Notes.Live: Notes {
+    fn open(who: Option<hyper.Principal>) -> str { match who { .Some(p) => p.subject.clone(), .None => "nobody" } }
+    fn me(who: hyper.Principal) -> str { "${who.scheme} ${who.subject} ${who.claims}" }
+    fn add(who: hyper.Principal) -> str { who.subject.clone() }
+}
+
+priv const SECRET: str = "0123456789abcdef0123456789abcdef"
+
+priv fn token(payload: str) -> str fails { hyper.jose.Error } {
+    let s = hyper.jose.Signer.secret(.HS256, SECRET)?
+    defer hyper.jose.Signer.wipe(move s)
+    hyper.jose.sign(s, payload)?
+}
+
+priv fn keys() -> hyper.jose.KeySet fails { hyper.jose.Error } {
+    let set = hyper.jose.KeySet.new()
+    set.add(hyper.jose.Key.secret(.HS256, SECRET)?)
+    set
+}
+
+priv fn options() -> Options { Options { expect: hyper.jose.Expect { issuer: .None, audience: .None } } }
+
+priv fn ask(method: http.Method, path: str, authorization: str) -> http.Response needs { hyper.App } {
+    hyper.call(method, path, if authorization.is_empty() { "" } else { "Authorization: $authorization\r\n" })
+}
+
+priv fn text_of(r: http.Response) -> str {
+    match r.body { .Text(t) => t.clone(), .Bytes(b) => std.bytes.to_str(b) ?? "", _ => "" }
+}
+
+priv fn challenge_of(r: http.Response) -> str { r.header("WWW-Authenticate") ?? "" }
+
+test "a good token is the caller" {
+    provide { std.sys.Clock.Fixed, hyper.jose.Keys.Fixed(keys()?), Notes.Live, Notes.App, Bearer(options()) } {
+        let t = token("{\"sub\":\"ada\",\"exp\":60,\"scope\":\"notes:read notes:write\",\"team\":7}")?
+        let me = ask(.Get, "/me", "Bearer $t")
+        assert me.status == 200
+        assert text_of(me).contains("jwt ada")
+        assert text_of(me).contains("team")
+        for scheme in ["bearer", "BEARER", "Bearer  "] { assert ask(.Get, "/me", "$scheme $t").status == 200 }
+        assert ask(.Post, "/notes", "Bearer $t").status == 200
+        assert text_of(ask(.Get, "/open", "Bearer $t")).contains("ada")
+    }
+}
+
+test "no token is 401 only where a caller is needed, and names no error" {
+    provide { std.sys.Clock.Fixed, hyper.jose.Keys.Fixed(keys()?), Notes.Live, Notes.App, Bearer(options()) } {
+        assert ask(.Get, "/open", "").status == 200
+        for authorization in ["", "Basic YTpi", "Bearerx y"] {
+            let r = ask(.Get, "/me", authorization)
+            assert r.status == 401
+            assert challenge_of(r) == "Bearer realm=\"api\""
+        }
+    }
+}
+
+test "a wrong token is 401 invalid_token on every route" {
+    provide { std.sys.Clock.Fixed, hyper.jose.Keys.Fixed(keys()?), Notes.Live, Notes.App, Bearer(options()) } {
+        let good = token("{\"sub\":\"ada\",\"exp\":60}")?
+        let wrong = [
+            "", "a.b.c", "bnVsbA.bnVsbA.x", "W10.W10.x", "..", "$good=", "$good!", "$good $good", "é",
+            token("{\"sub\":\"ada\",\"exp\":\"60\"}")?, token("{\"sub\":\"ada\"}")?, token("{\"exp\":60}")?, token("[]")?,
+        ]
+        for t in wrong {
+            for path in ["/me", "/open"] {
+                let r = ask(.Get, path, "Bearer $t")
+                assert r.status == 401
+                assert challenge_of(r).starts_with("Bearer realm=\"api\", error=\"invalid_token\", error_description=\"")
+            }
+        }
+    }
+}
+
+test "a missing scope is 403 insufficient_scope with the scopes of the route" {
+    provide { std.sys.Clock.Fixed, hyper.jose.Keys.Fixed(keys()?), Notes.Live, Notes.App, Bearer(options()) } {
+        let r = ask(.Post, "/notes", "Bearer ${token("{\"sub\":\"ada\",\"exp\":60,\"scope\":\"notes:read\"}")?}")
+        assert r.status == 403
+        assert challenge_of(r) == "Bearer realm=\"api\", error=\"insufficient_scope\", scope=\"notes:read notes:write\""
+    }
+}
+
+test "keys that cannot be fetched are 503, not 401" {
+    let jwk = provide { std.sys.Random.Live } { hyper.jose.generate_jwk(.EdDSA)? }
+    let s = hyper.jose.Signer.from_jwk(jwk)?
+    defer hyper.jose.Signer.wipe(move s)
+    let t = hyper.jose.sign(s, "{\"sub\":\"ada\",\"exp\":60}")?
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()), hyper.jose.Keys.Remote(hyper.jose.RemoteKeys { url: "https://id.example/jwks" }), Notes.Live, Notes.App, Bearer(options()) } {
+        let r = hyper.call(.Get, "/me", "Authorization: Bearer $t\r\n")
+        assert r.status == 503
+        assert r.header("WWW-Authenticate") is .None
+        assert r.header("Retry-After") is .Some("5")
+    }
+}

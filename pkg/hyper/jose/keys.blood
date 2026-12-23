@@ -1,0 +1,107 @@
+/// Where the keys of an issuer come from while the program runs.
+namespace hyper.jose
+
+/// Checks signatures with the keys of one issuer.
+pub service Keys {
+    /// The token, when its signature is right. `Unavailable` says that there are no keys to judge it with.
+    fn verify(token: str) -> Jws fails { Error }
+}
+
+/// Keys that the program has already, such as a shared secret or its own public keys.
+pub layer Keys.Fixed(move set: KeySet): Keys {
+    fn verify(token: str) -> Jws fails { Error } { set.verify(token)? }
+}
+
+/// The JWKS document of an issuer. The times are in seconds.
+pub struct RemoteKeys {
+    /// `https`, or `http` for this machine.
+    pub url: str,
+    /// How long keys are used before they're fetched again.
+    pub max_age: u32 = 600,
+    /// The least time between two fetches, so tokens with made-up key ids can't cause one each.
+    pub cooldown: u32 = 30,
+    /// The time to the next try while no fetch has worked yet.
+    pub retry: u32 = 5,
+    /// How long the old keys stay in use while the issuer can't be reached. A limit, because an
+    /// issuer may have withdrawn one of them.
+    pub max_stale: u32 = 86_400,
+    /// The most milliseconds of one fetch. Other requests wait for it.
+    pub timeout_ms: u32 = 3_000,
+    /// The algorithm of an RSA key that names none.
+    pub rsa: Alg = .RS256,
+}
+
+struct RemoteState {
+    set: KeySet,
+    /// When the keys came, on the clock of `std.sys.Clock.now`.
+    fetched: Option<u64>,
+    /// No fetch before this.
+    next: u64,
+}
+
+const SECOND: u64 = 1_000_000_000
+
+/// Fetches the keys of an issuer when a token needs them, and keeps them. A token with an unknown
+/// `kid` causes a new fetch, so a rotated key works at once.
+///
+/// Give it a client without `http.Client.Redirects`: whoever answers this request can sign in as anyone.
+pub layer Keys.Remote(move config: RemoteKeys): Keys needs { http.Client, std.sys.Clock } fails { Error } {
+    let state: std.sync.Shared<std.sync.Mutex<RemoteState>> = remote_state(config)?
+
+    fn verify(token: str) -> Jws fails { Error } {
+        let head = peek(token)?
+        if head.alg.is_symmetric() { fail .WrongAlg }
+        let now = std.sys.Clock.now()
+
+        let due = std.sync.Shared.with_mutex(state, { mut s =>
+            let age = now.saturating_sub(s.fetched ?? 0)
+            let fresh = s.fetched is .Some(_) && age < config.max_age.to_u64() * SECOND && s.set.pick(head.alg, head.kid) is .Some(_)
+            let fetch = !fresh && now >= s.next
+            if fetch { s.next = now.saturating_add(config.cooldown.to_u64() * SECOND) }
+            fetch
+        })
+        if due {
+            let fetched = try fetch_keys(config)
+            let after = std.sys.Clock.now()
+            std.sync.Shared.with_mutex(state, { mut s =>
+                if fetched is .Ok(set) {
+                    s.set = set.clone()
+                    s.fetched = .Some(after)
+                }
+                let pause = if s.fetched is .Some(_) { config.cooldown } else { config.retry }
+                s.next = after.saturating_add(pause.to_u64() * SECOND)
+            })
+        }
+
+        std.sync.Shared.with_mutex(state, { mut s =>
+            let .Some(at) = s.fetched else { fail .Unavailable }
+            let limit = (config.max_age.to_u64() + config.max_stale.to_u64()) * SECOND
+            if now.saturating_sub(at) >= limit { fail .Unavailable }
+            s.set.verify(token)?
+        })
+    }
+}
+
+priv fn remote_state(c: RemoteKeys) -> std.sync.Shared<std.sync.Mutex<RemoteState>> fails { Error } {
+    if !is_safe_url(c.url) { fail .BadKey { why: "the URL of the keys must use https" } }
+    std.sync.Shared.new_mutex(RemoteState { set: KeySet.new(), fetched: .None, next: 0 })
+}
+
+/// Whether nobody on the way can change what the URL answers.
+priv fn is_safe_url(url: str) -> bool {
+    let r = try http.parse_url(url)
+    let .Ok(u) = r else { return false }
+    u.scheme is .Https || u.host == "localhost" || u.host == "127.0.0.1" || u.host == "::1" || u.host == "[::1]"
+}
+
+priv fn fetch_keys(c: RemoteKeys) -> KeySet needs { http.Client } fails { Error } {
+    let most = c.timeout_ms.to_u64()
+    let req = http.ClientRequest.get(c.url)
+        .with_timeout(http.ClientTimeout { connect_ms: most, headers_ms: most, total_ms: most, idle_ms: most })
+        .with_max_response_bytes(MAX_JWKS_BYTES)
+    let res = http.Client.execute(req) catch { _ => fail .Unavailable }
+    if res.status != 200 { fail .Unavailable }
+    let set = KeySet.parse(res.bytes(), c.rsa)?
+    if set.len() == 0 { fail .Unavailable }
+    set
+}
