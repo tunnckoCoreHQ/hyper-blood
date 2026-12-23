@@ -95,12 +95,11 @@ layer HealthLive: Health { fn health() -> str { "ok" } }
 
 /// A plugin that knows every caller by a header.
 layer FakeAuth: App needs { App } {
-    fn spec() -> Spec { App.spec() }
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { App.routes(mut b)? }
     fn handle(mut c: Ctx) -> http.Response {
         if c.header("X-User") is .Some(u) { c.principal = .Some(Principal { subject: u, scopes: hyper.internal.words(c.header("X-Scopes") ?? "", " ") }) }
         App.handle(mut c)
     }
+    ..
 }
 
 fn body_of(r: http.Response) -> str {
@@ -188,4 +187,24 @@ test "the description holds what the definition says" {
     let a = s.endpoints[3]
     assert a.auth && a.scopes == ["items:write"] && a.meta_of("cache") == .Some("60") && a.body.media == "application/json"
     assert s.defs.find("ShopItem").is_some() && s.defs.find("ShopSort").is_some()
+}
+
+test "a body that does not decode lists every issue" {
+    let head = JSON_HEAD.concat("X-User: ada\r\nX-Scopes: items:write\r\n")
+    provide { ShopLive, Shop.App, FakeAuth } {
+        let r = body_of(call(.Post, "/v1/items", head, r#"{"name":"","sort":"up"}"#))
+        assert r.contains("validation_failed") && r.contains("body.id") && r.contains("body.name") && r.contains("body.sort")
+        let bad = call(.Post, "/v1/items", head, "{not json")
+        assert bad.status == 400 && body_of(bad).contains("invalid_json")
+        assert body_of(call(.Post, "/v1/items", head, "")).contains("invalid_json")
+        let deep: str = ""
+        for _ in 0..50000 { deep.push("[") }
+        let killer = call(.Post, "/v1/items", head, deep)
+        assert killer.status == 400 && body_of(killer).contains("json_too_deep")
+        let nested: str = r#"{"id":1,"name":"a","x":"#
+        for _ in 0..300 { nested.push("[") }
+        for _ in 0..300 { nested.push("]") }
+        nested.push("}")
+        assert body_of(call(.Post, "/v1/items", head, nested)).contains("json_too_deep")
+    }
 }

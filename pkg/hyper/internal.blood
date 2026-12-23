@@ -29,9 +29,9 @@ pub fn rules(has: u64, min: i64, max: i64, min_len: u64, max_len: u64, pattern: 
     }
 }
 
-pub fn add_field<T: hyper.Schema>(mut d: hyper.Defs, mut out: Vec<hyper.Field>, name: str, required: bool, doc: str, move r: hyper.Rules, default_json: str, example: str) {
+pub fn add_field<T: hyper.Schema>(mut d: hyper.Defs, mut out: Vec<hyper.Field>, name: str, required: bool, doc: str, move r: hyper.Rules, default_json: str, example: str, alias: str) {
     let ty = T.describe(mut d)
-    out.push(hyper.Field { name: name.clone(), ty, required, doc: doc.clone(), rules: r, default_json: default_json.clone(), example: example.clone() })
+    out.push(hyper.Field { name: name.clone(), ty, required, doc: doc.clone(), rules: r, default_json: default_json.clone(), example: example.clone(), alias: alias.clone() })
 }
 
 pub fn add_variant(mut out: Vec<hyper.Variant>, name: str, doc: str, move fs: Vec<hyper.Field>) {

@@ -21,6 +21,11 @@ pub struct Ctx {
     pub vars: Map<str, str> = Map.new(),
     /// Headers that go on the response, whoever makes it.
     pub reply_headers: Vec<(str, str)> = [],
+    /// The address of the socket, or `""`. [[client_ip]] is the address of the caller.
+    pub peer: str = "",
+    /// What [[TrustedProxies]] and [[TrustedHeader]] say.
+    pub proxies: u64 = 0,
+    pub ip_header: str = "",
 }
 
 pub fn Ctx.new(move req: http.Request) -> Ctx { Ctx { req } }
@@ -36,7 +41,8 @@ pub fn Ctx.set(mut c: Ctx, key: str, value: str) { c.vars.insert(key.clone(), va
 pub fn Ctx.get(c: Ctx, key: str) -> Option<str> { c.vars.lookup(key) }
 
 /// An application. `@derive(hyper.Api)` writes the first layer, and a plugin is a layer that
-/// wraps it: `layer Timing: hyper.App needs { hyper.App }`.
+/// wraps it: `layer Timing: hyper.App needs { hyper.App } { fn handle(..) .. { .. } .. }`. Its last
+/// `..` passes on every function that it does not write.
 pub service App {
     fn spec() -> Spec
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict }

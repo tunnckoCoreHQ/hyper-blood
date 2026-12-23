@@ -1,0 +1,63 @@
+namespace hyper
+
+@derive(Schema, Eq, Show)
+@hyper.Schema(deny_unknown_fields: true)
+struct FormLine { @hyper.Schema(min_len: 1) name: str, count: u8, price: f64 = 0.0, @hyper.Schema(alias: "colour") color: str = "" }
+
+@derive(Schema, Eq, Show)
+struct FormOrder {
+    id: u64,
+    lines: Vec<FormLine>,
+    note: Option<str>,
+    kind: SampleKind,
+    shape: SampleShape,
+    pick: Option<FormPick>,
+    extra: Map<str, i32> = Map.new(),
+}
+
+@derive(Schema, Eq, Show)
+enum FormPick { Nobody, Person { name: str }, Code(u32) }
+
+fn issues_of<T: Schema>(text: str) -> Vec<str> {
+    let (ty, defs) = describe<T>()
+    let value = std.json.Value.parse(text) ?? std.json.Value.Null
+    ["${i.path} ${i.code}" for i in validate(value, ty, defs)]
+}
+
+test "every broken place is listed, with its path" {
+    let bad = r#"{"lines":[{"name":"","count":300},{"count":-1,"price":"x","size":1},7],"note":5,"kind":"rest","shape":{"type":"Circle","r":0},"extra":{"a":1,"b":"2"}}"#
+    assert issues_of<FormOrder>(bad) == [
+        "id missing", "lines.0.name too_short", "lines.0.count invalid_type", "lines.1.name missing", "lines.1.count invalid_type",
+        "lines.1.price invalid_type", "lines.1.size unknown", "lines.2 invalid_type", "note invalid_type", "kind invalid", "shape.r too_small", "extra.b invalid_type",
+    ]
+    assert issues_of<FormOrder>("[]") == [" invalid_type"]
+}
+
+/// What the codec reads, `validate` accepts, so the two can't disagree on a good value.
+fn agrees<T: Schema + std.Json>(text: str) -> bool {
+    (try std.json.decode<T>(text)).is_ok() == (issues_of<T>(text).len() == 0)
+}
+
+test "validate and the codec agree" {
+    let head = r#"{"id":1,"lines":[],"kind":"work","shape":{"type":"Empty"}"#
+    for tail in [
+        "}", r#","note":null}"#, r#","pick":"Nobody"}"#, r#","pick":{"Person":{"name":"a"}}}"#, r#","pick":{"Person":{}}}"#, r#","pick":"Person"}"#, r#","pick":"X"}"#,
+        r#","pick":{"X":{}}}"#, r#","pick":7}"#, r#","pick":{"Code":{"value":3}}}"#, r#","pick":{"Code":3}}"#, r#","pick":{"Code":[3]}}"#, r#","extra":{"a":-2147483648}}"#, r#","extra":{"a":-2147483649}}"#,
+        r#","extra":{"a":2147483648}}"#, r#","extra":{"a":1.5}}"#, r#","extra":{"a":1e2}}"#, r#","extra":null}"#, r#","other":1}"#,
+    ] {
+        assert agrees<FormOrder>(head.concat(tail))
+    }
+    for line in [r#"{"name":"a","count":255}"#, r#"{"name":"a","count":256}"#, r#"{"name":"a","count":1,"colour":"red"}"#, r#"{"name":"a","count":1,"color":"red"}"#, r#"{"name":"a","count":1,"x":1}"#, r#"{"name":null,"count":1}"#, "{}", "null", "3"] {
+        assert agrees<FormLine>(line)
+    }
+    for shape in [r#"{"type":"Empty"}"#, r#"{"type":"Circle","r":1}"#, r#"{"type":"Circle"}"#, r#"{"type":"Square"}"#, "{}", r#""Empty""#] {
+        assert agrees<SampleShape>(shape)
+    }
+}
+
+test "a flood of issues is cut" {
+    let text: str = "[0"
+    for _ in 0..500 { text.push(",0") }
+    text.push("]")
+    assert issues_of<Vec<str>>(text).len() == MAX_ISSUES
+}

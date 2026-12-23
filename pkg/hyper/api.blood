@@ -270,10 +270,27 @@ pub fn hyper.internal.text_as_json(text: str, ty: Type, defs: Defs) -> str {
     if bare && (try std.json.decode<std.json.Value>(text)).is_ok() { text.clone() } else { std.json.encode(text) }
 }
 
+/// The answer to JSON that the codec of `T` refused, or `None` when only the codec knows why.
+priv fn unreadable<T: Schema>(raw: [u8], place: str) -> Option<http.Response> {
+    let value: std.json.Value = try { std.json.Value.parse_bytes(raw)? } catch {
+        e => {
+            if e.expected.contains("levels of nesting") {
+                return .Some(problem(400, "json_too_deep", "The JSON nests deeper than ${std.json.MAX_DEPTH} levels.", "Flatten it."))
+            }
+            return .Some(problem(400, "invalid_json", "The $place is not valid JSON.", "Send one JSON value."))
+        },
+    }
+    let (ty, defs) = describe<T>()
+    let issues = hyper.internal.validate_at(value, ty, Rules {}, defs, place)
+    if issues.len() == 0 { .None } else { .Some(invalid(move issues)) }
+}
+
 /// Decodes and checks a JSON value. Every way to refuse it is `400 validation_failed`.
 pub fn hyper.internal.read_json<T: Schema + std.Json>(raw: [u8], place: str) -> T fails { http.Answered } {
     let value: T = try { std.json.decode_bytes<T>(raw)? } catch {
         e => {
+            let answer = unreadable<T>(raw, place)
+            if answer.is_some() { fail http.Answered { answer: answer ?? http.Response.status(400) } }
             let field = e.field ?? ""
             let path = if field.is_empty() { place.clone() } else { "$place.$field" }
             let code = if e.found is .Missing { "missing" } else { "invalid_type" }
