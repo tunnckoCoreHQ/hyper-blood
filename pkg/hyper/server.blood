@@ -70,6 +70,27 @@ priv fn sv_plain(options: Serve, signals: std.sys.SignalWatcher) needs { App, st
 pub fn run_live(options: Serve) needs { App, Source, http.SseHub, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs } fails { std.sys.IoError, http.RouteConflict } {
     let signals = std.sys.Signals.open([.Int, .Term])?
     defer signals.close() ?? ()
+    provide { OnWire(!options.cert.is_empty(), options.hsts_seconds), HttpLive, SocketHub.None } { sv_bound(options, signals)? }
+}
+
+/// [[run_live]] with WebSockets. The app also provides its [[Sockets]] and a task pool:
+///
+///     provide { std.sys.Host, std.tasks.PoolTasks, http.SseHub.None, hyper.Source.None, hyper.SocketHub.Memory, ChatLive, Chat.App } {
+///         hyper.run_sockets(hyper.Serve { port: 3000 })?
+///     }
+pub fn run_sockets(options: Serve) needs { App, Source, Sockets, SocketHub, http.SseHub, std.tasks.Tasks, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs } fails { std.sys.IoError, http.RouteConflict } {
+    // Linux blocks a signal for one thread, and a new thread takes that over. So this comes before the
+    // first task, or a signal ends the process on a thread that does not block it.
+    let early = std.sys.Signals.open([.Int, .Term])?
+    defer early.close() ?? ()
+    let _ = all { hyper.internal.ws_loop()?, sv_beside_sockets(options)? }
+}
+
+/// The HTTP part of [[run_sockets]]. Its end stops the task of the connections, also when it failed.
+priv fn sv_beside_sockets(options: Serve) needs { App, Source, SocketHub, http.SseHub, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs } fails { std.sys.IoError, http.RouteConflict } {
+    defer SocketHub.stop()
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer signals.close() ?? ()
     provide { OnWire(!options.cert.is_empty(), options.hsts_seconds), HttpLive } { sv_bound(options, signals)? }
 }
 

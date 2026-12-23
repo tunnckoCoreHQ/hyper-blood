@@ -42,7 +42,7 @@ layer Countdown: Source {
 }
 
 test "a body is made part by part, and a broken one is not whole" {
-    provide { NewsLive, News.App, http.SseHub.None, Countdown, HttpLive } {
+    provide { NewsLive, News.App, http.SseHub.None, Countdown, SocketHub.None, HttpLive } {
         let r = http.call_exchange(http.TestReq.get("/count?to=5"))
         assert r.status == 200 && r.body == std.bytes.of_str("1,2,3,4,5,") && r.error.is_none()
         assert http.call_exchange(http.TestReq.get("/count?to=99")).error.is_some()
