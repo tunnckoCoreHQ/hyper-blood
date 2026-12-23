@@ -1,6 +1,6 @@
 ---
 title: HTTP plugins
-description: CORS, security headers, ETags, compression, timing and health probes, and the order to put them in
+description: CORS, security headers, static files, MessagePack, ETags, compression, timing and health probes, and the order to put them in
 ---
 
 # HTTP plugins
@@ -13,6 +13,8 @@ provide {
     std.Log.Null
     TodosInMemory
     Todos.App
+    hyper.msgpack.Plugin
+    hyper.static_files.Plugin(hyper.static_files.Config { root: "public" })
     hyper.etag.Plugin(hyper.etag.Config {})
     hyper.compress.Plugin(hyper.compress.Config {})
     hyper.health.NoChecks
@@ -76,6 +78,35 @@ fn catalog() -> Vec<Product>
 ```
 
 Use `always` only when the answer holds no secret, or repeats nothing from the request. Use `never` for an answer that holds a secret beside input of the request.
+
+## Static files
+
+`hyper.static_files` serves the files of one folder, when no route answers the path:
+
+```rust
+hyper.static_files.Plugin(hyper.static_files.Config { root: "public", prefix: "/assets" })
+```
+
+| Field | Default | What it does |
+| --- | --- | --- |
+| `root` | | The folder. It has to exist when the program starts |
+| `prefix` | `/` | Where the files are in the API |
+| `index` | `index.html` | The file that answers for a folder |
+| `fallback` | `""` | The file for a page that does not exist, for a single-page app |
+| `cache_control` | `no-cache` | Use `public, max-age=31536000, immutable` for names with a hash |
+| `precompressed` | `false` | Sends `app.js.zst`, `app.js.br` or `app.js.gz` in place of `app.js` |
+| `dotfiles` | `false` | Lets names that start with a dot through |
+| `max_bytes` | 32 MiB | The largest answer |
+
+A path outside the folder, a hidden file, and a link that leads to one of them answer `404`. The plugin answers `304` and `206`. The fallback does not answer for a path with a dot in its last part, so a missing `app.js` stays a `404`.
+
+An answer is in memory while it is sent. A file above `max_bytes` gets `413`, and a caller can still ask for parts of it with `Range`. Only trusted people should write to the folder: a folder that somebody replaces by a link during a request is not caught.
+
+## MessagePack
+
+With `hyper.msgpack.Plugin`, a caller that sends `Accept: application/msgpack` gets each JSON answer as MessagePack. A body with `Content-Type: application/msgpack` works for every operation that takes JSON, with the same schema and the same issues.
+
+Problems stay JSON. A map with a key that is not a string, an extension type, and a number that is not finite get `400` with the code `invalid_msgpack`. A time becomes an RFC 3339 string, and binary data becomes a list of numbers.
 
 ## Timing
 

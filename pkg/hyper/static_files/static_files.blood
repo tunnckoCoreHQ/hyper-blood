@@ -1,0 +1,255 @@
+/// The files of one folder: conditional requests, ranges, files that are already compressed, and
+/// a fallback for a single-page app. A path never leaves the folder.
+namespace hyper.static_files
+
+pub struct Config {
+    /// The folder. Everything in it is public, except names that start with a dot.
+    pub root: str,
+    /// Where the files are in the API: `/assets`.
+    pub prefix: str = "/",
+    /// The file that answers for a folder. Empty for none.
+    pub index: str = "index.html",
+    /// The file for a page that does not exist, such as `index.html` in a single-page app. Empty for none.
+    pub fallback: str = "",
+    pub cache_control: str = "no-cache",
+    /// Sends `app.js.zst`, `app.js.br` or `app.js.gz` in place of `app.js`, when it is not older.
+    pub precompressed: bool = false,
+    /// Lets names that start with a dot through, such as `.well-known`.
+    pub dotfiles: bool = false,
+    /// A larger answer is refused, because it is in memory while it is sent. A range can be a part of a larger file.
+    pub max_bytes: u64 = 33_554_432,
+}
+
+priv struct Mount {
+    /// The real path of the folder, without links.
+    root: str,
+    /// Without a slash at the end, so `""` for `/`.
+    prefix: str,
+}
+
+priv struct Open {
+    fd: std.os.Fd,
+    len: u64,
+    seconds: i64,
+}
+
+priv fn refuse(reason: str) fails { hyper.BadConfig } {
+    fail hyper.BadConfig { plugin: "static_files", reason: reason.clone() }
+}
+
+priv fn mount(c: Config) -> Mount needs { std.sys.Fs } fails { hyper.BadConfig } {
+    if c.root.is_empty() { refuse("`root` is empty")? }
+    if !hyper.internal.header_safe(c.cache_control) { refuse("`cache_control` holds a control character")? }
+
+    let root: str = std.sys.Fs.resolve(c.root) ?? ""
+    let is_dir: bool = match (try std.sys.Fs.stat(root)) { .Ok(s) => s.kind == .Dir, .Err(_) => false }
+    if !is_dir { refuse("`${c.root}` is not a folder")? }
+    if root == "/" { refuse("`root` is the whole file system")? }
+
+    let prefix: str = c.prefix.clone()
+    while prefix.ends_with("/") { prefix = prefix[0..prefix.len() - 1].clone() }
+    if !prefix.is_empty() && !prefix.starts_with("/") { refuse("`prefix` starts with `/`")? }
+    Mount { root, prefix }
+}
+
+/// The path inside the folder that `path` of a request names, or `None` when no file can have it.
+pub fn relative(path: str, prefix: str, dotfiles: bool) -> Option<str> {
+    if !path.starts_with(prefix) { return .None }
+    let rest: str = path[prefix.len()..].clone()
+    if !rest.is_empty() && !rest.starts_with("/") { return .None }
+
+    let plain: str = ""
+    if (try std.url.decode_segment(rest, mut plain)).is_err() { return .None }
+    let out: Vec<str> = []
+    let parts = plain.split("/")
+    for i in 0..parts.len() {
+        let part = parts[i].clone()
+        // The first is before the first slash, and an empty last one is a folder.
+        if part.is_empty() && (i == 0 || i + 1 == parts.len()) { continue }
+        if part.is_empty() || part == "." || part == ".." || (part.starts_with(".") && !dotfiles) { return .None }
+        for b in std.bytes.of_str(part) {
+            if b < ' ' || b == '\\' || b == 127 { return .None }
+        }
+        out.push(part)
+    }
+    .Some(std.text.join(out, "/"))
+}
+
+priv fn hidden(rel: str) -> bool {
+    for part in rel.split("/") {
+        if part.starts_with(".") { return true }
+    }
+    false
+}
+
+/// Opens the file `rel` when it is a file whose real path is inside the folder.
+priv fn open(m: Mount, rel: str, dotfiles: bool) -> Option<Open> needs { std.sys.Fs } {
+    let real: str = std.sys.Fs.resolve("${m.root}/$rel") ?? ""
+    let inside: str = "${m.root}/"
+    if !real.starts_with(inside) || (!dotfiles && hidden(real[inside.len()..])) { return .None }
+
+    let got = try std.sys.Fs.open(real, .ReadNonBlockNoFollow)
+    let .Ok(fd) = move got else { return .None }
+    match (try std.sys.Fs.stat_fd(fd)) {
+        .Ok(s) if s.kind == .File => .Some(Open { fd, len: s.len, seconds: s.modified.ns / 1_000_000_000 }),
+        _ => {
+            std.sys.Fs.close_quiet(move fd)
+            .None
+        },
+    }
+}
+
+/// The part of a file that `Range` asks for.
+@derive(Eq, Show, Copy)
+pub enum Part {
+    Whole,
+    /// From the first byte up to, not including, the second.
+    Some { from: u64, to: u64 },
+    /// No byte of the file is in it.
+    Outside,
+}
+
+/// Digits only, so `+1` and `1e3` are no numbers. A number above `u64` is past the end of every file.
+priv fn offset(text: str) -> Option<u64> {
+    if text.is_empty() { return .None }
+    for b in std.bytes.of_str(text) {
+        if b < '0' || b > '9' { return .None }
+    }
+    .Some(std.num.parse_u64(text) ?? std.u64.MAX)
+}
+
+/// Reads `Range`. More than one range, or a header that is not a range, gives the whole file.
+pub fn part_of(header: str, len: u64) -> Part {
+    let low = std.text.ascii_lower_str(header.trim())
+    if !low.starts_with("bytes=") || low.contains(",") { return .Whole }
+    let spec: str = low[6..].trim()
+    let dash: u64 = spec.find("-") ?? return .Whole
+    let first: str = spec[0..dash].trim()
+    let last: str = spec[dash + 1..].trim()
+
+    if first.is_empty() {
+        let .Some(n) = offset(last) else { return .Whole }
+        if n == 0 || len == 0 { return .Outside }
+        return .Some { from: if n >= len { 0 } else { len - n }, to: len }
+    }
+    let .Some(from) = offset(first) else { return .Whole }
+    let to: u64 = len
+    if !last.is_empty() {
+        let .Some(end) = offset(last) else { return .Whole }
+        if end < from { return .Whole }
+        if end < len { to = end + 1 }
+    }
+    if from >= len { .Outside } else { .Some { from, to } }
+}
+
+priv fn kind_of(rel: str) -> str {
+    let kind: str = std.mime.from_path(rel) ?? "application/octet-stream"
+    if kind.starts_with("text/") && !kind.contains("charset") { "$kind; charset=utf-8" } else { kind }
+}
+
+priv fn date_of(seconds: i64) -> str {
+    let line = http.date_header(std.time.Timestamp { ns: seconds * 1_000_000_000 })
+    std.bytes.to_str(line[6..35]) ?? ""
+}
+
+/// The smallest accepted file beside `rel` that is not older, or the file itself.
+priv fn best(m: Mount, rel: str, move plain: Open, accept: str, dotfiles: bool) -> (Open, str) needs { std.sys.Fs } {
+    let kept: Open = plain
+    let coding: str = ""
+    let kinds: Vec<(str, str)> = [("zstd", "zst"), ("br", "br"), ("gzip", "gz")]
+    let source: i64 = kept.seconds
+    for (name, ext) in kinds {
+        if !hyper.internal.accepts(accept, name) { continue }
+        if open(m, "$rel.$ext", dotfiles) is .Some(other) {
+            if other.len < kept.len && other.seconds >= source {
+                let old = std.mem.replace(mut kept, other)
+                std.sys.Fs.close_quiet(move old.fd)
+                coding = name.clone()
+            } else {
+                std.sys.Fs.close_quiet(move other.fd)
+            }
+        }
+    }
+    (kept, coding)
+}
+
+priv fn send(c: hyper.Ctx, m: Mount, config: Config, rel: str, move plain: Open) -> http.Response needs { std.sys.Fs } {
+    let source: i64 = plain.seconds
+    let (file, coding) = if config.precompressed { best(m, rel, move plain, c.header("Accept-Encoding") ?? "", config.dotfiles) } else { (plain, "") }
+    let len: u64 = file.len
+    let changed: str = date_of(source)
+    let tag: str = "W/\"${std.text.fmt_hex_u64(len, 1)}-${std.text.fmt_hex_u64(file.seconds.to_u64(), 1)}${if coding.is_empty() { "" } else { "-$coding" }}\""
+
+    let base = http.Response.empty(200)
+        .with_content_type(kind_of(rel))
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("ETag", tag)
+        .with_header("Last-Modified", changed)
+        .with_header("Accept-Ranges", "bytes")
+    if !config.cache_control.is_empty() { base = base.with_header("Cache-Control", config.cache_control) }
+    if config.precompressed { base = hyper.internal.vary(base, "Accept-Encoding") }
+    if !coding.is_empty() { base = base.with_header("Content-Encoding", coding) }
+
+    let known: bool = match c.header("If-None-Match") {
+        .Some(held) => hyper.etag.matches(held, tag),
+        .None => match http.parse_date(c.header("If-Modified-Since") ?? "") { .Some(t) => source <= t.ns / 1_000_000_000, .None => false },
+    }
+    // A part of the new file must not follow a part of the old one. A weak tag is not exact enough to say.
+    let same: bool = match c.header("If-Range") { .Some(v) => v == changed, .None => true }
+    let part: Part = if known || !same || !(c.method() is .Get) { .Whole } else { part_of(c.header("Range") ?? "", len) }
+    let (from, to): (u64, u64) = match part { .Some { from, to } => (from, to), _ => (0, len) }
+
+    let bytes = std.bytes.Bytes.new()
+    let readable: bool = !known && !(part is .Outside) && to - from <= config.max_bytes
+    let read: u64 = if readable { std.sys.Fs.read_at(file.fd, from, to - from, mut bytes) ?? 0 } else { 0 }
+    std.sys.Fs.close_quiet(move file.fd)
+
+    if known {
+        base.status = 304
+        return base
+    }
+    if part is .Outside {
+        base.status = 416
+        return base.with_header("Content-Range", "bytes */$len")
+    }
+    if !readable { return hyper.problem(413, "file_too_large", "The file is too large to send at once.", "Ask for parts of it with Range.") }
+    if read != to - from { return hyper.problem(500, "internal", "Something went wrong.") }
+
+    base.body = .Bytes(std.bytes.Bytes.into_vec(move bytes))
+    if part is .Some { .. } {
+        base.status = 206
+        return base.with_header("Content-Range", "bytes $from-${to - 1}/$len")
+    }
+    base
+}
+
+/// The answer for `path`, or `None` when the folder has nothing for it.
+priv fn find(c: hyper.Ctx, m: Mount, config: Config) -> Option<http.Response> needs { std.sys.Fs } {
+    let .Some(rel) = relative(c.path(), m.prefix, config.dotfiles) else { return .None }
+    if !rel.is_empty() && open(m, rel, config.dotfiles) is .Some(file) { return .Some(send(c, m, config, rel, move file)) }
+
+    if !config.index.is_empty() {
+        let index: str = if rel.is_empty() { config.index.clone() } else { "$rel/${config.index}" }
+        if open(m, index, config.dotfiles) is .Some(file) { return .Some(send(c, m, config, index, move file)) }
+    }
+    // A missing `app.js` stays missing, because a page in its place hides the mistake.
+    let last: str = rel[(rel.rfind("/") ?? 0)..].clone()
+    if !config.fallback.is_empty() && !last.contains(".") {
+        if open(m, config.fallback, config.dotfiles) is .Some(file) { return .Some(send(c, m, config, config.fallback, move file)) }
+    }
+    .None
+}
+
+/// Answers what no route answers. A route always wins over a file with the same path.
+pub layer Plugin(move config: Config): hyper.App needs { hyper.App, std.sys.Fs } fails { hyper.BadConfig } {
+    let folder: Mount = mount(config)?
+
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        if c.route() != http.NO_ROUTE || !(c.method() is .Get | .Head) { return hyper.App.handle(mut c) }
+        let .Some(answer) = find(c, folder, config) else { return hyper.App.handle(mut c) }
+        // A file is the same for every caller, so its size tells nothing.
+        c.set(hyper.compress.PUBLIC, "yes")
+        answer
+    }
+    ..
+}

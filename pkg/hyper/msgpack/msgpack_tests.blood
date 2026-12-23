@@ -1,0 +1,120 @@
+namespace hyper.msgpack
+
+@derive(hyper.Schema)
+priv struct Row {
+    @hyper.Schema(min_len: 1) name: str,
+    count: i64 = 0,
+    ratio: f64 = 0.5,
+    tags: Vec<str> = [],
+}
+
+@derive(hyper.Api)
+priv service Rows {
+    @hyper.post(path: "/rows")
+    fn echo(row: Row) -> Row
+    @hyper.get(path: "/text")
+    fn text() -> http.Response
+}
+priv layer RowsLive: Rows {
+    fn echo(row: Row) -> Row { row.clone() }
+    fn text() -> http.Response { http.Response.text(200, "plain") }
+}
+
+priv const BOTH: str = "Content-Type: application/msgpack\r\nAccept: application/msgpack\r\n"
+
+/// `{"name": .., "count": 7}`
+priv fn row(name: str) -> Vec<u8> fails { msgpack.Error } {
+    let w = msgpack.Writer.new()
+    w.write_map_len(2)
+    w.write_str("name")?
+    w.write_str(name)?
+    w.write_str("count")?
+    w.write_uint64(7)
+    msgpack.Writer.finish(move w)
+}
+
+/// `POST /rows` with a body of any bytes, which `hyper.call` cannot send.
+priv fn post(headers: str, body: [u8]) -> http.Response needs { hyper.App } {
+    let raw = std.bytes.Bytes.new()
+    raw.push_str("POST /rows HTTP/1.1\r\nHost: a\r\n${headers}Content-Length: ${body.len()}\r\n\r\n")
+    raw.push_bytes(body)
+    let scan: u64 = 0
+    let .Whole { req: wire } = http.next_request(raw.view_of(), mut scan, 65536) else { return http.Response.empty(599) }
+    let req = http.Request.from_wire(wire, move raw)
+    provide { hyper.Http } {
+        let .Ok(router) = try http.compile_app() else { return http.Response.empty(598) }
+        http.dispatch(router, mut req)
+    }
+}
+
+priv fn json(r: http.Response) -> str { std.bytes.to_str(r.body.as_bytes()) ?? "" }
+
+test "a body goes in and out as MessagePack" {
+    provide { RowsLive, Rows.App, Plugin } {
+        let r = post(BOTH, row("milk")?)
+        assert r.status == 200 && r.content_type == MEDIA && r.header("Vary") == .Some("Accept")
+        let back = to_json(r.body.as_bytes())?.to_str()?
+        assert back == r#"{"name":"milk","count":7,"ratio":0.5,"tags":[]}"#
+        let plain = post("Content-Type: application/x-msgpack; v=1\r\n", row("milk")?)
+        assert json(plain) == r#"{"name":"milk","count":7,"ratio":0.5,"tags":[]}"# && plain.header("Vary") == .Some("Accept")
+    }
+}
+
+test "the schema checks a MessagePack body, and errors stay JSON" {
+    provide { RowsLive, Rows.App, Plugin } {
+        let r = post(BOTH, row("")?)
+        assert r.status == 400 && json(r).contains("body.name") && r.content_type == "application/problem+json"
+        let cases: Vec<Vec<u8>> = [[], [0x01u8, 0x02], [0x81u8, 0x01, 0x02], [0xc1u8]]
+        for bad in cases {
+            let e = post(BOTH, bad)
+            assert e.status == 400 && json(e).contains("invalid_msgpack")
+        }
+        assert json(hyper.call(.Get, "/text", "Accept: application/msgpack\r\n")) == "plain"
+    }
+}
+
+test "the request is as it was after the answer" {
+    let raw = std.bytes.Bytes.new()
+    raw.push_str("POST /rows HTTP/1.1\r\nHost: a\r\nContent-Type: application/msgpack\r\nContent-Length: 1\r\n\r\n")
+    raw.push_byte(0x80)
+    raw.push_str("GET /next")
+    let before = raw.view_of().to_vec()
+    let scan: u64 = 0
+    let .Whole { req } = http.next_request(raw.view_of(), mut scan, 65536) else {
+        assert false
+        return
+    }
+    let c = hyper.Ctx.new(http.Request.from_wire(req, move raw))
+    let old = swap_body(mut c)?
+    assert c.header("Content-Type") == .Some("application/json") && c.req.body_bytes() == b"{}"
+    if old is .Some(o) { restore(mut c, o) }
+    assert c.req.rx.view_of() == before && c.req.body_bytes() == [0x80u8] && c.header("Content-Type") == .Some(MEDIA)
+}
+
+test "what JSON cannot say is refused" {
+    let cases: Vec<Vec<u8>> = [
+        [0x81u8, 0x01, 0x02], [0xcbu8, 0x7f, 0xf8, 0, 0, 0, 0, 0, 0], [0xcau8, 0x7f, 0x80, 0, 0], [0xd4u8, 0x05, 0x00], [0xddu8, 0xff, 0xff, 0xff, 0xff],
+        [0xc1u8], [0xc7u8, 0x0c, 0xff, 0, 0, 0, 0, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+    ]
+    for bytes in cases { assert (try to_json(bytes)).is_err() }
+    let deep: Vec<u8> = []
+    for _ in 0..100_000 { deep.push(0x91) }
+    assert (try to_json(deep)).is_err()
+    assert to_json([0xc4u8, 0x02, 0x01, 0xff])?.to_str()? == "[1,255]"
+    assert to_json([0xd6u8, 0xff, 0, 0, 0, 0])?.to_str()? == "\"1970-01-01T00:00:00Z\""
+}
+
+test "JSON comes back the same, and no input traps" {
+    for text in [r#"{"a":[1,-1,2.5,true,null,"x"],"b":{}}"#, "18446744073709551615", "-9223372036854775808", "\"\\u0000é\""] {
+        let packed = from_json(text) ?? []
+        let back = to_json(packed)?.to_str()?
+        assert from_json(back) == .Some(packed)
+    }
+    assert from_json("{") is .None
+    let rng = std.rand.seeded(3)
+    for _ in 0..20_000 {
+        let raw: Vec<u8> = []
+        for _ in 0..rng.below(16) { raw.push(rng.below(256).to_u8()) }
+        if (try to_json(raw)) is .Ok(j) { assert (try std.json.Value.parse_bytes(j.view_of())).is_ok() }
+    }
+}

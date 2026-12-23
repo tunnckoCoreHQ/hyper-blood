@@ -1,0 +1,137 @@
+namespace hyper.static_files
+
+@derive(hyper.Api)
+priv service Site {
+    @hyper.get(path: "/route.txt")
+    fn route() -> str
+}
+priv layer SiteLive: Site { fn route() -> str { "the route" } }
+
+priv fn text(r: http.Response) -> str { std.bytes.to_str(r.body.as_bytes()) ?? "" }
+
+priv fn fill() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/site/docs")?
+    std.sys.Fs.make_dir_all("/site/.git")?
+    for (path, body) in [("/site/index.html", "home"), ("/site/app.js", "0123456789"), ("/site/route.txt", "the file"), ("/site/docs/index.html", "docs"), ("/site/.env", "SECRET"), ("/site/.git/config", "SECRET"), ("/secret.txt", "SECRET"), ("/site2.txt", "SECRET")] {
+        std.sys.write_text(path, body)?
+    }
+    std.sys.Fs.symlink("/secret.txt", "/site/out.txt")?
+    std.sys.Fs.symlink("/site/.env", "/site/env.txt")?
+    std.sys.Fs.symlink("/site/app.js", "/site/in.js")?
+}
+
+test "files, folders and routes" {
+    provide { std.sys.MemFs } {
+        fill()?
+        provide { SiteLive, Site.App, Plugin(Config { root: "/site" }) } {
+            let r = hyper.call(.Get, "/app.js")
+            assert r.status == 200 && text(r) == "0123456789" && r.content_type.starts_with("text/javascript")
+            assert r.header("X-Content-Type-Options") == .Some("nosniff") && r.header("Accept-Ranges") == .Some("bytes") && r.header("ETag").is_some()
+            assert text(hyper.call(.Get, "/")) == "home" && text(hyper.call(.Get, "/docs")) == "docs" && text(hyper.call(.Get, "/docs/")) == "docs"
+            assert text(hyper.call(.Get, "/route.txt")) == "the route"
+            assert text(hyper.call(.Get, "/in.js")) == "0123456789"
+            assert text(hyper.call(.Get, "/%61pp.js")) == "0123456789"
+            assert hyper.call(.Get, "/none.js").status == 404 && hyper.call(.Post, "/app.js").status == 404
+            assert text(hyper.call(.Head, "/app.js")) == "0123456789"
+        }
+    }
+}
+
+test "no path leaves the folder or reaches a hidden file" {
+    provide { std.sys.MemFs } {
+        fill()?
+        provide { SiteLive, Site.App, Plugin(Config { root: "/site", fallback: "index.html" }) } {
+            for path in [
+                "/../secret.txt", "/..%2fsecret.txt", "/%2e%2e/secret.txt", "/docs/../../secret.txt", "/%2e%2e%2f%2e%2e%2fsecret.txt",
+                "/..%5csecret.txt", "/.env", "/%2eenv", "/.git/config", "/docs/../.env", "/out.txt", "/env.txt", "//secret.txt",
+                "/app.js%00.html", "/2.txt", "/%zz", "/%ff", "/./app.js",
+            ] {
+                let r = hyper.call(.Get, path)
+                assert r.status >= 400 && !text(r).contains("SECRET")
+            }
+        }
+    }
+}
+
+test "conditional requests and ranges" {
+    provide { std.sys.MemFs } {
+        fill()?
+        provide { SiteLive, Site.App, Plugin(Config { root: "/site" }) } {
+            let first = hyper.call(.Get, "/app.js")
+            let (tag, date) = (first.header("ETag") ?? "", first.header("Last-Modified") ?? "")
+            let again = hyper.call(.Get, "/app.js", "If-None-Match: $tag\r\n")
+            assert again.status == 304 && again.body.is_empty() && again.header("ETag") == .Some(tag)
+            assert hyper.call(.Get, "/app.js", "If-Modified-Since: $date\r\n").status == 304
+            assert hyper.call(.Get, "/app.js", "If-None-Match: \"x\"\r\nIf-Modified-Since: $date\r\n").status == 200
+
+            let r = hyper.call(.Get, "/app.js", "Range: bytes=2-4\r\n")
+            assert r.status == 206 && text(r) == "234" && r.header("Content-Range") == .Some("bytes 2-4/10")
+            assert text(hyper.call(.Get, "/app.js", "Range: bytes=-3\r\nIf-Range: $date\r\n")) == "789"
+            assert hyper.call(.Get, "/app.js", "Range: bytes=-3\r\nIf-Range: Mon, 01 Jan 1990 00:00:00 GMT\r\n").status == 200
+            let none = hyper.call(.Get, "/app.js", "Range: bytes=10-\r\n")
+            assert none.status == 416 && none.header("Content-Range") == .Some("bytes */10") && none.body.is_empty()
+            assert hyper.call(.Get, "/app.js", "Range: bytes=0-1,3-4\r\n").status == 200
+        }
+    }
+}
+
+test "a prefix, a fallback and a limit" {
+    provide { std.sys.MemFs } {
+        fill()?
+        provide { SiteLive, Site.App, Plugin(Config { root: "/site/", prefix: "/web/", fallback: "index.html", max_bytes: 5, cache_control: "max-age=9" }) } {
+            assert text(hyper.call(.Get, "/web")) == "home" && text(hyper.call(.Get, "/web/some/page")) == "home"
+            assert hyper.call(.Get, "/web/none.js").status == 404 && hyper.call(.Get, "/website").status == 404 && hyper.call(.Get, "/app.js").status == 404
+            assert hyper.call(.Get, "/web").header("Cache-Control") == .Some("max-age=9")
+            assert hyper.call(.Get, "/web/app.js").status == 413 && text(hyper.call(.Get, "/web/app.js", "Range: bytes=5-9\r\n")) == "56789"
+        }
+    }
+}
+
+test "the compressed file beside a file" {
+    provide { std.sys.MemFs } {
+        fill()?
+        std.sys.write_text("/site/app.js.gz", "gz")?
+        std.sys.write_text("/site/app.js.zst", "zst")?
+        std.sys.write_text("/site/app.js.br", "larger than the file")?
+        provide { SiteLive, Site.App, Plugin(Config { root: "/site", precompressed: true }) } {
+            let r = hyper.call(.Get, "/app.js", "Accept-Encoding: gzip, br, zstd\r\n")
+            assert text(r) == "gz" && r.header("Content-Encoding") == .Some("gzip") && r.header("Vary") == .Some("Accept-Encoding")
+            assert r.content_type.starts_with("text/javascript")
+            let plain = hyper.call(.Get, "/app.js", "Accept-Encoding: br, gzip;q=0\r\n")
+            assert text(plain) == "0123456789" && plain.header("Content-Encoding") is .None && plain.header("Vary") == .Some("Accept-Encoding")
+            assert plain.header("ETag") != r.header("ETag")
+        }
+    }
+}
+
+test "a folder that is not there is refused at boot" {
+    provide { std.sys.MemFs } {
+        fill()?
+        for root in ["", "/none", "/secret.txt", "/"] { assert (try mount(Config { root: root.clone() })).is_err() }
+        assert (try mount(Config { root: "/site", prefix: "web" })).is_err()
+    }
+}
+
+test "the range parser" {
+    assert part_of("bytes=0-", 3) == .Some { from: 0, to: 3 } && part_of("Bytes = 0-", 3) == .Whole
+    assert part_of("bytes=0-99", 3) == .Some { from: 0, to: 3 } && part_of("bytes=-99", 3) == .Some { from: 0, to: 3 }
+    assert part_of("bytes=99999999999999999999-", 3) == .Outside && part_of("bytes=0-18446744073709551615", 3) == .Some { from: 0, to: 3 }
+    assert part_of("bytes=-0", 3) == .Outside && part_of("bytes=0-", 0) == .Outside && part_of("bytes=-1", 0) == .Outside
+    for bad in ["", "bytes=", "bytes=-", "bytes=2-1", "bytes=+1-2", "bytes=1e1-", "bytes=a-b", "items=0-1", "bytes=1"] { assert part_of(bad, 3) == .Whole }
+}
+
+test "no input traps a parser, and no path escapes" {
+    let rng = std.rand.seeded(7)
+    let signs: [u8] = b"/.%2eEfF5cC\\:0-9,=bytes \x00\x7f\xc3\xa9"
+    let (paths, parts): (u64, u64) = (0, 0)
+    for _ in 0..20_000 {
+        let raw: Vec<u8> = b"/"
+        for _ in 0..rng.below(24) { raw.push(signs[rng.below(signs.len())]) }
+        let text = std.text.from_utf8_lossy(raw)
+        if relative(text, "", true) is .Some(rel) && !(rel.split("/").contains("..") || rel.starts_with("/") || rel.contains("\\")) { paths += 1 }
+        else if relative(text, "", true) is .None { paths += 1 }
+        let len: u64 = rng.below(20)
+        parts += match part_of("bytes=${text[1..]}", len) { .Some { from, to } => if from < to && to <= len { 1 } else { 0 }, _ => 1 }
+    }
+    assert paths == 20_000 && parts == 20_000
+}
