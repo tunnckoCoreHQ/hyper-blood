@@ -8,6 +8,7 @@ The documents for users are in [[docs/index.md]]. The glossary at [[docs/referen
 - [[clients]]: how a client is written for each language, and what proves it
 - [[store]]: what plugins keep between requests
 - [[jose]]: the keys and the tokens, and where RS256 comes from
+- [[oauth]]: what the OAuth client and provider share
 - [[development]]: the conventions, the checks, and the merge
 - [[openapi]]: the OpenAPI document and JSON Schema
 - [[website]]: the site, its previews, and its deploys

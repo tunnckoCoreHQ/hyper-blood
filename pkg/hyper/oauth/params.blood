@@ -1,0 +1,84 @@
+/// The parameters of a query and of a form body, read strictly.
+namespace hyper.oauth
+
+const MAX_PARAMS: u64 = 64
+
+/// Decoded parameters. A name comes once, because two readers could each take another value.
+@derive(Eq, Show)
+pub struct Params { priv pairs: Vec<(str, str)> = [] }
+
+pub fn Params.new() -> Params { Params {} }
+
+/// Reads `a=1&b=2`. A name that comes twice is refused (RFC 6749 §3.1), except the ones in
+/// `repeatable`, such as `resource` (RFC 8707). A parameter without a value counts as left out.
+pub fn Params.parse(text: str, repeatable: Vec<str> = []) -> Params fails { Error } {
+    let out = Params.new()
+    if text.is_empty() { return out }
+    for part in text.split("&") {
+        if part.is_empty() { continue }
+        if out.pairs.len() >= MAX_PARAMS { fail invalid_request("too many parameters") }
+        let eq: u64 = part.find("=") ?? part.len()
+        let name = decoded(part[0..eq])?
+        let value = if eq < part.len() { decoded(part[eq + 1..])? } else { "" }
+        if out.pairs.any({ p => p.0 == name }) && !repeatable.contains(name) { fail invalid_request("a parameter comes twice") }
+        out.pairs.push((name, value))
+    }
+    out
+}
+
+priv fn decoded(text: str) -> str fails { Error } {
+    let out: str = ""
+    std.url.decode_component(text, mut out) catch { std.Malformed { .. } => fail invalid_request("a parameter is not encoded right") }
+    out
+}
+
+/// The form body of a request, or an error when its type is another one.
+pub fn Params.of_form(c: hyper.Ctx, repeatable: Vec<str> = []) -> Params fails { Error } {
+    let kind = std.text.ascii_lower_str(c.header("Content-Type") ?? "")
+    if kind.split(";")[0].trim() != "application/x-www-form-urlencoded" { fail invalid_request("the body is not a form") }
+    let text = std.bytes.to_str(c.req.body_bytes()) catch { std.Malformed { .. } => fail invalid_request("the body is not UTF-8") }
+    Params.parse(text, repeatable)?
+}
+
+/// The query of a request.
+pub fn Params.of_query(c: hyper.Ctx, repeatable: Vec<str> = []) -> Params fails { Error } {
+    let text = std.bytes.to_str(c.req.query()) catch { std.Malformed { .. } => fail invalid_request("the query is not UTF-8") }
+    Params.parse(text, repeatable)?
+}
+
+/// The value of `name`. An empty value is the same as none.
+pub fn Params.get(p: Params, name: str) -> Option<str> {
+    for (k, v) in p.pairs {
+        if k == name && !v.is_empty() { return .Some(v.clone()) }
+    }
+    .None
+}
+
+/// Every value of a name that may repeat.
+pub fn Params.all(p: Params, name: str) -> Vec<str> { [v.clone() for (k, v) in p.pairs if k == name && !v.is_empty()] }
+
+pub fn Params.need(p: Params, name: str) -> str fails { Error } { p.get(name) ?? fail invalid_request("$name is missing") }
+
+/// Adds a parameter, and nothing when `value` is empty.
+pub fn Params.add(mut p: Params, name: str, value: str) {
+    if !value.is_empty() { p.pairs.push((name.clone(), value.clone())) }
+}
+
+/// The text of a query or a form body.
+pub fn Params.encode(p: Params) -> str {
+    let out: str = ""
+    for (k, v) in p.pairs {
+        if !out.is_empty() { out.push("&") }
+        std.url.encode_form(mut out, k)
+        out.push("=")
+        std.url.encode_form(mut out, v)
+    }
+    out
+}
+
+/// `url` with the parameters in its query, behind the ones that it has.
+pub fn Params.onto(p: Params, url: str) -> str {
+    if p.pairs.is_empty() { return url.clone() }
+    let sep = if !url.contains("?") { "?" } else if url.ends_with("?") || url.ends_with("&") { "" } else { "&" }
+    "$url$sep${p.encode()}"
+}
