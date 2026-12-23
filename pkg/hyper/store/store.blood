@@ -1,0 +1,50 @@
+/// What plugins keep between requests: text under a key, for a time. One service, and a layer for
+/// each place that holds it.
+///
+///     provide { std.sys.Host, hyper.store.Memory(64 * 1024 * 1024) } { .. }
+///
+/// Every operation is atomic, also between processes when the layer is shared by them.
+/// A `ttl_ms` of `0` keeps the entry until it is deleted.
+/// A key is any text. Put a fixed word in front (`"session:$id"`), so that two plugins never share one.
+namespace hyper.store
+
+/// The store did not answer, or it refused the entry. A plugin that guards something refuses the request.
+@derive(hyper.Failure, Eq, Show)
+@hyper.Failure(status: 503, code: "store_unavailable", message: "The service is not ready. Try again.")
+pub struct Unavailable {
+    /// For the log. It never reaches the caller.
+    pub why: str,
+}
+
+pub shareable service Store {
+    fn get(key: str) -> Option<str> fails { Unavailable }
+    fn set(key: str, value: str, ttl_ms: u64) fails { Unavailable }
+    /// Writes only when the key is absent, and says whether it wrote.
+    fn add(key: str, value: str, ttl_ms: u64) -> bool fails { Unavailable }
+    /// Writes only when the entry is still `old` (`.None` for absent), and says whether it wrote.
+    fn swap(key: str, old: Option<str>, new: str, ttl_ms: u64) -> bool fails { Unavailable }
+    /// Adds `by` to a counter that starts at `0`, and gives the count and the milliseconds that it
+    /// has left (`0` when it never expires). Only the call that creates the counter sets its time.
+    /// An entry that is no number, or a count above `MAX_COUNT`, is refused.
+    fn incr(key: str, by: u64, ttl_ms: u64) -> (u64, u64) fails { Unavailable }
+    /// Says whether there was an entry.
+    fn delete(key: str) -> bool fails { Unavailable }
+}
+
+/// The largest count of [[Store.incr]], the same in every layer.
+pub const MAX_COUNT: u64 = 9_000_000_000_000_000
+
+/// The longest time to live, 100 years. A longer one is cut to it.
+pub const MAX_TTL_MS: u64 = 3_155_760_000_000
+
+priv fn count_of(text: str) -> u64 fails { Unavailable } {
+    try { std.num.parse_u64(text)? } catch {
+        _ => fail Unavailable { why: "the entry is not a counter" },
+    }
+}
+
+priv fn count_up(count: u64, by: u64) -> u64 fails { Unavailable } {
+    let next = count.checked_add(by) ?? (MAX_COUNT + 1)
+    if next > MAX_COUNT { fail Unavailable { why: "the counter is full" } }
+    next
+}

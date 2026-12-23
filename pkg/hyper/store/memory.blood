@@ -1,0 +1,103 @@
+/// The store in the memory of one process.
+namespace hyper.store
+
+const MS: u64 = 1_000_000
+const FOREVER: u64 = std.u64.MAX
+/// What an entry costs on top of its text, about.
+const ENTRY_BYTES: u64 = 160
+
+/// A key with its keyed hash, so that a caller who picks keys cannot make them collide.
+@derive(Eq)
+struct MemoryKey { hash: u64, text: str }
+impl std.Hash for MemoryKey { fn hash(k: MemoryKey) -> u64 { k.hash } }
+
+struct MemoryItem { text: str, until: u64 }
+
+struct MemoryState { items: cache.Cache<MemoryKey, MemoryItem>, key: std.crypto.SipKey, max_bytes: u64 }
+
+priv fn memory_state(max_bytes: u64) -> std.sync.Shared<std.sync.Mutex<MemoryState>> needs { std.sys.Random } fails { Unavailable } {
+    let key = try { std.crypto.SipKey.random()? } catch { e => fail Unavailable { why: "no random bytes: $e" } }
+    let items = try { cache.Cache.new<MemoryKey, MemoryItem>(cache.Config { max_weight: max_bytes })? } catch {
+        _ => fail Unavailable { why: "max_bytes must be more than 0" },
+    }
+    std.sync.Shared.new_mutex<MemoryState>(MemoryState { items, key, max_bytes })
+}
+
+priv fn memory_key(s: MemoryState, key: str) -> MemoryKey { MemoryKey { hash: s.key.hash13(key), text: key.clone() } }
+
+priv fn deadline(now: u64, ttl_ms: u64) -> u64 {
+    if ttl_ms == 0 { return FOREVER }
+    now.checked_add(std.num.min(ttl_ms, MAX_TTL_MS) * MS) ?? (FOREVER - 1)
+}
+
+priv fn memory_put(mut s: MemoryState, move key: MemoryKey, value: str, until: u64, now: u64) fails { Unavailable } {
+    let weight = key.text.len() + value.len() + ENTRY_BYTES
+    if weight > s.max_bytes { fail Unavailable { why: "the entry is larger than the store" } }
+    let _ = s.items.purge_expired(now)
+    let item = MemoryItem { text: value.clone(), until }
+    let _ = if until == FOREVER {
+        s.items.put_weighted_at(move key, move item, weight, now)
+    } else {
+        s.items.put_weighted_with_ttl(move key, move item, weight, until - now, now)
+    }
+}
+
+/// Holds at most about `max_bytes`. When it is full, it drops the entries that nobody used for the longest time.
+///
+/// The entries end with the process, and other processes do not see them.
+pub layer Memory(max_bytes: u64): Store needs { std.sys.Clock, std.sys.Random } fails { Unavailable } {
+    let state: std.sync.Shared<std.sync.Mutex<MemoryState>> = memory_state(max_bytes)?
+
+    fn get(key: str) -> Option<str> {
+        let now = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(state, { mut s =>
+            let k = memory_key(s, key)
+            match s.items.get_at(k, now) { .Some(i) => .Some(i.text.clone()), .None => .None }
+        })
+    }
+    fn set(key: str, value: str, ttl_ms: u64) fails { Unavailable } {
+        let now = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(state, { mut s =>
+            let k = memory_key(s, key)
+            memory_put(mut s, move k, value, deadline(now, ttl_ms), now)?
+        })
+    }
+    fn add(key: str, value: str, ttl_ms: u64) -> bool fails { Unavailable } {
+        let now = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(state, { mut s =>
+            let k = memory_key(s, key)
+            let free = !s.items.contains_at(k, now)
+            if free { memory_put(mut s, move k, value, deadline(now, ttl_ms), now)? }
+            free
+        })
+    }
+    fn swap(key: str, old: Option<str>, new: str, ttl_ms: u64) -> bool fails { Unavailable } {
+        let now = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(state, { mut s =>
+            let k = memory_key(s, key)
+            let same = match s.items.peek_at(k, now) { .Some(i) => old == .Some(i.text), .None => old is .None }
+            if same { memory_put(mut s, move k, new, deadline(now, ttl_ms), now)? }
+            same
+        })
+    }
+    fn incr(key: str, by: u64, ttl_ms: u64) -> (u64, u64) fails { Unavailable } {
+        let now = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(state, { mut s =>
+            let k = memory_key(s, key)
+            let (count, until) = match s.items.peek_at(k, now) {
+                .Some(i) => (count_of(i.text)?, i.until),
+                .None => (0u64, deadline(now, ttl_ms)),
+            }
+            let next = count_up(count, by)?
+            memory_put(mut s, move k, "$next", until, now)?
+            (next, if until == FOREVER { 0 } else { (until - now - 1) / MS + 1 })
+        })
+    }
+    fn delete(key: str) -> bool {
+        let now = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(state, { mut s =>
+            let k = memory_key(s, key)
+            s.items.remove_at(k, now).is_some()
+        })
+    }
+}

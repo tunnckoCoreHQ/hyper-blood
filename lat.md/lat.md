@@ -5,6 +5,7 @@ This vault says how hyper-blood is built and why: the reasons, the boundaries, a
 The documents for users are in [[docs/index.md]]. The glossary at [[docs/reference/glossary.md]] owns the terms.
 
 - [[overview]]: what hyper-blood is for, and its parts
+- [[store]]: what plugins keep between requests
 - [[development]]: the conventions, the checks, and the merge
 - [[website]]: the site, its previews, and its deploys
 - [[release]]: the changesets, the nightly, and the stable release
