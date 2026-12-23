@@ -1,0 +1,563 @@
+/// The Swift client: one file over Foundation, for the platforms of Apple and Linux.
+namespace hyper.client
+
+priv const SWIFT_RESERVED: str = "associatedtype class deinit enum extension fileprivate func import init inout internal let open operator private precedencegroup protocol public rethrows static struct subscript typealias var break case catch continue default defer do else fallthrough for guard if in repeat return throw switch where while Any as await false is nil self Self super throws true try actor async Type Protocol some any"
+priv const SWIFT_TYPES: str = "APIError Array Auth Bool Call Client ClientError Codable CodingKey CodingKeys Core Data Decodable Decoder Dictionary Double Encodable Encoder Equatable Error Float FoundationTransport HTTPURLResponse Int Issue JSONDecoder JSONEncoder JSONValue Key Optional Result Sendable Set String TimeInterval Transport UInt URL URLRequest URLSession Void"
+
+priv const SWIFT_RUNTIME: str = r#"
+/// One broken rule in the input.
+public struct Issue: Codable, Equatable, Sendable {
+    public var path: String
+    public var code: String
+    public var message: String
+
+    public init(path: String, code: String, message: String) {
+        self.path = path
+        self.code = code
+        self.message = message
+    }
+}
+
+/// A failure that the server answers with.
+public struct APIError: Error, Equatable, Sendable {
+    /// The stable name of a failure.
+    public let code: Code
+    public let status: Int
+    public let message: String
+    /// What the caller can do about it.
+    public let fix: String?
+    public let issues: [Issue]
+    public let body: Data
+}
+
+/// A failure that did not come from the server.
+public enum ClientError: Error, Equatable, Sendable {
+    /// An argument can't be sent. Nothing left the client.
+    case argument(String)
+    /// The answer is not what the spec says.
+    case response(status: Int, reason: String)
+}
+
+/// The credentials of the caller. Those that are set go with every request.
+public struct Auth: Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var bearer: String?
+    public var basic: (name: String, password: String)?
+    public var apiKey: String?
+    public var apiKeyHeader: String
+    public var cookies: [String: String]
+
+    public init(bearer: String? = nil, basic: (name: String, password: String)? = nil, apiKey: String? = nil, apiKeyHeader: String = "X-API-Key", cookies: [String: String] = [:]) {
+        self.bearer = bearer
+        self.basic = basic
+        self.apiKey = apiKey
+        self.apiKeyHeader = apiKeyHeader
+        self.cookies = cookies
+    }
+
+    public var description: String { "Auth(..)" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: []) }
+}
+
+/// Any JSON value. An integer keeps every digit.
+public enum JSONValue: Codable, Equatable, Sendable {
+    case null
+    case bool(Bool)
+    case int(Int64)
+    case uint(UInt64)
+    case double(Double)
+    case string(String)
+    case array([JSONValue])
+    case object([String: JSONValue])
+
+    public init(from decoder: any Decoder) throws {
+        let value = try decoder.singleValueContainer()
+        if value.decodeNil() {
+            self = .null
+        } else if let bool = try? value.decode(Bool.self) {
+            self = .bool(bool)
+        } else if let int = try? value.decode(Int64.self) {
+            self = .int(int)
+        } else if let uint = try? value.decode(UInt64.self) {
+            self = .uint(uint)
+        } else if let double = try? value.decode(Double.self) {
+            self = .double(double)
+        } else if let string = try? value.decode(String.self) {
+            self = .string(string)
+        } else if let array = try? value.decode([JSONValue].self) {
+            self = .array(array)
+        } else {
+            self = .object(try value.decode([String: JSONValue].self))
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var out = encoder.singleValueContainer()
+        switch self {
+        case .null: try out.encodeNil()
+        case .bool(let value): try out.encode(value)
+        case .int(let value): try out.encode(value)
+        case .uint(let value): try out.encode(value)
+        case .double(let value): try out.encode(value)
+        case .string(let value): try out.encode(value)
+        case .array(let value): try out.encode(value)
+        case .object(let value): try out.encode(value)
+        }
+    }
+}
+
+/// Sends a request. Write one for tests, or for another HTTP library.
+public protocol Transport: Sendable {
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
+}
+
+/// The transport over `URLSession`. It follows no redirect, so the credentials never reach another host.
+public final class FoundationTransport: Transport {
+    private let session: URLSession
+
+    public init() {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieStorage = nil
+        session = URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
+    }
+
+    deinit {
+        session.finishTasksAndInvalidate()
+    }
+
+    public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let task = Running()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                task.start(
+                    session.dataTask(with: request) { data, response, error in
+                        if let response = response as? HTTPURLResponse {
+                            continuation.resume(returning: (data ?? Data(), response))
+                        } else {
+                            continuation.resume(throwing: error ?? URLError(.badServerResponse))
+                        }
+                    })
+            }
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+        func urlSession(
+            _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+            completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            completionHandler(nil)
+        }
+    }
+
+    /// A request that may be cancelled before it starts.
+    private final class Running: @unchecked Sendable {
+        private let lock = NSLock()
+        private var task: URLSessionDataTask?
+        private var cancelled = false
+
+        func start(_ task: URLSessionDataTask) {
+            lock.lock()
+            defer { lock.unlock() }
+            self.task = task
+            task.resume()
+            if cancelled { task.cancel() }
+        }
+
+        func cancel() {
+            lock.lock()
+            defer { lock.unlock() }
+            cancelled = true
+            task?.cancel()
+        }
+    }
+}
+
+private struct Key: CodingKey {
+    let stringValue: String
+    var intValue: Int? { nil }
+
+    init(_ name: String) { stringValue = name }
+    init?(stringValue: String) { self.init(stringValue) }
+    init?(intValue: Int) { nil }
+}
+
+struct Call {
+    let method: String
+    var path = ""
+    var query: [(String, String)] = []
+    var headers: [(String, String)] = []
+    var cookies: [(String, String)] = []
+    var body: Data?
+    var media: String?
+
+    init(_ method: String) { self.method = method }
+
+    /// Adds one segment of the path. A URL drops "." and "..", so they would reach another operation.
+    mutating func segment(_ value: some Encodable) throws {
+        let text = try Core.text(value) ?? ""
+        if ["", ".", ".."].contains(text) { throw ClientError.argument("a path parameter can't be \"\(text)\"") }
+        path += Core.escape(text)
+    }
+
+    /// Adds the rest of the path, which keeps its slashes.
+    mutating func rest(_ value: String) throws {
+        for (i, part) in value.split(separator: "/", omittingEmptySubsequences: false).enumerated() {
+            if i > 0 { path += "/" }
+            try segment(String(part))
+        }
+    }
+}
+
+struct Core: Sendable {
+    let baseURL: String
+    let headers: [String: String]
+    let timeout: TimeInterval
+    let transport: any Transport
+    let auth: @Sendable () async throws -> Auth
+
+    /// A value outside JSON: a string stays as it is, and nil is nothing.
+    static func text(_ value: some Encodable) throws -> String? {
+        let data = try JSONEncoder().encode([value])
+        let list = try JSONDecoder().decode([JSONValue].self, from: data)
+        switch list[0] {
+        case .null: return nil
+        case .string(let text): return text
+        case .bool(let bool): return String(bool)
+        case .int(let int): return String(int)
+        case .uint(let uint): return String(uint)
+        case .double(let double): return String(double)
+        case .array, .object: return String(decoding: data.dropFirst().dropLast(), as: UTF8.self)
+        }
+    }
+
+    static func add(_ to: inout [(String, String)], _ name: String, _ value: some Encodable) throws {
+        if let text = try text(value) { to.append((name, text)) }
+    }
+
+    /// A list repeats its key.
+    static func addAll(_ to: inout [(String, String)], _ name: String, _ values: [some Encodable]?) throws {
+        for value in values ?? [] { try add(&to, name, value) }
+    }
+
+    static func escape(_ text: String) -> String {
+        let plain = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~".utf8)
+        return text.utf8.map { plain.contains($0) ? String(UnicodeScalar($0)) : "%" + ($0 < 16 ? "0" : "") + String($0, radix: 16, uppercase: true) }.joined()
+    }
+
+    static func pairs(_ pairs: [(String, String)]) -> String {
+        pairs.map { "\(escape($0.0))=\(escape($0.1))" }.joined(separator: "&")
+    }
+
+    func send(_ call: Call) async throws -> (Data, HTTPURLResponse) {
+        var base = baseURL
+        while base.hasSuffix("/") { base.removeLast() }
+        guard let url = URL(string: base + call.path + (call.query.isEmpty ? "" : "?" + Core.pairs(call.query))) else {
+            throw ClientError.argument("the base URL is not a URL")
+        }
+        // Foundation on Linux cuts a part of a second off, so the client keeps the time by itself.
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout.rounded(.up) + 1)
+        request.httpMethod = call.method
+        request.httpShouldHandleCookies = false
+        request.httpBody = call.body
+
+        let auth = try await auth()
+        var all = headers.map { ($0.key, $0.value) }
+        if let basic = auth.basic { all.append(("Authorization", "Basic " + Data("\(basic.name):\(basic.password)".utf8).base64EncodedString())) }
+        if let bearer = auth.bearer { all.append(("Authorization", "Bearer \(bearer)")) }
+        if let key = auth.apiKey { all.append((auth.apiKeyHeader, key)) }
+        if let media = call.media { all.append(("Content-Type", media)) }
+        all += call.headers
+        let cookies = auth.cookies.merging(call.cookies) { $1 }
+        for (name, value) in cookies where value.utf8.contains(where: { $0 <= 32 || $0 == 127 || ";,\"\\".utf8.contains($0) }) {
+            throw ClientError.argument("the cookie \(name) has a character that a cookie can't hold")
+        }
+        if !cookies.isEmpty { all.append(("Cookie", cookies.map { "\($0.key)=\($0.value)" }.joined(separator: "; "))) }
+        for (name, value) in all {
+            if value.utf8.contains(where: { $0 == 13 || $0 == 10 || $0 == 0 }) { throw ClientError.argument("the header \(name) has a line break") }
+            request.setValue(value, forHTTPHeaderField: name)
+        }
+
+        let (data, response) = try await answer(request)
+        if !(200..<400).contains(response.statusCode) { throw failure(data, response.statusCode) }
+        return (data, response)
+    }
+
+    private func answer(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let (transport, timeout) = (transport, timeout)
+        return try await withThrowingTaskGroup(of: (Data, HTTPURLResponse).self) { group in
+            group.addTask { try await transport.send(request) }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(max(timeout, 0) * 1_000_000_000))
+                throw URLError(.timedOut)
+            }
+            defer { group.cancelAll() }
+            guard let first = try await group.next() else { throw URLError(.unknown) }
+            return first
+        }
+    }
+
+    func json<T: Decodable>(_ call: Call, as type: T.Type = T.self) async throws -> T {
+        let (data, response) = try await send(call)
+        do {
+            return try JSONDecoder().decode(T.self, from: data)
+        } catch {
+            throw ClientError.response(status: response.statusCode, reason: "\(error)")
+        }
+    }
+
+    private struct Problem: Decodable {
+        var title: String?
+        var detail: String?
+        var code: String?
+        var fix: String?
+        var issues: [Issue]?
+    }
+
+    private func failure(_ data: Data, _ status: Int) -> APIError {
+        // The body of an error page is not JSON. The status still says what happened.
+        let problem = (try? JSONDecoder().decode(Problem.self, from: data)) ?? Problem()
+        return APIError(
+            code: APIError.Code(problem.code ?? "unknown"), status: status, message: problem.detail ?? problem.title ?? "HTTP \(status)",
+            fix: problem.fix, issues: problem.issues ?? [], body: data)
+    }
+}
+"#
+
+priv fn swift_type(p: Plan, ty: hyper.Type) -> str {
+    match ty {
+        .Any => "JSONValue",
+        .Nothing => "Void",
+        .Bool => "Bool",
+        .Int { bits, signed } => "${if signed { "" } else { "U" }}Int$bits",
+        .Float { bits } => if bits == 32 { "Float" } else { "Double" },
+        .Text => "String",
+        .Bytes => "Data",
+        .List { item } => "[${swift_type(p, std.Box.get(item))}]",
+        .Dict { value } => "[String: ${swift_type(p, std.Box.get(value))}]",
+        .Maybe { inner } => "${swift_type(p, std.Box.get(inner))}?",
+        .Ref { name } => p.type_id(name),
+    }
+}
+
+/// `text` as a Swift literal, where `\u` needs braces.
+priv fn swift_lit(text: str) -> str { lit(text).replace("\\u00", "\\u{00").replace("\\b", "\\u{8}").replace("\\f", "\\u{c}") }
+
+priv fn swift_doc(mut c: Code, text: str) { if !text.trim().is_empty() { c.lines("/// ", "/// ", text) } }
+
+priv fn swift_struct(p: Plan, mut c: Code, id: str, doc: str, fields: Vec<PlanField>) {
+    c.line("")
+    swift_doc(mut c, doc)
+    c.open("public struct $id: Codable, Equatable, Sendable {")
+    for f in fields {
+        swift_doc(mut c, f.doc)
+        c.line("public var ${f.id}: ${swift_type(p, f.ty)}${if f.optional { "?" } else { "" }}")
+    }
+    c.line("")
+    let order: Vec<PlanField> = [f.clone() for f in fields if !f.optional]
+    for f in fields { if f.optional { order.push(f.clone()) } }
+    let params = ["${f.id}: ${swift_type(p, f.ty)}${if f.optional { "? = nil" } else { "" }}" for f in order]
+    c.open("public init(${std.text.join(params, ", ")}) {")
+    for f in fields { c.line("self.${f.id} = ${f.id}") }
+    c.close("}")
+    if fields.any({ f => f.id != f.wire }) {
+        c.line("")
+        c.open("private enum CodingKeys: String, CodingKey {")
+        for f in fields { c.line("case ${f.id} = ${swift_lit(f.wire)}") }
+        c.close("}")
+    }
+    c.close("}")
+}
+
+priv fn swift_declare(p: Plan, mut c: Code, t: PlanType) {
+    match t.shape {
+        .Object { fields } => swift_struct(p, mut c, t.id, t.doc, fields),
+        .Choice { values } => {
+            c.line("")
+            swift_doc(mut c, t.doc)
+            c.open("public enum ${t.id}: String, Codable, CaseIterable, Sendable {")
+            for v in values {
+                swift_doc(mut c, v.doc)
+                c.line("case ${v.id} = ${swift_lit(v.wire)}")
+            }
+            c.close("}")
+        },
+        .Union { tag, variants } => {
+            for v in variants { if v.fields.len() > 0 { swift_struct(p, mut c, v.type_id, v.doc, v.fields) } }
+            c.line("")
+            swift_doc(mut c, t.doc)
+            c.open("public enum ${t.id}: Codable, Equatable, Sendable {")
+            for v in variants {
+                swift_doc(mut c, v.doc)
+                c.line(if v.fields.len() == 0 { "case ${v.id}" } else { "case ${v.id}(${v.type_id})" })
+            }
+            c.line("")
+            c.open("public init(from decoder: any Decoder) throws {")
+            if !tag.is_empty() {
+                c.line("let name = try decoder.container(keyedBy: Key.self).decode(String.self, forKey: Key(${swift_lit(tag)}))")
+                c.line("switch name {")
+                for v in variants { c.line("case ${swift_lit(v.wire)}: self = .${v.id}${if v.fields.len() == 0 { "" } else { "(try ${v.type_id}(from: decoder))" }}") }
+                c.line("default: throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: \"${t.id} has no such variant: \\(name)\"))")
+                c.line("}")
+            } else {
+                if variants.any({ v => v.fields.len() == 0 }) {
+                    c.open("if let name = try? decoder.singleValueContainer().decode(String.self) {")
+                    c.line("switch name {")
+                    for v in variants { if v.fields.len() == 0 { c.line("case ${swift_lit(v.wire)}: self = .${v.id}") } }
+                    c.line("default: throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: \"${t.id} has no such variant: \\(name)\"))")
+                    c.line("}")
+                    c.line("return")
+                    c.close("}")
+                }
+                if variants.any({ v => v.fields.len() > 0 }) {
+                    c.line("let object = try decoder.container(keyedBy: Key.self)")
+                    for v in variants {
+                        if v.fields.len() == 0 { continue }
+                        c.open("if object.contains(Key(${swift_lit(v.wire)})) {")
+                        c.line("self = .${v.id}(try object.decode(${v.type_id}.self, forKey: Key(${swift_lit(v.wire)})))")
+                        c.line("return")
+                        c.close("}")
+                    }
+                }
+                c.line("throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: \"${t.id} has no such variant\"))")
+            }
+            c.close("}")
+            c.line("")
+            c.open("public func encode(to encoder: any Encoder) throws {")
+            c.line("switch self {")
+            for v in variants {
+                c.line(if v.fields.len() == 0 { "case .${v.id}:" } else { "case .${v.id}(let value):" })
+                c.depth += 1
+                if tag.is_empty() && v.fields.len() == 0 {
+                    c.line("var out = encoder.singleValueContainer()")
+                    c.line("try out.encode(${swift_lit(v.wire)})")
+                } else {
+                    c.line("var out = encoder.container(keyedBy: Key.self)")
+                    if tag.is_empty() { c.line("try out.encode(value, forKey: Key(${swift_lit(v.wire)}))") } else {
+                        c.line("try out.encode(${swift_lit(v.wire)}, forKey: Key(${swift_lit(tag)}))")
+                        if v.fields.len() > 0 { c.line("try value.encode(to: encoder)") }
+                    }
+                }
+                c.depth -= 1
+            }
+            c.line("}")
+            c.close("}")
+            c.close("}")
+        },
+    }
+}
+
+priv fn swift_method(p: Plan, mut c: Code, op: PlanOp) {
+    let docs: Vec<str> = [op.doc.clone()]
+    let args = ["- Parameter ${a.id}: ${a.doc.replace("\n", " ")}" for a in op.args if !a.doc.is_empty()]
+    if args.len() > 0 { docs.push(std.text.join(args, "\n")) }
+    if op.failures.len() > 0 { docs.push("- Throws: ``APIError`` with the code ${std.text.join(["`${f.id}`" for f in op.failures], ", ")}.") }
+    c.line("")
+    swift_doc(mut c, std.text.join(docs, "\n\n"))
+    if op.deprecated { c.line("@available(*, deprecated, message: \"The API marks this operation as deprecated.\")") }
+    let params = ["${a.id}: ${swift_type(p, a.ty)}${if a.optional { "? = nil" } else { "" }}" for a in op.args]
+    let result = match op.reply { "" => "", "*/*" => " -> (Data, HTTPURLResponse)", _ => " -> ${swift_type(p, op.reply_ty)}" }
+    c.open("public func ${op.id}(${std.text.join(params, ", ")}) async throws$result {")
+    c.line("var call = Call(${lit(op.method)})")
+    for part in op.parts {
+        match part {
+            .Text { text } => c.line("call.path += ${swift_lit(text)}"),
+            .Arg { id, rest } => c.line("try call.${if rest { "rest" } else { "segment" }}($id)"),
+        }
+    }
+    for a in op.args {
+        let add = if a.ty is .List { .. } { "try Core.addAll" } else { "try Core.add" }
+        match a.place {
+            .Query => c.line("$add(&call.query, ${swift_lit(a.wire)}, ${a.id})"),
+            .Header => c.line("$add(&call.headers, ${swift_lit(a.wire)}, ${a.id})"),
+            .Cookie => c.line("$add(&call.cookies, ${swift_lit(a.wire)}, ${a.id})"),
+            .Path => (),
+            .Body => {
+                match op.body {
+                    "application/json" => c.line("call.body = try JSONEncoder().encode(${a.id})"),
+                    "application/x-www-form-urlencoded" => {
+                        c.line("var form: [(String, String)] = []")
+                        if a.ty is .Ref { name } && p.shape_of(name) is .Some(s) && s is .Object { fields } {
+                            for f in fields { c.line("${if f.ty is .List { .. } { "try Core.addAll" } else { "try Core.add" }}(&form, ${swift_lit(f.wire)}, ${a.id}.${f.id})") }
+                        }
+                        c.line("call.body = Data(Core.pairs(form).utf8)")
+                    },
+                    _ => c.line("call.body = ${a.id}"),
+                }
+                c.line("call.media = ${lit(op.body)}")
+            },
+        }
+    }
+    c.line(match op.reply {
+        "" => "_ = try await core.send(call)",
+        "*/*" => "return try await core.send(call)",
+        "text/plain" => "return String(decoding: try await core.send(call).0, as: UTF8.self)",
+        "application/octet-stream" => "return try await core.send(call).0",
+        _ => "return try await core.json(call)",
+    })
+    c.close("}")
+}
+
+/// One file, `<Package>.swift`, for Swift 5.10 or later.
+pub fn swift(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
+    let p = plan(spec, options, Style {
+        values: "camelCase", reserved: SWIFT_RESERVED, types_taken: SWIFT_TYPES, args_taken: "call core form", methods_taken: "core",
+        fields_taken: "hashValue description", failure: "", failures_apart: "unknown",
+    })
+    let c = Code {}
+    c.lines("// ", "// ", std.text.join([x.clone() for x in [p.banner(), p.description.clone()] if !x.is_empty()], "\n\n"))
+    c.line("")
+    c.line("import Foundation")
+    c.line("")
+    c.line("#if canImport(FoundationNetworking)")
+    c.line("@preconcurrency import FoundationNetworking")
+    c.line("#endif")
+    c.block(SWIFT_RUNTIME)
+    c.line("")
+    c.open("extension APIError {")
+    c.open("public enum Code: Equatable, Sendable {")
+    for f in p.failures {
+        swift_doc(mut c, std.text.join([x.clone() for x in [f.message.clone(), f.fix.clone()] if !x.is_empty()], " "))
+        c.line("case ${f.id}")
+    }
+    c.line("/// A code that the spec does not name.")
+    c.line("case unknown(String)")
+    c.line("")
+    c.open("init(_ name: String) {")
+    c.line("switch name {")
+    for f in p.failures { c.line("case ${swift_lit(f.code)}: self = .${f.id}") }
+    c.line("default: self = .unknown(name)")
+    c.line("}")
+    c.close("}")
+    c.close("}")
+    c.close("}")
+    for t in p.types { swift_declare(p, mut c, t) }
+    for g in p.groups {
+        c.line("")
+        c.line("/// The operations of ${g.name}.")
+        c.open("public struct ${g.type_id}: Sendable {")
+        c.line("let core: Core")
+        for op in g.ops { swift_method(p, mut c, op) }
+        c.close("}")
+    }
+    c.line("")
+    c.line("/// Every operation of ${p.title}, grouped by API.")
+    c.open("public struct Client: Sendable {")
+    for g in p.groups { c.line("public let ${g.id}: ${g.type_id}") }
+    c.line("")
+    c.line("/// - Parameter timeout: The seconds until a request gives up.")
+    c.line("/// - Parameter auth: Asked before each request, so the credentials may change.")
+    c.open("public init(")
+    c.line("baseURL: String${if p.base_url.is_empty() { "" } else { " = ${swift_lit(p.base_url)}" }}, headers: [String: String] = [:], timeout: TimeInterval = 30, transport: any Transport = FoundationTransport(),")
+    c.line("auth: @escaping @Sendable () async throws -> Auth = { Auth() }")
+    c.close(") {")
+    c.depth += 1
+    c.line("let core = Core(baseURL: baseURL, headers: headers, timeout: timeout, transport: transport, auth: auth)")
+    for g in p.groups { c.line("${g.id} = ${g.type_id}(core: core)") }
+    c.close("}")
+    c.close("}")
+    [File { path: "${hyper.internal.apply_case(p.package, "PascalCase")}.swift", text: c.text }]
+}

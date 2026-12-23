@@ -1,0 +1,546 @@
+/// The Java client: one file over `java.net.http` and Jackson.
+namespace hyper.client
+
+priv const JAVA_RESERVED: str = "abstract assert boolean break byte case catch char class const continue default do double else enum extends final finally float for goto if implements import instanceof int interface long native new package private protected public return short static strictfp super switch synchronized this throw throws transient try void volatile while true false null var record yield sealed permits"
+priv const JAVA_TYPES: str = "ApiException Auth Base64 BigInteger Boolean Builder Byte Call Character Core Double Duration Exception Float HttpClient HttpRequest HttpResponse IOException Integer Issue Iterable JsonNode JsonCreator JsonProperty List Long Map Math Object Override Record Request Response RuntimeException Short String StringBuilder Supplier System Thread Throwable Transport URI Void"
+
+priv const JAVA_RUNTIME: str = r#"
+    /** One broken rule in the input. */
+    public record Issue(@JsonProperty("path") String path, @JsonProperty("code") String code, @JsonProperty("message") String message) {}
+
+    /** Every failure that the server answers with. Each code has a subclass. */
+    public static class ApiException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+        private final int status;
+        private final String code;
+        private final String fix;
+        private final transient List<Issue> issues;
+        private final String body;
+
+        public ApiException(int status, String code, String message, String fix, List<Issue> issues, String body) {
+            super(message);
+            this.status = status;
+            this.code = code;
+            this.fix = fix;
+            this.issues = issues;
+            this.body = body;
+        }
+
+        public int status() {
+            return status;
+        }
+
+        /** The stable name of the failure, or {@code unknown}. */
+        public String code() {
+            return code;
+        }
+
+        /** What the caller can do about it, or null. */
+        public String fix() {
+            return fix;
+        }
+
+        public List<Issue> issues() {
+            return issues;
+        }
+
+        public String body() {
+            return body;
+        }
+    }
+
+    /**
+     * The credentials of the caller. Those that are not null go with every request.
+     *
+     * @param apiKeyHeader the header of the key, such as {@code X-API-Key}
+     */
+    public record Auth(String bearer, String username, String password, String apiKeyHeader, String apiKey, Map<String, String> cookies) {
+        public static final Auth NONE = new Auth(null, null, null, null, null, Map.of());
+
+        public static Auth bearer(String token) {
+            return new Auth(token, null, null, null, null, Map.of());
+        }
+
+        public static Auth basic(String username, String password) {
+            return new Auth(null, username, password, null, null, Map.of());
+        }
+
+        public static Auth apiKey(String key) {
+            return new Auth(null, null, null, "X-API-Key", key, Map.of());
+        }
+
+        public static Auth cookies(Map<String, String> cookies) {
+            return new Auth(null, null, null, null, null, cookies);
+        }
+
+        @Override
+        public String toString() {
+            return "Auth[]";
+        }
+    }
+
+    /** What a transport sends. The body is null when there is none, and the timeout for no limit. */
+    public record Request(String method, String url, Map<String, String> headers, byte[] body, Duration timeout) {}
+
+    /** What a transport gives back. The names of the headers are in lower case. */
+    public record Response(int status, Map<String, String> headers, byte[] body) {
+        public String text() {
+            return new String(body, StandardCharsets.UTF_8);
+        }
+    }
+
+    /** Sends a request. Write one for tests, or for another HTTP library. */
+    @FunctionalInterface
+    public interface Transport {
+        Response send(Request request) throws IOException, InterruptedException;
+
+        /** The transport over {@code java.net.http}. A client that follows no redirect keeps the credentials with their host. */
+        static Transport of(HttpClient client) {
+            return request -> {
+                var publisher = request.body() == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofByteArray(request.body());
+                var wire = HttpRequest.newBuilder(URI.create(request.url())).method(request.method(), publisher);
+                request.headers().forEach(wire::header);
+                if (request.timeout() != null) {
+                    wire.timeout(request.timeout());
+                }
+                var reply = client.send(wire.build(), HttpResponse.BodyHandlers.ofByteArray());
+                var headers = new HashMap<String, String>();
+                reply.headers().map().forEach((name, values) -> headers.put(name.toLowerCase(Locale.ROOT), String.join(", ", values)));
+                return new Response(reply.statusCode(), headers, reply.body());
+            };
+        }
+    }
+
+    private static final ObjectMapper JSON = JsonMapper.builder()
+            .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+            .enable(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
+            .build();
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private record Problem(
+            @JsonProperty("title") String title,
+            @JsonProperty("detail") String detail,
+            @JsonProperty("code") String code,
+            @JsonProperty("fix") String fix,
+            @JsonProperty("issues") List<Issue> issues) {}
+
+    private static final class Call {
+        final String method;
+        final String path;
+        final List<String[]> query = new ArrayList<>();
+        final List<String[]> headers = new ArrayList<>();
+        final List<String[]> cookies = new ArrayList<>();
+        byte[] body;
+        String media;
+
+        Call(String method, String path) {
+            this.method = method;
+            this.path = path;
+        }
+
+        void json(Object value, TypeReference<?> type) {
+            try {
+                body = JSON.writerFor(type).writeValueAsBytes(value);
+            } catch (JsonProcessingException error) {
+                throw new IllegalArgumentException(error);
+            }
+        }
+    }
+
+    /** A value outside JSON: a string stays as it is. */
+    private static String text(Object value) {
+        JsonNode node = JSON.valueToTree(value);
+        return node.isTextual() ? node.textValue() : node.toString();
+    }
+
+    /** A list repeats its key, and null is nothing. */
+    private static void add(List<String[]> to, String name, Object value) {
+        if (value instanceof List<?> list) {
+            list.forEach(item -> add(to, name, item));
+        } else if (value != null) {
+            to.add(new String[] {name, text(value)});
+        }
+    }
+
+    private static String escape(String text) {
+        return URLEncoder.encode(text, StandardCharsets.UTF_8).replace("+", "%20").replace("*", "%2A").replace("%7E", "~");
+    }
+
+    private static String pairs(List<String[]> pairs) {
+        return pairs.stream().map(pair -> escape(pair[0]) + "=" + escape(pair[1])).collect(Collectors.joining("&"));
+    }
+
+    /** One segment of a path. A URL drops "." and "..", so they would reach another operation. */
+    private static String segment(Object value) {
+        var text = text(value);
+        if (text.isEmpty() || text.equals(".") || text.equals("..")) {
+            throw new IllegalArgumentException("a path parameter can't be \"" + text + "\"");
+        }
+        return escape(text);
+    }
+
+    /** The rest of a path, which keeps its slashes. */
+    private static String rest(String value) {
+        return Arrays.stream(value.split("/", -1)).map(part -> segment(part)).collect(Collectors.joining("/"));
+    }
+
+    private Response send(Call call) throws IOException, InterruptedException {
+        var auth = this.auth.get();
+        var headers = new TreeMap<String, String>(String.CASE_INSENSITIVE_ORDER);
+        headers.putAll(this.headers);
+        if (auth.username() != null) {
+            var pair = (auth.username() + ":" + auth.password()).getBytes(StandardCharsets.UTF_8);
+            headers.put("Authorization", "Basic " + Base64.getEncoder().encodeToString(pair));
+        }
+        if (auth.bearer() != null) {
+            headers.put("Authorization", "Bearer " + auth.bearer());
+        }
+        if (auth.apiKey() != null) {
+            headers.put(auth.apiKeyHeader(), auth.apiKey());
+        }
+        if (call.media != null) {
+            headers.put("Content-Type", call.media);
+        }
+        call.headers.forEach(pair -> headers.put(pair[0], pair[1]));
+        var cookies = new LinkedHashMap<>(auth.cookies());
+        call.cookies.forEach(pair -> cookies.put(pair[0], pair[1]));
+        cookies.forEach((name, value) -> {
+            if (value.chars().anyMatch(c -> c <= ' ' || c == 127 || ";,\"\\".indexOf(c) >= 0)) {
+                throw new IllegalArgumentException("the cookie " + name + " has a character that a cookie can't hold");
+            }
+        });
+        if (!cookies.isEmpty()) {
+            headers.put("Cookie", cookies.entrySet().stream().map(pair -> pair.getKey() + "=" + pair.getValue()).collect(Collectors.joining("; ")));
+        }
+        headers.forEach((name, value) -> {
+            if (value.chars().anyMatch(c -> c == '\r' || c == '\n' || c == 0)) {
+                throw new IllegalArgumentException("the header " + name + " has a line break");
+            }
+        });
+
+        var url = baseUrl.replaceAll("/+$", "") + call.path + (call.query.isEmpty() ? "" : "?" + pairs(call.query));
+        var reply = transport.send(new Request(call.method, url, headers, call.body, timeout));
+        if (reply.status() < 200 || reply.status() >= 400) {
+            throw failure(reply);
+        }
+        return reply;
+    }
+
+    private <T> T read(Call call, TypeReference<T> type) throws IOException, InterruptedException {
+        var reply = send(call);
+        try {
+            return JSON.readValue(reply.body(), type);
+        } catch (JsonProcessingException error) {
+            throw new ApiException(reply.status(), "invalid_response", "the answer is not what the spec says: " + error.getOriginalMessage(), null, List.of(), reply.text());
+        }
+    }
+
+    private static ApiException failure(Response reply) {
+        var problem = new Problem(null, null, null, null, null);
+        try {
+            problem = JSON.readValue(reply.body(), Problem.class);
+        } catch (IOException error) {
+            // The body of an error page is not JSON. The status still says what happened.
+        }
+        var message = problem.detail() != null ? problem.detail() : problem.title() != null ? problem.title() : "HTTP " + reply.status();
+        var code = problem.code() != null ? problem.code() : "unknown";
+        var issues = problem.issues() != null ? problem.issues() : List.<Issue>of();
+        return make(reply.status(), code, message, problem.fix(), issues, reply.text());
+    }
+"#
+
+/// `boxed` is for a type argument and for a value that may be null.
+priv fn java_type(p: Plan, ty: hyper.Type, boxed: bool) -> str {
+    match ty {
+        .Any => "JsonNode",
+        .Nothing => "void",
+        .Bool => if boxed { "Boolean" } else { "boolean" },
+        // Java has no unsigned integers, so each one takes the next larger type.
+        .Int { bits, signed } => if bits == 64 && !signed { "BigInteger" } else if bits == 64 || (bits == 32 && !signed) { if boxed { "Long" } else { "long" } } else if boxed { "Integer" } else { "int" },
+        .Float { .. } => if boxed { "Double" } else { "double" },
+        .Text => "String",
+        .Bytes => "byte[]",
+        .List { item } => "List<${java_type(p, std.Box.get(item), true)}>",
+        .Dict { value } => "Map<String, ${java_type(p, std.Box.get(value), true)}>",
+        .Maybe { inner } => java_type(p, std.Box.get(inner), true),
+        .Ref { name } => p.type_id(name),
+    }
+}
+
+priv fn java_doc(mut c: Code, text: str) {
+    c.doc(text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\\u", "&#92;u").replace("{", "&#123;").replace("\n@", "\n &#64;"))
+}
+
+priv fn java_record(p: Plan, mut c: Code, id: str, of: str, doc: str, fields: Vec<PlanField>, tag: str) {
+    c.line("")
+    let docs = ["@param ${f.id} ${f.doc.replace("\n", " ").replace("<", "&lt;").replace("&", "&amp;")}" for f in fields if !f.doc.is_empty()]
+    c.doc(std.text.join([x.clone() for x in [doc.replace("&", "&amp;").replace("<", "&lt;"), std.text.join(docs, "\n")] if !x.is_empty()], "\n\n").replace("\\u", "&#92;u"))
+    let order: Vec<PlanField> = [f.clone() for f in fields if !f.optional]
+    let need: u64 = order.len()
+    for f in fields { if f.optional { order.push(f.clone()) } }
+    if !of.is_empty() && tag.is_empty() { c.line("@JsonDeserialize(using = JsonDeserializer.None.class)") }
+    let tail = if of.is_empty() { "" } else { " implements $of" }
+    if fields.len() == 0 { c.line("public record $id()$tail {}"); return }
+    c.open("public record $id(")
+    for i in 0..order.len() {
+        let f = order[i]
+        let attrs = if f.optional { "@JsonInclude(JsonInclude.Include.NON_NULL) @JsonProperty(${lit(f.wire)})" } else { "@JsonProperty(value = ${lit(f.wire)}, required = true)" }
+        c.line("$attrs ${java_type(p, f.ty, f.optional)} ${f.id}${if i + 1 < order.len() { "," } else { "" }}")
+    }
+    c.close(")$tail {")
+    c.depth += 1
+    c.line("@JsonCreator")
+    c.line("public $id {}")
+    if need < order.len() {
+        c.line("")
+        c.line("/** The fields that can be left out are null. */")
+        let params = ["${java_type(p, order[i].ty, false)} ${order[i].id}" for i in 0..need]
+        c.open("public $id(${std.text.join(params, ", ")}) {")
+        c.line("this(${std.text.join([if i < need { order[i].id.clone() } else { "null" } for i in 0..order.len()], ", ")});")
+        c.close("}")
+    }
+    for i in 0..order.len() {
+        let f = order[i]
+        c.line("")
+        c.open("public $id with${hyper.internal.apply_case(f.id, "PascalCase")}(${java_type(p, f.ty, f.optional)} ${f.id}) {")
+        c.line("return new $id(${std.text.join([x.id.clone() for x in order], ", ")});")
+        c.close("}")
+    }
+    c.close("}")
+}
+
+priv fn java_declare(p: Plan, mut c: Code, t: PlanType) {
+    match t.shape {
+        .Object { fields } => java_record(p, mut c, t.id, "", t.doc, fields, ""),
+        .Choice { values } => {
+            c.line("")
+            java_doc(mut c, t.doc)
+            c.open("public enum ${t.id} {")
+            for i in 0..values.len() {
+                java_doc(mut c, values[i].doc)
+                c.line("@JsonProperty(${lit(values[i].wire)})")
+                c.line("${values[i].id}${if i + 1 < values.len() { "," } else { "" }}")
+            }
+            c.close("}")
+        },
+        .Union { tag, variants } => {
+            let names = std.text.join([v.type_id.clone() for v in variants], ", ")
+            c.line("")
+            java_doc(mut c, t.doc)
+            if !tag.is_empty() {
+                c.line("@JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = ${lit(tag)})")
+                c.open("@JsonSubTypes({")
+                for i in 0..variants.len() { c.line("@JsonSubTypes.Type(value = ${variants[i].type_id}.class, name = ${lit(variants[i].wire)})${if i + 1 < variants.len() { "," } else { "" }}") }
+                c.close("})")
+                c.line("public sealed interface ${t.id} permits $names {}")
+            } else {
+                c.line("@JsonSerialize(using = ${t.id}Writer.class)")
+                c.line("@JsonDeserialize(using = ${t.id}Reader.class)")
+                c.line("public sealed interface ${t.id} permits $names {}")
+                c.line("")
+                c.open("static final class ${t.id}Writer extends JsonSerializer<${t.id}> {")
+                c.line("@Override")
+                c.open("public void serialize(${t.id} value, JsonGenerator out, SerializerProvider provider) throws IOException {")
+                for v in variants {
+                    c.open("if (value instanceof ${v.type_id}${if v.fields.len() == 0 { "" } else { " it" }}) {")
+                    if v.fields.len() == 0 { c.line("out.writeString(${lit(v.wire)});") } else {
+                        c.line("out.writeStartObject();")
+                        c.line("out.writeObjectFieldStart(${lit(v.wire)});")
+                        for f in v.fields {
+                            if f.optional { c.open("if (it.${f.id}() != null) {") }
+                            c.line("provider.defaultSerializeField(${lit(f.wire)}, it.${f.id}(), out);")
+                            if f.optional { c.close("}") }
+                        }
+                        c.line("out.writeEndObject();")
+                        c.line("out.writeEndObject();")
+                    }
+                    c.close("}")
+                }
+                c.close("}")
+                c.close("}")
+                c.line("")
+                c.open("static final class ${t.id}Reader extends JsonDeserializer<${t.id}> {")
+                c.line("@Override")
+                c.open("public ${t.id} deserialize(JsonParser in, DeserializationContext context) throws IOException {")
+                c.line("JsonNode node = in.readValueAsTree();")
+                for v in variants {
+                    c.open(if v.fields.len() == 0 { "if (node.isTextual() && node.textValue().equals(${lit(v.wire)})) {" } else { "if (node.isObject() && node.has(${lit(v.wire)})) {" })
+                    c.line(if v.fields.len() == 0 { "return new ${v.type_id}();" } else { "return in.getCodec().treeToValue(node.get(${lit(v.wire)}), ${v.type_id}.class);" })
+                    c.close("}")
+                }
+                c.line("throw JsonMappingException.from(in, ${lit("${t.id} has no such variant")});")
+                c.close("}")
+                c.close("}")
+            }
+            for v in variants { java_record(p, mut c, v.type_id, t.id, v.doc, v.fields, tag) }
+        },
+    }
+}
+
+priv fn java_options(p: Plan, mut c: Code, op: PlanOp) {
+    let may = [a.clone() for a in op.args if a.optional]
+    if may.len() > 0 {
+        c.line("")
+        c.line("/** What {@code ${op.id}} takes and can be left out. */")
+        c.open("public static final class ${op.type_id} {")
+        for a in may { c.line("private ${java_type(p, a.ty, true)} ${a.id};") }
+        for a in may {
+            c.line("")
+            java_doc(mut c, a.doc)
+            c.open("public ${op.type_id} ${a.id}(${java_type(p, a.ty, false)} ${a.id}) {")
+            c.line("this.${a.id} = ${a.id};")
+            c.line("return this;")
+            c.close("}")
+        }
+        c.close("}")
+    }
+}
+
+/// `main` is the outer class: an operation such as `add` would hide its helper.
+priv fn java_method(p: Plan, mut c: Code, op: PlanOp, main: str) {
+    let may = [a.clone() for a in op.args if a.optional]
+    let need = [a.clone() for a in op.args if !a.optional]
+    let result = if op.reply == "*/*" { "Response" } else { java_type(p, op.reply_ty, true) }
+    let docs: Vec<str> = []
+    for a in need { if !a.doc.is_empty() { docs.push("@param ${a.id} ${a.doc.replace("\n", " ").replace("&", "&amp;").replace("<", "&lt;")}") } }
+    for f in op.failures { docs.push("@throws ${f.id} ${f.message.replace("\n", " ").replace("&", "&amp;").replace("<", "&lt;")}") }
+    if op.deprecated { docs.push("@deprecated The API marks this operation as deprecated.") }
+    c.line("")
+    let text = op.doc.replace("&", "&amp;").replace("<", "&lt;").replace("\\u", "&#92;u")
+    c.doc(if docs.len() == 0 { text } else { "$text\n\n${std.text.join(docs, "\n")}" })
+    if op.deprecated { c.line("@Deprecated") }
+    let params = ["${java_type(p, a.ty, false)} ${a.id}" for a in need]
+    if may.len() > 0 {
+        let names = [a.id.clone() for a in need]
+        names.push("new ${op.type_id}()")
+        c.open("public $result ${op.id}(${std.text.join(params, ", ")}) throws IOException, InterruptedException {")
+        c.line("${if op.reply.is_empty() { "" } else { "return " }}${op.id}(${std.text.join(names, ", ")});")
+        c.close("}")
+        c.line("")
+        params.push("${op.type_id} options")
+    }
+    c.open("public $result ${op.id}(${std.text.join(params, ", ")}) throws IOException, InterruptedException {")
+    let path: Vec<str> = []
+    for part in op.parts {
+        match part {
+            .Text { text } => path.push(lit(text)),
+            .Arg { id, rest } => path.push("$main.${if rest { "rest" } else { "segment" }}($id)"),
+        }
+    }
+    c.line("var call = new Call(${lit(op.method)}, ${std.text.join(path, " + ")});")
+    for a in op.args {
+        let at = if a.optional { "options.${a.id}" } else { a.id.clone() }
+        match a.place {
+            .Query => c.line("$main.add(call.query, ${lit(a.wire)}, $at);"),
+            .Header => c.line("$main.add(call.headers, ${lit(a.wire)}, $at);"),
+            .Cookie => c.line("$main.add(call.cookies, ${lit(a.wire)}, $at);"),
+            .Path => (),
+            .Body => {
+                match op.body {
+                    "application/json" => c.line("call.json($at, new TypeReference<${java_type(p, a.ty, true)}>() {});"),
+                    "application/x-www-form-urlencoded" => {
+                        c.line("var form = new ArrayList<String[]>();")
+                        if a.ty is .Ref { name } && p.shape_of(name) is .Some(s) && s is .Object { fields } {
+                            for f in fields { c.line("$main.add(form, ${lit(f.wire)}, $at.${f.id}());") }
+                        }
+                        c.line("call.body = $main.pairs(form).getBytes(StandardCharsets.UTF_8);")
+                    },
+                    _ => c.line("call.body = $at;"),
+                }
+                c.line("call.media = ${lit(op.body)};")
+            },
+        }
+    }
+    c.line(match op.reply {
+        "" => "$main.this.send(call);",
+        "*/*" => "return $main.this.send(call);",
+        "text/plain" => "return $main.this.send(call).text();",
+        "application/octet-stream" => "return $main.this.send(call).body();",
+        _ => "return $main.this.read(call, new TypeReference<$result>() {});",
+    })
+    c.close("}")
+}
+
+/// One file, `<Package>.java`, for Java 21 or later.
+pub fn java(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
+    let name = plan(spec, options, Style {}).package
+    let main = hyper.internal.apply_case(name, "PascalCase")
+    let p = plan(spec, options, Style {
+        reserved: JAVA_RESERVED, types_taken: "$JAVA_TYPES $main", failure: "Exception", args_taken: "call form options",
+        fields_taken: "hashCode toString equals getClass notify notifyAll wait clone finalize", methods_taken: "hashCode toString equals getClass notify notifyAll wait clone finalize",
+    })
+    let c = Code {}
+    c.line("// ${p.banner()}")
+    c.line("package ${p.package};")
+    c.line("")
+    for used in ["com.fasterxml.jackson.annotation.JsonCreator", "com.fasterxml.jackson.annotation.JsonInclude", "com.fasterxml.jackson.annotation.JsonProperty", "com.fasterxml.jackson.annotation.JsonSubTypes",
+        "com.fasterxml.jackson.annotation.JsonTypeInfo", "com.fasterxml.jackson.core.JsonGenerator", "com.fasterxml.jackson.core.JsonParser", "com.fasterxml.jackson.core.JsonProcessingException",
+        "com.fasterxml.jackson.core.type.TypeReference", "com.fasterxml.jackson.databind.*", "com.fasterxml.jackson.databind.annotation.JsonDeserialize", "com.fasterxml.jackson.databind.annotation.JsonSerialize",
+        "com.fasterxml.jackson.databind.json.JsonMapper", "java.io.IOException", "java.math.BigInteger", "java.net.URI", "java.net.URLEncoder", "java.net.http.HttpClient", "java.net.http.HttpRequest",
+        "java.net.http.HttpResponse", "java.nio.charset.StandardCharsets", "java.time.Duration", "java.util.*", "java.util.function.Supplier", "java.util.stream.Collectors"] {
+        c.line("import $used;")
+    }
+    c.line("")
+    java_doc(mut c, std.text.join([x.clone() for x in [p.description.clone(), "Every operation of ${p.title}, grouped by API."] if !x.is_empty()], "\n\n"))
+    c.open("public final class $main {")
+    c.line("private final String baseUrl;")
+    c.line("private final Supplier<Auth> auth;")
+    c.line("private final Map<String, String> headers;")
+    c.line("private final Duration timeout;")
+    c.line("private final Transport transport;")
+    c.line("")
+    c.line("/** A client that gives up after 30 seconds and follows no redirect. */")
+    c.open("public $main(String baseUrl, Auth auth) {")
+    c.line("this(baseUrl, () -> auth, Map.of(), Duration.ofSeconds(30), Transport.of(HttpClient.newHttpClient()));")
+    c.close("}")
+    c.line("")
+    c.line("/**")
+    c.line(" * @param auth is asked before each request, so the credentials may change")
+    c.line(" * @param timeout is null for no limit")
+    c.line(" */")
+    c.open("public $main(String baseUrl, Supplier<Auth> auth, Map<String, String> headers, Duration timeout, Transport transport) {")
+    for x in ["baseUrl", "auth", "headers", "timeout", "transport"] { c.line("this.$x = $x;") }
+    c.close("}")
+    if !p.base_url.is_empty() {
+        c.line("")
+        c.line("/** The server that the client was made for. */")
+        c.line("public static final String BASE_URL = ${lit(p.base_url)};")
+    }
+    for g in p.groups {
+        c.line("")
+        c.open("public ${g.type_id} ${g.id}() {")
+        c.line("return new ${g.type_id}();")
+        c.close("}")
+    }
+    for g in p.groups {
+        c.line("")
+        c.line("/** The operations of ${g.name}. */")
+        c.open("public final class ${g.type_id} {")
+        c.line("private ${g.type_id}() {}")
+        for op in g.ops { java_method(p, mut c, op, main) }
+        c.close("}")
+    }
+    for g in p.groups { for op in g.ops { java_options(p, mut c, op) } }
+    for t in p.types { java_declare(p, mut c, t) }
+    for f in p.failures {
+        c.line("")
+        java_doc(mut c, std.text.join([x.clone() for x in ["${f.code}: ${f.message}", f.fix.clone()] if !x.is_empty()], " "))
+        c.open("public static final class ${f.id} extends ApiException {")
+        c.line("private static final long serialVersionUID = 1L;")
+        c.line("")
+        c.open("${f.id}(int status, String code, String message, String fix, List<Issue> issues, String body) {")
+        c.line("super(status, code, message, fix, issues, body);")
+        c.close("}")
+        c.close("}")
+    }
+    c.line("")
+    c.open("private static ApiException make(int status, String code, String message, String fix, List<Issue> issues, String body) {")
+    c.open("return switch (code) {")
+    for f in p.failures { c.line("case ${lit(f.code)} -> new ${f.id}(status, code, message, fix, issues, body);") }
+    c.line("default -> new ApiException(status, code, message, fix, issues, body);")
+    c.close("};")
+    c.close("}")
+    c.block(JAVA_RUNTIME)
+    c.close("}")
+    [File { path: "${p.package}/$main.java", text: c.text }]
+}

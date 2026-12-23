@@ -1,0 +1,407 @@
+/// The Elixir client: one file over the `JSON` module and `:httpc`.
+namespace hyper.client
+
+priv const EX_RESERVED: str = "after and catch do else end false fn in nil not or rescue true when def defp defmodule alias import require use case cond if unless receive try raise quote unquote super self"
+priv const EX_TYPES: str = "Error Core Client Auth Issue Request Response JSON Kernel Enum Map String List Keyword Base URI Regex Exception"
+
+priv const EX_RUNTIME: str = r##"
+  defmodule Issue do
+    @moduledoc "One broken rule in the input."
+    @enforce_keys [:path, :code, :message]
+    defstruct @enforce_keys
+    @type t :: %__MODULE__{path: String.t(), code: String.t(), message: String.t()}
+  end
+
+  defmodule Auth do
+    @moduledoc "The credentials of the caller. Those that are set go with every request."
+    @derive {Inspect, only: [:api_key_header]}
+    defstruct bearer: nil, basic: nil, api_key: nil, api_key_header: "X-API-Key", cookies: %{}
+
+    @type t :: %__MODULE__{
+            bearer: String.t() | nil,
+            basic: {name :: String.t(), password :: String.t()} | nil,
+            api_key: String.t() | nil,
+            api_key_header: String.t(),
+            cookies: %{String.t() => String.t()}
+          }
+  end
+
+  defmodule Request do
+    @moduledoc "What a transport sends."
+    @derive {Inspect, only: [:method, :url]}
+    @enforce_keys [:method, :url, :headers, :body, :media, :timeout]
+    defstruct @enforce_keys
+
+    @type t :: %__MODULE__{
+            method: String.t(),
+            url: String.t(),
+            headers: [{String.t(), String.t()}],
+            body: binary() | nil,
+            media: String.t() | nil,
+            timeout: timeout()
+          }
+  end
+
+  defmodule Response do
+    @moduledoc "What a transport gives back. The names of the headers are in lower case."
+    @enforce_keys [:status, :headers, :body]
+    defstruct @enforce_keys
+    @type t :: %__MODULE__{status: pos_integer(), headers: [{String.t(), String.t()}], body: binary()}
+  end
+
+  defmodule Client do
+    @moduledoc """
+    Where the API is, and who calls it.
+
+    `:auth` may be a function, for credentials that change. `:timeout` is in milliseconds, or `:infinity`.
+    `:transport` sends a request, and a test can replace it.
+    """
+    defstruct base_url: "", auth: %Auth{}, headers: [], timeout: 30_000, transport: nil
+
+    @type t :: %__MODULE__{
+            base_url: String.t(),
+            auth: Auth.t() | (-> Auth.t()),
+            headers: [{String.t(), String.t()}],
+            timeout: timeout(),
+            transport: (Request.t() -> {:ok, Response.t()} | {:error, term()}) | nil
+          }
+  end
+
+  defmodule Core do
+    @moduledoc false
+
+    def call(client, method, path, opts) do
+      auth = if is_function(client.auth, 0), do: client.auth.(), else: client.auth
+      jar = Enum.reduce(opts[:cookies] || [], auth.cookies, fn {k, v}, jar -> if v == nil, do: jar, else: Map.put(jar, k, text(v)) end)
+
+      for {name, value} <- jar, value =~ ~r/[\x00-\x20;,"\\\x7f]/ do
+        raise ArgumentError, "the cookie #{name} has a character that a cookie can't hold"
+      end
+
+      headers =
+        client.headers ++
+          if(auth.basic, do: [{"Authorization", "Basic " <> Base.encode64(elem(auth.basic, 0) <> ":" <> elem(auth.basic, 1))}], else: []) ++
+          if(auth.bearer, do: [{"Authorization", "Bearer " <> auth.bearer}], else: []) ++
+          if(auth.api_key, do: [{auth.api_key_header, auth.api_key}], else: []) ++
+          for({k, v} <- opts[:headers] || [], v != nil, do: {k, text(v)}) ++
+          if(jar == %{}, do: [], else: [{"Cookie", Enum.map_join(jar, "; ", fn {k, v} -> k <> "=" <> v end)}])
+
+      headers = headers |> Enum.reverse() |> Enum.uniq_by(fn {k, _} -> String.downcase(k) end) |> Enum.reverse()
+
+      for {name, value} <- headers, value =~ ~r/[\r\n\x00]/ do
+        raise ArgumentError, "the header #{name} has a line break"
+      end
+
+      search = pairs(opts[:query] || [])
+      url = String.trim_trailing(client.base_url, "/") <> path <> if(search == "", do: "", else: "?" <> search)
+      request = %Request{method: method, url: url, headers: headers, body: opts[:body], media: opts[:media], timeout: client.timeout}
+
+      case (client.transport || (&httpc/1)).(request) do
+        {:ok, %Response{status: status} = reply} when status in 200..399 -> {:ok, reply}
+        {:ok, reply} -> {:error, failure(reply)}
+        {:error, reason} -> {:error, %Error{code: :transport, message: "there is no answer: #{inspect(reason)}", reason: reason}}
+      end
+    end
+
+    # It follows no redirect, so the credentials never reach another host.
+    defp httpc(request) do
+      {:ok, _} = Application.ensure_all_started([:inets, :ssl])
+      url = String.to_charlist(request.url)
+      headers = for {k, v} <- request.headers, do: {String.to_charlist(k), :binary.bin_to_list(v)}
+      method = request.method |> String.downcase() |> String.to_atom()
+      wire = if request.media, do: {url, headers, String.to_charlist(request.media), request.body}, else: {url, headers}
+      wire = if request.media == nil and method in [:post, :put, :patch], do: {url, headers, ~c"", ""}, else: wire
+
+      ssl = [verify: :verify_peer, cacerts: if(String.starts_with?(request.url, "https:"), do: :public_key.cacerts_get(), else: [])]
+      ssl = ssl ++ [customize_hostname_check: [match_fun: :public_key.pkix_verify_hostname_match_fun(:https)]]
+      limits = [timeout: request.timeout, connect_timeout: request.timeout, autoredirect: false, ssl: ssl]
+
+      case :httpc.request(method, wire, limits, body_format: :binary) do
+        {:ok, {{_, status, _}, headers, body}} ->
+          {:ok, %Response{status: status, headers: for({k, v} <- headers, do: {to_string(k), to_string(v)}), body: body}}
+
+        {:error, reason} ->
+          {:error, reason}
+      end
+    end
+
+    def json(client, method, path, opts, read) do
+      with {:ok, reply} <- call(client, method, path, opts) do
+        try do
+          {:ok, read.(JSON.decode!(reply.body))}
+        rescue
+          error in [JSON.DecodeError, KeyError, ArgumentError, FunctionClauseError, BadMapError, Protocol.UndefinedError] ->
+            message = "the answer is not what the spec says: " <> Exception.message(error)
+            {:error, %Error{status: reply.status, code: :invalid_response, message: message, body: reply.body}}
+        end
+      end
+    end
+
+    defp failure(reply) do
+      problem =
+        case JSON.decode(reply.body) do
+          {:ok, %{} = problem} -> problem
+          # The body of an error page is not JSON. The status still says what happened.
+          _ -> %{}
+        end
+
+      %Error{
+        status: reply.status,
+        code: Error.code(problem["code"]),
+        message: problem["detail"] || problem["title"] || "HTTP #{reply.status}",
+        fix: problem["fix"],
+        issues: for(%{"path" => path, "code" => code, "message" => message} <- problem["issues"] || [], do: %Issue{path: path, code: code, message: message}),
+        body: reply.body
+      }
+    end
+
+    # A value outside JSON: a string stays as it is.
+    defp text(value) when is_binary(value), do: value
+    defp text(value), do: JSON.encode!(value)
+
+    # A list repeats its key.
+    def pairs(pairs) do
+      for({name, value} <- pairs, item <- List.wrap(value), item != nil, do: escape(name) <> "=" <> escape(text(item))) |> Enum.join("&")
+    end
+
+    defp escape(text), do: URI.encode(text, &URI.char_unreserved?/1)
+
+    # A URL drops "." and "..", so they would reach another operation.
+    def segment(value) do
+      case text(value) do
+        text when text in ["", ".", ".."] -> raise ArgumentError, "a path parameter can't be #{inspect(text)}"
+        text -> escape(text)
+      end
+    end
+
+    # The rest of a path, which keeps its slashes.
+    def rest(value), do: value |> String.split("/") |> Enum.map_join("/", &segment/1)
+
+    # Leaves out the names whose value is not set.
+    def drop(fields, optional), do: Map.reject(fields, fn {name, value} -> value == nil and name in optional end)
+
+    def maybe(nil, _), do: nil
+    def maybe(value, turn), do: turn.(value)
+  end
+"##
+
+/// The full name of a module, which also works above its definition.
+priv fn ex_name(p: Plan, id: str) -> str { "${hyper.internal.apply_case(p.package, "PascalCase")}.$id" }
+
+priv fn ex_type(p: Plan, ty: hyper.Type) -> str {
+    match ty {
+        .Any => "term()",
+        .Nothing => "nil",
+        .Bool => "boolean()",
+        .Int { signed, .. } => if signed { "integer()" } else { "non_neg_integer()" },
+        .Float { .. } => "number()",
+        .Text => "String.t()",
+        .Bytes => "binary()",
+        .List { item } => "[${ex_type(p, std.Box.get(item))}]",
+        .Dict { value } => "%{String.t() => ${ex_type(p, std.Box.get(value))}}",
+        .Maybe { inner } => "${ex_type(p, std.Box.get(inner))} | nil",
+        .Ref { name } => "${ex_name(p, p.type_id(name))}.t()",
+    }
+}
+
+/// The expression between JSON and Elixir for `at`. `verb` is `read` or `write`.
+priv fn ex_turn(p: Plan, ty: hyper.Type, at: str, verb: str) -> str {
+    match ty {
+        .List { item } => {
+            let inner = ex_turn(p, std.Box.get(item), "x", verb)
+            if inner == "x" { at.clone() } else { "Enum.map($at, fn x -> $inner end)" }
+        },
+        .Dict { value } => {
+            let inner = ex_turn(p, std.Box.get(value), "x", verb)
+            if inner == "x" { at.clone() } else { "Map.new($at, fn {k, x} -> {k, $inner} end)" }
+        },
+        .Maybe { inner } => {
+            let turned = ex_turn(p, std.Box.get(inner), "x", verb)
+            if turned == "x" { at.clone() } else { "Core.maybe($at, fn x -> $turned end)" }
+        },
+        .Ref { name } => "${ex_name(p, p.type_id(name))}.$verb($at)",
+        _ => at.clone(),
+    }
+}
+
+/// `text` as an Elixir literal, where `#{` starts a value.
+priv fn ex_lit(text: str) -> str { lit(text).replace("#", "\\#") }
+
+priv fn ex_doc(mut c: Code, head: str, text: str) {
+    if text.trim().is_empty() { c.line("$head false"); return }
+    c.line("$head \"\"\"")
+    c.lines("", "", text.replace("\\", "\\\\").replace("#{", "\\#{").replace("\"\"\"", "\\\"\"\""))
+    c.line("\"\"\"")
+}
+
+priv fn ex_struct(p: Plan, mut c: Code, id: str, doc: str, fields: Vec<PlanField>, tag: str, name: str, nested: bool) {
+    let notes = ["- `${f.id}`: ${f.doc.replace("\n", " ")}" for f in fields if !f.doc.is_empty()]
+    c.line("")
+    c.open("defmodule $id do")
+    ex_doc(mut c, "@moduledoc", std.text.join([x.clone() for x in [doc.clone(), std.text.join(notes, "\n")] if !x.is_empty()], "\n\n"))
+    let need = [":${f.id}" for f in fields if !f.optional]
+    if need.len() > 0 { c.line("@enforce_keys [${std.text.join(need, ", ")}]") }
+    c.line("defstruct [${std.text.join([":${f.id}" for f in fields], ", ")}]")
+    c.line("@type t :: %__MODULE__{${std.text.join(["${f.id}: ${ex_type(p, f.ty)}${if f.optional { " | nil" } else { "" }}" for f in fields], ", ")}}")
+    c.line("")
+    c.line("@doc false")
+    if fields.len() == 0 { c.line("def read(_), do: %__MODULE__{}") } else {
+        c.open("def read(%{} = v) do")
+        c.open("%__MODULE__{")
+        for i in 0..fields.len() {
+            let f = fields[i]
+            let read = if f.optional { ex_turn(p, .Maybe { inner: Box.new(f.ty.clone()) }, "v[${ex_lit(f.wire)}]", "read") } else { ex_turn(p, f.ty, "Map.fetch!(v, ${ex_lit(f.wire)})", "read") }
+            c.line("${f.id}: $read${if i + 1 < fields.len() { "," } else { "" }}")
+        }
+        c.close("}")
+        c.close("end")
+    }
+    c.line("")
+    c.line("@doc false")
+    if fields.len() == 0 {
+        c.line("def write(%__MODULE__{}), do: ${if nested { ex_lit(name) } else if tag.is_empty() { "%{}" } else { "%{${ex_lit(tag)} => ${ex_lit(name)}}" }}")
+    } else {
+        c.open("def write(%__MODULE__{} = v) do")
+        c.open("${if nested { "%{${ex_lit(name)} => " } else { "" }}Core.drop(%{")
+        if !tag.is_empty() { c.line("${ex_lit(tag)} => ${ex_lit(name)},") }
+        for i in 0..fields.len() {
+            let f = fields[i]
+            let write = ex_turn(p, if f.optional { .Maybe { inner: Box.new(f.ty.clone()) } } else { f.ty.clone() }, "v.${f.id}", "write")
+            c.line("${ex_lit(f.wire)} => $write${if i + 1 < fields.len() { "," } else { "" }}")
+        }
+        c.close("}, [${std.text.join([ex_lit(f.wire) for f in fields if f.optional], ", ")}])${if nested { "}" } else { "" }}")
+        c.close("end")
+    }
+    c.close("end")
+}
+
+priv fn ex_declare(p: Plan, mut c: Code, t: PlanType) {
+    match t.shape {
+        .Object { fields } => ex_struct(p, mut c, t.id, t.doc, fields, "", "", false),
+        .Choice { values } => {
+            let notes = ["- `:${v.id}`: ${v.doc.replace("\n", " ")}" for v in values if !v.doc.is_empty()]
+            c.line("")
+            c.open("defmodule ${t.id} do")
+            ex_doc(mut c, "@moduledoc", std.text.join([x.clone() for x in [t.doc.clone(), std.text.join(notes, "\n")] if !x.is_empty()], "\n\n"))
+            c.line("@type t :: ${std.text.join([":${v.id}" for v in values], " | ")}")
+            c.line("")
+            c.line("@doc false")
+            for v in values { c.line("def read(${ex_lit(v.wire)}), do: :${v.id}") }
+            c.line("")
+            c.line("@doc false")
+            for v in values { c.line("def write(:${v.id}), do: ${ex_lit(v.wire)}") }
+            c.close("end")
+        },
+        .Union { tag, variants } => {
+            for v in variants { ex_struct(p, mut c, v.type_id, v.doc, v.fields, tag, v.wire, tag.is_empty()) }
+            c.line("")
+            c.open("defmodule ${t.id} do")
+            ex_doc(mut c, "@moduledoc", if t.doc.is_empty() { "One of its variants." } else { t.doc.clone() })
+            c.line("@type t :: ${std.text.join(["${v.type_id}.t()" for v in variants], " | ")}")
+            c.line("")
+            for v in variants {
+                c.line("@doc false")
+                c.line(
+                    if !tag.is_empty() { "def read(%{${ex_lit(tag)} => ${ex_lit(v.wire)}} = v), do: ${v.type_id}.read(v)" }
+                    else if v.fields.len() == 0 { "def read(${ex_lit(v.wire)}), do: %${v.type_id}{}" }
+                    else { "def read(%{${ex_lit(v.wire)} => v}), do: ${v.type_id}.read(v)" },
+                )
+            }
+            c.line("")
+            c.line("@doc false")
+            c.line("def write(%kind{} = v) when kind in [${std.text.join([v.type_id.clone() for v in variants], ", ")}], do: kind.write(v)")
+            c.close("end")
+        },
+    }
+}
+
+priv fn ex_method(p: Plan, mut c: Code, op: PlanOp) {
+    let may = [a.clone() for a in op.args if a.optional]
+    let docs: Vec<str> = [op.doc.clone()]
+    let args = ["- `${if a.optional { ":" } else { "" }}${a.id}`: ${if a.doc.is_empty() { "`${ex_type(p, a.ty)}`" } else { a.doc.replace("\n", " ") }}" for a in op.args if a.optional || !a.doc.is_empty()]
+    if args.len() > 0 { docs.push(std.text.join(args, "\n")) }
+    if op.failures.len() > 0 { docs.push("Fails with ${std.text.join(["`:${f.id}`" for f in op.failures], ", ")}.") }
+    c.line("")
+    ex_doc(mut c, "@doc", std.text.join(docs, "\n\n"))
+    if op.deprecated { c.line("@doc deprecated: \"The API marks this operation as deprecated.\"") }
+    let types: Vec<str> = ["Client.t()"]
+    let params: Vec<str> = ["client"]
+    for a in op.args { if !a.optional { types.push(ex_type(p, a.ty)); params.push(a.id.clone()) } }
+    if may.len() > 0 {
+        types.push("[${std.text.join(["${a.id}: ${ex_type(p, a.ty)}" for a in may], ", ")}]")
+        params.push("opts \\\\ []")
+    }
+    let good = match op.reply { "" => ":ok", "*/*" => "{:ok, Response.t()}", _ => "{:ok, ${ex_type(p, op.reply_ty)}}" }
+    c.line("@spec ${op.id}(${std.text.join(types, ", ")}) :: $good | {:error, Error.t()}")
+    c.open("def ${op.id}(${std.text.join(params, ", ")}) do")
+    if may.len() > 0 { c.line("opts = Keyword.validate!(opts, [${std.text.join([":${a.id}" for a in may], ", ")}])") }
+
+    let path: Vec<str> = []
+    for part in op.parts {
+        match part {
+            .Text { text } => path.push(ex_lit(text)),
+            .Arg { id, rest } => for a in op.args {
+                if a.id == id { path.push("Core.${if rest { "rest" } else { "segment" }}(${ex_turn(p, a.ty, id, "write")})") }
+            },
+        }
+    }
+    let call: Vec<str> = []
+    for (key, place) in [("query", Place.Query), ("headers", Place.Header), ("cookies", Place.Cookie)] {
+        let pairs = ["{${ex_lit(a.wire)}, ${if a.optional { ex_turn(p, .Maybe { inner: Box.new(a.ty.clone()) }, "opts[:${a.id}]", "write") } else { ex_turn(p, a.ty, a.id, "write") }}}" for a in op.args if a.place == place]
+        if pairs.len() > 0 { call.push("$key: [${std.text.join(pairs, ", ")}]") }
+    }
+    if op.args.find({ a => a.place is .Body }) is .Some(body) {
+        let write = ex_turn(p, body.ty, body.id, "write")
+        call.push(match op.body {
+            "application/json" => "body: JSON.encode!($write)",
+            "application/x-www-form-urlencoded" => "body: Core.pairs($write)",
+            _ => "body: ${body.id}",
+        })
+        call.push("media: ${ex_lit(op.body)}")
+    }
+    let sent = "client, ${ex_lit(op.method)}, ${std.text.join(path, " <> ")}, [${std.text.join(call, ", ")}]"
+    match op.reply {
+        "" => c.line("with {:ok, _} <- Core.call($sent), do: :ok"),
+        "*/*" => c.line("Core.call($sent)"),
+        "text/plain" | "application/octet-stream" => c.line("with {:ok, reply} <- Core.call($sent), do: {:ok, reply.body}"),
+        _ => c.line("Core.json($sent, fn x -> ${ex_turn(p, op.reply_ty, "x", "read")} end)"),
+    }
+    c.close("end")
+}
+
+/// One file, `<package>.ex`, for Elixir 1.18 or later.
+pub fn elixir(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
+    let p = plan(spec, options, Style {
+        fields: "snake_case", args: "snake_case", methods: "snake_case", values: "snake_case", reserved: EX_RESERVED, types_taken: EX_TYPES,
+        args_taken: "client opts x reply", fields_taken: "__struct__", methods_taken: "module_info", failure: "", failures_apart: "transport invalid_response",
+    })
+    let c = Code { unit: "  " }
+    c.open("defmodule ${hyper.internal.apply_case(p.package, "PascalCase")} do")
+    ex_doc(mut c, "@moduledoc", std.text.join([x.clone() for x in [p.banner(), p.description.clone()] if !x.is_empty()], "\n\n"))
+    c.line("")
+    c.open("defmodule Error do")
+    let codes = ["- `:${f.id}`: ${f.message.replace("\n", " ")}" for f in p.failures]
+    ex_doc(mut c, "@moduledoc", "A failure. The `code` is an atom, or a string when the spec does not name it.\n\n${std.text.join(codes, "\n")}\n- `:transport`: There is no answer, and `reason` says why.\n- `:invalid_response`: The answer is not what the spec says.")
+    c.line("defexception [:status, :code, :message, :fix, :reason, issues: [], body: \"\"]")
+    c.line("")
+    c.line("@type t :: %__MODULE__{status: pos_integer() | nil, code: atom() | String.t(), message: String.t(), fix: String.t() | nil, reason: term(), issues: list(), body: binary()}")
+    c.line("")
+    for f in p.failures {
+        c.line("@doc false")
+        c.line("def code(${ex_lit(f.code)}), do: :${f.id}")
+    }
+    c.line("@doc false")
+    c.line("def code(code), do: code || \"unknown\"")
+    c.close("end")
+    c.block(if p.base_url.is_empty() { EX_RUNTIME } else { EX_RUNTIME.replace("defstruct base_url: \"\"", "defstruct base_url: ${ex_lit(p.base_url)}") })
+    for t in p.types { ex_declare(p, mut c, t) }
+    for g in p.groups {
+        c.line("")
+        c.open("defmodule ${g.type_id} do")
+        c.line("@moduledoc \"The operations of ${g.name}.\"")
+        for op in g.ops { ex_method(p, mut c, op) }
+        c.close("end")
+    }
+    c.close("end")
+    [File { path: "${p.package}.ex", text: c.text }]
+}

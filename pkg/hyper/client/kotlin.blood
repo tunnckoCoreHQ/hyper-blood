@@ -1,0 +1,359 @@
+/// The Kotlin client: one file for the JVM over `java.net.http` and `kotlinx-serialization-json`.
+namespace hyper.client
+
+priv const KT_RESERVED: str = "as break class continue do else false for fun if in interface is null object package return super this throw true try typealias typeof val var when while"
+priv const KT_TYPES: str = "Any ApiException Auth Boolean Byte ByteArray Client Core Double Duration Enum Exception Float Int Issue Json JsonElement JsonObject JsonPrimitive JsonDecoder JsonEncoder KSerializer List Long Map Nothing Pair Request Response SerialName Serializable Set Short String Throwable Transport UByte UInt ULong UShort Unit URI HttpClient HttpRequest HttpResponse"
+
+priv const KT_RUNTIME: str = r#"
+/** One broken rule in the input. */
+@Serializable
+public data class Issue(val path: String = "", val code: String = "", val message: String = "")
+
+/**
+ * Every failure that the server answers with. Each code has a subclass.
+ *
+ * @property code the stable name of the failure, or `unknown`
+ * @property fix what the caller can do about it
+ */
+public open class ApiException(
+    public val status: Int,
+    public val code: String,
+    message: String,
+    public val fix: String? = null,
+    public val issues: List<Issue> = emptyList(),
+    public val body: String = "",
+) : RuntimeException(message)
+
+/** The credentials of the caller. Those that are set go with every request. */
+public class Auth(
+    public val bearer: String? = null,
+    /** The name and the password. */
+    public val basic: Pair<String, String>? = null,
+    public val apiKey: String? = null,
+    public val apiKeyHeader: String = "X-API-Key",
+    public val cookies: Map<String, String> = emptyMap(),
+)
+
+/** What a transport sends. The timeout is null for no limit. */
+public class Request(
+    public val method: String,
+    public val url: String,
+    public val headers: Map<String, String>,
+    public val body: ByteArray?,
+    public val timeout: Duration?,
+)
+
+/** What a transport gives back. The names of the headers are in lower case. */
+public class Response(public val status: Int, public val headers: Map<String, String>, public val body: ByteArray)
+
+/** Sends a request. Write one for tests, or for another HTTP library. */
+public fun interface Transport {
+    public fun send(request: Request): Response
+
+    /** The transport over `java.net.http`. It follows no redirect, so the credentials never reach another host. */
+    public class Java(private val client: HttpClient = HttpClient.newHttpClient()) : Transport {
+        override fun send(request: Request): Response {
+            val publisher = request.body?.let { HttpRequest.BodyPublishers.ofByteArray(it) } ?: HttpRequest.BodyPublishers.noBody()
+            val wire = HttpRequest.newBuilder(URI.create(request.url)).method(request.method, publisher)
+            request.headers.forEach { (name, value) -> wire.header(name, value) }
+            request.timeout?.let { wire.timeout(it) }
+            val reply = client.send(wire.build(), HttpResponse.BodyHandlers.ofByteArray())
+            return Response(reply.statusCode(), reply.headers().map().map { (name, values) -> name.lowercase() to values.joinToString(", ") }.toMap(), reply.body())
+        }
+    }
+}
+
+private val json = Json { ignoreUnknownKeys = true }
+
+private class Call(val method: String, val path: String) {
+    val query = mutableListOf<Pair<String, String>>()
+    val headers = mutableListOf<Pair<String, String>>()
+    val cookies = mutableListOf<Pair<String, String>>()
+    var body: ByteArray? = null
+    var media: String? = null
+}
+
+/** A value outside JSON: a string stays as it is, and null is nothing. */
+private inline fun <reified T> text(value: T): String? {
+    val element = json.encodeToJsonElement(value)
+    return if (element is JsonPrimitive) element.contentOrNull else element.toString()
+}
+
+private inline fun <reified T> MutableList<Pair<String, String>>.put(name: String, value: T) {
+    text(value)?.let { add(name to it) }
+}
+
+/** A list repeats its key. */
+private inline fun <reified T> MutableList<Pair<String, String>>.putAll(name: String, values: List<T>?) {
+    values?.forEach { put(name, it) }
+}
+
+private fun escape(text: String): String = URLEncoder.encode(text, Charsets.UTF_8).replace("+", "%20").replace("*", "%2A").replace("%7E", "~")
+
+private fun pairs(list: List<Pair<String, String>>): String = list.joinToString("&") { (name, value) -> "${escape(name)}=${escape(value)}" }
+
+/** One segment of a path. A URL drops "." and "..", so they would reach another operation. */
+private inline fun <reified T> segment(value: T): String {
+    val text = text(value).orEmpty()
+    require(text !in listOf("", ".", "..")) { "a path parameter can't be \"$text\"" }
+    return escape(text)
+}
+
+/** The rest of a path, which keeps its slashes. */
+private fun rest(value: String): String = value.split("/").joinToString("/") { segment(it) }
+
+@Serializable
+private class Problem(
+    val title: String = "",
+    val detail: String = "",
+    val code: String = "",
+    val fix: String? = null,
+    val issues: List<Issue> = emptyList(),
+)
+
+private fun failure(reply: Response): ApiException {
+    val body = reply.body.decodeToString()
+    // The body of an error page is not JSON. The status still says what happened.
+    val problem = try {
+        json.decodeFromString<Problem>(body)
+    } catch (_: IllegalArgumentException) {
+        Problem()
+    }
+    val message = problem.detail.ifEmpty { problem.title.ifEmpty { "HTTP ${reply.status}" } }
+    return make(reply.status, problem.code.ifEmpty { "unknown" }, message, problem.fix, problem.issues, body)
+}
+
+private class Core(
+    private val baseUrl: String,
+    private val auth: () -> Auth,
+    private val headers: Map<String, String>,
+    private val timeout: Duration?,
+    private val transport: Transport,
+) {
+    fun send(call: Call): Response {
+        val auth = auth()
+        val headers = java.util.TreeMap<String, String>(String.CASE_INSENSITIVE_ORDER)
+        headers.putAll(this.headers)
+        auth.basic?.let { (name, password) -> headers["Authorization"] = "Basic " + Base64.getEncoder().encodeToString("$name:$password".toByteArray()) }
+        auth.bearer?.let { headers["Authorization"] = "Bearer $it" }
+        auth.apiKey?.let { headers[auth.apiKeyHeader] = it }
+        call.media?.let { headers["Content-Type"] = it }
+        headers.putAll(call.headers)
+        val cookies = auth.cookies + call.cookies
+        for ((name, value) in cookies) {
+            require(value.none { it <= ' ' || it == '\u007f' || it in ";,\"\\" }) { "the cookie $name has a character that a cookie can't hold" }
+        }
+        if (cookies.isNotEmpty()) headers["Cookie"] = cookies.entries.joinToString("; ") { (name, value) -> "$name=$value" }
+        for ((name, value) in headers) require(value.none { it in "\r\n\u0000" }) { "the header $name has a line break" }
+
+        val search = pairs(call.query)
+        val url = baseUrl.trimEnd('/') + call.path + if (search.isEmpty()) "" else "?$search"
+        val reply = transport.send(Request(call.method, url, headers, call.body, timeout))
+        if (reply.status !in 200..399) throw failure(reply)
+        return reply
+    }
+
+    inline fun <reified T> read(call: Call): T {
+        val reply = send(call)
+        val body = reply.body.decodeToString()
+        return try {
+            json.decodeFromString<T>(body)
+        } catch (error: IllegalArgumentException) {
+            throw ApiException(reply.status, "invalid_response", "the answer is not what the spec says: ${error.message}", body = body)
+        }
+    }
+"#
+
+priv fn kt_type(p: Plan, ty: hyper.Type) -> str {
+    match ty {
+        .Any => "JsonElement",
+        .Nothing => "Unit",
+        .Bool => "Boolean",
+        .Int { bits, signed } => "${if signed { "" } else { "U" }}${match bits { 8 => "Byte", 16 => "Short", 32 => "Int", _ => "Long" }}",
+        .Float { bits } => if bits == 32 { "Float" } else { "Double" },
+        .Text => "String",
+        .Bytes => "ByteArray",
+        .List { item } => "List<${kt_type(p, std.Box.get(item))}>",
+        .Dict { value } => "Map<String, ${kt_type(p, std.Box.get(value))}>",
+        .Maybe { inner } => "${kt_type(p, std.Box.get(inner))}?",
+        .Ref { name } => p.type_id(name),
+    }
+}
+
+/// `text` as a Kotlin or Dart literal, where a `$` starts a value.
+priv fn dollar_lit(text: str) -> str { lit(text).replace("$$", "\\$$") }
+
+priv fn kt_class(p: Plan, mut c: Code, id: str, of: str, wire: str, doc: str, fields: Vec<PlanField>) {
+    c.line("")
+    c.doc(doc)
+    c.line("@Serializable")
+    if !wire.is_empty() { c.line("@SerialName(${dollar_lit(wire)})") }
+    let tail = if of.is_empty() { "" } else { " : $of" }
+    if fields.len() == 0 { c.line(if of.is_empty() { "public class $id" } else { "public data object $id$tail" }); return }
+    c.open("public data class $id(")
+    for f in fields {
+        c.doc(f.doc)
+        if f.id != f.wire { c.line("@SerialName(${dollar_lit(f.wire)})") }
+        c.line("val ${f.id}: ${kt_type(p, f.ty)}${if f.optional { "? = null" } else { "" }},")
+    }
+    c.close(")$tail")
+}
+
+priv fn kt_declare(p: Plan, mut c: Code, t: PlanType) {
+    match t.shape {
+        .Object { fields } => kt_class(p, mut c, t.id, "", "", t.doc, fields),
+        .Choice { values } => {
+            c.line("")
+            c.doc(t.doc)
+            c.line("@Serializable")
+            c.open("public enum class ${t.id} {")
+            for v in values {
+                c.doc(v.doc)
+                c.line("@SerialName(${dollar_lit(v.wire)})")
+                c.line("${v.id},")
+            }
+            c.close("}")
+        },
+        .Union { tag, variants } => {
+            c.line("")
+            c.doc(t.doc)
+            if !tag.is_empty() {
+                c.line("@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)")
+                c.line("@Serializable")
+                c.line("@JsonClassDiscriminator(${dollar_lit(tag)})")
+                c.line("public sealed interface ${t.id}")
+            } else {
+                c.line("@Serializable(with = ${t.id}Serializer::class)")
+                c.line("public sealed interface ${t.id}")
+                c.line("")
+                c.open("internal object ${t.id}Serializer : KSerializer<${t.id}> {")
+                c.line("override val descriptor: SerialDescriptor = buildClassSerialDescriptor(${dollar_lit(t.id)})")
+                c.line("")
+                c.open("override fun serialize(encoder: Encoder, value: ${t.id}) {")
+                c.open("val made = when (value) {")
+                for v in variants {
+                    c.line(if v.fields.len() == 0 { "is ${v.type_id} -> JsonPrimitive(${dollar_lit(v.wire)})" } else { "is ${v.type_id} -> JsonObject(mapOf(${dollar_lit(v.wire)} to json.encodeToJsonElement(${v.type_id}.serializer(), value)))" })
+                }
+                c.close("}")
+                c.line("(encoder as JsonEncoder).encodeJsonElement(made)")
+                c.close("}")
+                c.line("")
+                c.open("override fun deserialize(decoder: Decoder): ${t.id} {")
+                c.line("val value = (decoder as JsonDecoder).decodeJsonElement()")
+                for v in variants {
+                    if v.fields.len() == 0 { c.line("if (value == JsonPrimitive(${dollar_lit(v.wire)})) return ${v.type_id}") }
+                    else { c.line("if (value is JsonObject) value[${dollar_lit(v.wire)}]?.let { return json.decodeFromJsonElement(${v.type_id}.serializer(), it) }") }
+                }
+                c.line("throw SerializationException(${dollar_lit("${t.id} has no such variant")})")
+                c.close("}")
+                c.close("}")
+            }
+            for v in variants { kt_class(p, mut c, v.type_id, t.id, v.wire, v.doc, v.fields) }
+        },
+    }
+}
+
+priv fn kt_method(p: Plan, mut c: Code, op: PlanOp) {
+    let docs: Vec<str> = []
+    for a in op.args { if !a.doc.is_empty() { docs.push("@param ${a.id} ${a.doc.replace("\n", " ")}") } }
+    for f in op.failures { docs.push("@throws ${f.id} ${f.message.replace("\n", " ")}") }
+    c.line("")
+    c.doc(if docs.len() == 0 { op.doc.clone() } else { "${op.doc}\n\n${std.text.join(docs, "\n")}" })
+    if op.deprecated { c.line("@Deprecated(\"The API marks this operation as deprecated.\")") }
+    let params = ["${a.id}: ${kt_type(p, a.ty)}${if a.optional { "? = null" } else { "" }}" for a in op.args]
+    let result = if op.reply == "*/*" { "Response" } else { kt_type(p, op.reply_ty) }
+    c.open("public fun ${op.id}(${std.text.join(params, ", ")})${if result == "Unit" { "" } else { ": $result" }} {")
+    let path: Vec<str> = []
+    for part in op.parts {
+        match part {
+            .Text { text } => path.push(dollar_lit(text)),
+            .Arg { id, rest } => path.push("${if rest { "rest" } else { "segment" }}($id)"),
+        }
+    }
+    c.line("val call = Call(${lit(op.method)}, ${std.text.join(path, " + ")})")
+    for a in op.args {
+        let put = if a.ty is .List { .. } { "putAll" } else { "put" }
+        match a.place {
+            .Query => c.line("call.query.$put(${dollar_lit(a.wire)}, ${a.id})"),
+            .Header => c.line("call.headers.$put(${dollar_lit(a.wire)}, ${a.id})"),
+            .Cookie => c.line("call.cookies.$put(${dollar_lit(a.wire)}, ${a.id})"),
+            .Path => (),
+            .Body => {
+                match op.body {
+                    "application/json" => c.line("call.body = json.encodeToString(${a.id}).toByteArray()"),
+                    "application/x-www-form-urlencoded" => {
+                        c.line("val form = mutableListOf<Pair<String, String>>()")
+                        if a.ty is .Ref { name } && p.shape_of(name) is .Some(s) && s is .Object { fields } {
+                            for f in fields { c.line("form.${if f.ty is .List { .. } { "putAll" } else { "put" }}(${dollar_lit(f.wire)}, ${a.id}.${f.id})") }
+                        }
+                        c.line("call.body = pairs(form).toByteArray()")
+                    },
+                    _ => c.line("call.body = ${a.id}"),
+                }
+                c.line("call.media = ${lit(op.body)}")
+            },
+        }
+    }
+    c.line(match op.reply {
+        "" => "core.send(call)",
+        "*/*" => "return core.send(call)",
+        "text/plain" => "return core.send(call).body.decodeToString()",
+        "application/octet-stream" => "return core.send(call).body",
+        _ => "return core.read(call)",
+    })
+    c.close("}")
+}
+
+/// One file, `<Package>.kt`.
+pub fn kotlin(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
+    let p = plan(spec, options, Style {
+        reserved: KT_RESERVED, types_taken: "$KT_TYPES Call Problem", failure: "Exception", args_taken: "call core form json",
+        fields_taken: "hashCode toString equals copy", methods_taken: "segment rest pairs text escape hashCode toString equals",
+    })
+    let c = Code {}
+    c.doc(std.text.join([x.clone() for x in [p.banner(), p.description.clone()] if !x.is_empty()], "\n\n"))
+    c.line("package ${p.package}")
+    c.line("")
+    for used in ["java.net.URI", "java.net.URLEncoder", "java.net.http.HttpClient", "java.net.http.HttpRequest", "java.net.http.HttpResponse", "java.time.Duration", "java.util.Base64",
+        "kotlinx.serialization.KSerializer", "kotlinx.serialization.SerialName", "kotlinx.serialization.Serializable", "kotlinx.serialization.SerializationException",
+        "kotlinx.serialization.descriptors.SerialDescriptor", "kotlinx.serialization.descriptors.buildClassSerialDescriptor", "kotlinx.serialization.encoding.Decoder", "kotlinx.serialization.encoding.Encoder",
+        "kotlinx.serialization.json.Json", "kotlinx.serialization.json.JsonClassDiscriminator", "kotlinx.serialization.json.JsonDecoder", "kotlinx.serialization.json.JsonElement",
+        "kotlinx.serialization.json.JsonEncoder", "kotlinx.serialization.json.JsonObject", "kotlinx.serialization.json.JsonPrimitive", "kotlinx.serialization.json.contentOrNull", "kotlinx.serialization.json.encodeToJsonElement"] {
+        c.line("import $used")
+    }
+    c.block(KT_RUNTIME)
+    c.line("}")
+    for f in p.failures {
+        c.line("")
+        c.doc(std.text.join([x.clone() for x in ["`${f.code}`: ${f.message}", f.fix.clone()] if !x.is_empty()], " "))
+        c.line("public class ${f.id}(status: Int, code: String, message: String, fix: String?, issues: List<Issue>, body: String) :")
+        c.line("    ApiException(status, code, message, fix, issues, body)")
+    }
+    c.line("")
+    c.open("private fun make(status: Int, code: String, message: String, fix: String?, issues: List<Issue>, body: String): ApiException = when (code) {")
+    for f in p.failures { c.line("${dollar_lit(f.code)} -> ${f.id}(status, code, message, fix, issues, body)") }
+    c.line("else -> ApiException(status, code, message, fix, issues, body)")
+    c.close("}")
+    for t in p.types { kt_declare(p, mut c, t) }
+    c.line("")
+    c.doc("Every operation of ${p.title}, grouped by API.\n\n@param auth is asked before each request, so the credentials may change\n@param timeout is null for no limit")
+    c.open("public class Client(")
+    c.line("baseUrl: String${if p.base_url.is_empty() { "" } else { " = ${dollar_lit(p.base_url)}" }},")
+    c.line("headers: Map<String, String> = emptyMap(),")
+    c.line("timeout: Duration? = Duration.ofSeconds(30),")
+    c.line("transport: Transport = Transport.Java(),")
+    c.line("auth: () -> Auth = { Auth() },")
+    c.close(") {")
+    c.depth += 1
+    c.line("private val core = Core(baseUrl, auth, headers, timeout, transport)")
+    for g in p.groups { c.line("public val ${g.id}: ${g.type_id} = ${g.type_id}()") }
+    for g in p.groups {
+        c.line("")
+        c.line("/** The operations of ${g.name}. */")
+        c.open("public inner class ${g.type_id} internal constructor() {")
+        for op in g.ops { kt_method(p, mut c, op) }
+        c.close("}")
+    }
+    c.close("}")
+    [File { path: "${hyper.internal.apply_case(p.package, "PascalCase")}.kt", text: c.text }]
+}

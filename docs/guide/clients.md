@@ -25,6 +25,12 @@ The third argument is `hyper.client.Options { package: "todos", base_url: "https
 | Ruby | `ruby` | Ruby 3.4 and its standard library |
 | PHP | `php` | PHP 8.4 with `curl` |
 | C# | `csharp` | .NET 10 and its standard library |
+| Java | `java` | Java 21 and Jackson |
+| Kotlin | `kotlin` | The JVM and `kotlinx-serialization-json` |
+| Swift | `swift` | Swift 5.10 and Foundation, on Linux |
+| Dart | `dart` | Dart 3.11 and `package:http` |
+| Elixir | `elixir` | Elixir 1.18 and its standard library |
+| curl | `curl` | Bash and `curl` |
 
 ## What every client has
 
@@ -32,7 +38,7 @@ The third argument is `hyper.client.Options { package: "todos", base_url: "https
 - **Operations.** There is one method for each operation, grouped by API, with your doc comments.
 - **Optional values.** A field or an argument with a default can be left out, and then the server fills it in.
 - **Failures.** Each failure has a type or a value of its own, with its `status`, `code`, `message`, `fix` and `issues`. A failure that the spec does not name still has its status and its code.
-- **Credentials.** A client sends a bearer token, a name and password, an API key or cookies. In every language except Rust and Blood you can give it a function when they change.
+- **Credentials.** A client sends a bearer token, a name and password, an API key or cookies. Outside Rust, Blood and curl you can give it a function when they change.
 - **Your own transport.** You can replace the function that sends the request, for tests or for retries.
 
 Operations with `hidden: true` stay out of every client, with the types that only they use.
@@ -160,3 +166,83 @@ catch (TodoMissingException error)
 ```
 
 Every method takes a `CancellationToken`. `ClientOptions.Http` takes an `HttpClient` of your own, and then its rules for redirects and cookies hold.
+
+## Java
+
+```java
+var api = new Todos("http://localhost:8080", Todos.Auth.bearer(token));
+
+try {
+    var todo = api.todos().get(BigInteger.valueOf(7));
+} catch (Todos.TodoMissingException error) {
+    System.out.println(error.getMessage());
+}
+```
+
+Every type is inside the class of the API. A field that can be left out is `null`, and `withTitle("milk")` makes a changed copy. An unsigned integer of 64 bits is a `BigInteger`. A second constructor takes a `Supplier<Auth>`, the time limit and a `Transport`.
+
+## Kotlin
+
+```kotlin
+val api = Client("http://localhost:8080") { Auth(bearer = token) }
+
+try {
+    val todo = api.todos.get(7u)
+} catch (error: TodoMissingException) {
+    println(error.message)
+}
+```
+
+The file needs the Kotlin plugin for serialization. It is for the JVM, because it sends with `java.net.http`. The client blocks while it waits.
+
+## Swift
+
+```swift
+let api = Client(baseURL: "http://localhost:8080") { Auth(bearer: token) }
+
+do {
+    let todo = try await api.todos.get(id: 7)
+} catch let error as APIError where error.code == .todoMissing {
+    print(error.message)
+}
+```
+
+## Dart
+
+```dart
+final api = Client('http://localhost:8080', auth: () => Auth(bearer: token));
+
+try {
+  final todo = await api.todos.get_(BigInt.from(7));
+} on TodoMissingException catch (error) {
+  print(error.message);
+}
+```
+
+An unsigned integer of 64 bits is a `BigInt`. A name that is a word of Dart ends with `_`.
+
+## Elixir
+
+```elixir
+api = %Todos.Client{base_url: "http://localhost:8080", auth: %Todos.Auth{bearer: token}}
+
+case Todos.TodosApi.get(api, 7) do
+  {:ok, todo} -> todo.title
+  {:error, %Todos.Error{code: :todo_missing} = error} -> error.message
+end
+```
+
+The client sends with `:httpc`, which has no `QUERY` method. For an operation with that method, give the client a `:transport` of your own.
+
+## curl
+
+```sh
+export TODOS_BASE_URL=http://localhost:8080 TODOS_BEARER=$TOKEN
+
+bash todos.sh help
+bash todos.sh todos_get 7
+bash todos.sh todos_list --done true
+bash todos.sh todos_add '{"title":"milk"}'
+```
+
+The script prints the answer of the server. A failure goes to stderr with its code, and the exit status is 22. The credentials come from the environment, and the script keeps them out of the list of processes.

@@ -1,0 +1,451 @@
+/// The Dart client: one file over `package:http`, for Flutter and the command line.
+namespace hyper.client
+
+priv const DART_RESERVED: str = "abstract as assert async await base break case catch class const continue covariant default deferred do dynamic else enum export extends extension external factory false final finally for function get hide if implements import in interface is late library mixin new null on operator part required rethrow return sealed set show static super switch sync this throw true try typedef var void when while with yield values index wire"
+priv const DART_TYPES: str = "ApiException Auth BigInt Client Core DateTime Duration Enum Exception Function Future Issue Iterable List Map MapEntry Never Null Object Record Response Set String Symbol Type Uint8List Uri"
+
+priv const DART_RUNTIME: str = r#"
+/// One broken rule in the input.
+class Issue {
+  final String path;
+  final String code;
+  final String message;
+
+  const Issue(this.path, this.code, this.message);
+}
+
+/// Every failure that the server answers with. Each [code] has a subclass.
+class ApiException implements Exception {
+  final int status;
+
+  /// The stable name of the failure, or `unknown`.
+  final String code;
+  final String message;
+
+  /// What the caller can do about it.
+  final String? fix;
+  final List<Issue> issues;
+  final String body;
+
+  const ApiException(this.status, this.code, this.message, this.fix, this.issues, this.body);
+
+  @override
+  String toString() => '$runtimeType: $message';
+}
+
+/// The credentials of the caller. Those that are set go with every request.
+class Auth {
+  final String? bearer;
+
+  /// The name and the password.
+  final (String, String)? basic;
+  final String? apiKey;
+  final String apiKeyHeader;
+
+  /// A browser sends its own cookies and ignores these.
+  final Map<String, String> cookies;
+
+  const Auth({this.bearer, this.basic, this.apiKey, this.apiKeyHeader = 'X-API-Key', this.cookies = const {}});
+}
+
+typedef _Pairs = List<(String, Object?)>;
+
+class _Core {
+  final String baseUrl;
+  final FutureOr<Auth> Function() auth;
+  final Map<String, String> headers;
+  final Duration? timeout;
+  final http.Client client;
+
+  _Core(this.baseUrl, this.auth, this.headers, this.timeout, this.client);
+
+  Future<http.Response> send(
+    String method,
+    String path, {
+    _Pairs query = const [],
+    _Pairs headers = const [],
+    _Pairs cookies = const [],
+    List<int>? body,
+    String? media,
+  }) async {
+    final auth = await this.auth();
+    final search = _pairs(query);
+    final url = Uri.parse('${baseUrl.replaceFirst(RegExp(r'/+$'), '')}$path${search.isEmpty ? '' : '?$search'}');
+    // A redirect is not followed, so the credentials never reach another host.
+    final request = http.Request(method, url)..followRedirects = false;
+    if (body != null) request.bodyBytes = body;
+    request.headers.addAll(this.headers);
+    if (auth.basic case (final name, final password)) {
+      request.headers['Authorization'] = 'Basic ${base64Encode(utf8.encode('$name:$password'))}';
+    }
+    if (auth.bearer != null) request.headers['Authorization'] = 'Bearer ${auth.bearer}';
+    if (auth.apiKey case final key?) request.headers[auth.apiKeyHeader] = key;
+    if (media != null) request.headers['Content-Type'] = media;
+    for (final (name, value) in headers) {
+      if (value != null) request.headers[name] = _text(value);
+    }
+    final jar = {...auth.cookies};
+    for (final (name, value) in cookies) {
+      if (value != null) jar[name] = _text(value);
+    }
+    for (final MapEntry(:key, :value) in jar.entries) {
+      if (value.contains(RegExp(r'[\x00-\x20;,"\\\x7f]'))) {
+        throw ArgumentError.value(value.length, key, "the cookie has a character that a cookie can't hold; length");
+      }
+    }
+    if (jar.isNotEmpty) request.headers['Cookie'] = jar.entries.map((e) => '${e.key}=${e.value}').join('; ');
+
+    Future<http.Response> run() async => http.Response.fromStream(await client.send(request));
+    final reply = timeout == null ? await run() : await run().timeout(timeout!);
+    if (reply.statusCode < 200 || reply.statusCode >= 400) throw _failure(reply);
+    return reply;
+  }
+
+  Future<T> json<T>(Future<http.Response> sent, T Function(Object? json) read) async {
+    final reply = await sent;
+    final body = utf8.decode(reply.bodyBytes, allowMalformed: true);
+    try {
+      return read(_parse(body));
+    } on FormatException catch (error) {
+      throw ApiException(reply.statusCode, 'invalid_response', 'the answer is not what the spec says: ${error.message}', null, const [], body);
+    }
+  }
+}
+
+ApiException _failure(http.Response reply) {
+  final body = utf8.decode(reply.bodyBytes, allowMalformed: true);
+  Object? problem;
+  try {
+    problem = _parse(body);
+  } on FormatException {
+    // The body of an error page is not JSON. The status still says what happened.
+  }
+  final fields = problem is Map<String, Object?> ? problem : const <String, Object?>{};
+  String? string(Object? value) => value is String && value.isNotEmpty ? value : null;
+  final issues = [
+    if (fields['issues'] case final List<Object?> list)
+      for (final x in list)
+        if (x is Map<String, Object?>) Issue(string(x['path']) ?? '', string(x['code']) ?? '', string(x['message']) ?? ''),
+  ];
+  final message = string(fields['detail']) ?? string(fields['title']) ?? 'HTTP ${reply.statusCode}';
+  return _make(reply.statusCode, string(fields['code']) ?? 'unknown', message, string(fields['fix']), issues, body);
+}
+
+final _tokens = RegExp(r'"[^"\\]*(?:\\.[^"\\]*)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?');
+const _mark = '\u0000int:';
+
+/// `jsonDecode`, where an integer that an [int] can't hold is a [BigInt] and not a rounded number.
+Object? _parse(String body) {
+  if (!body.contains(RegExp(r'\d{16}'))) return jsonDecode(body);
+  final marked = body.replaceAllMapped(_tokens, (match) {
+    final token = match[0]!;
+    final wide = token.length >= 16 && RegExp(r'^-?\d+$').hasMatch(token) && int.tryParse(token) == null;
+    return wide ? '"\\u0000int:$token"' : token;
+  });
+  return jsonDecode(marked, reviver: (_, value) => value is String && value.startsWith(_mark) ? BigInt.parse(value.substring(_mark.length)) : value);
+}
+
+/// `jsonEncode`, which also writes a [BigInt] as a number.
+String _write(Object? value) => switch (value) {
+  BigInt() => value.toString(),
+  List() => '[${value.map(_write).join(',')}]',
+  Map() => '{${value.entries.map((e) => '${jsonEncode(e.key as String)}:${_write(e.value)}').join(',')}}',
+  _ => jsonEncode(value),
+};
+
+/// A value outside JSON: a string stays as it is.
+String _text(Object value) => value is String ? value : _write(value);
+
+/// A list repeats its key.
+String _pairs(_Pairs pairs) => [
+  for (final (name, value) in pairs)
+    for (final item in value is List ? value : [value])
+      if (item != null) '${Uri.encodeComponent(name)}=${Uri.encodeComponent(_text(item))}',
+].join('&');
+
+/// One segment of a path. A URL drops `.` and `..`, so they would reach another operation.
+String _segment(Object value) {
+  final text = _text(value);
+  if (text == '' || text == '.' || text == '..') throw ArgumentError("a path parameter can't be \"$text\"");
+  return Uri.encodeComponent(text);
+}
+
+/// The rest of a path, which keeps its slashes.
+String _rest(String value) => value.split('/').map(_segment).join('/');
+
+T _as<T>(Object? value) => value is T ? value : throw FormatException('expected $T, got ${value.runtimeType}');
+
+double _double(Object? value) => _as<num>(value).toDouble();
+
+BigInt _big(Object? value) => value is BigInt ? value : BigInt.from(_as<int>(value));
+
+List<T> _list<T>(Object? value, T Function(Object? json) read) => _as<List<Object?>>(value).map(read).toList();
+
+Map<String, T> _map<T>(Object? value, T Function(Object? json) read) => _as<Map<String, Object?>>(value).map((key, x) => MapEntry(key, read(x)));
+
+T? _maybe<T extends Object>(Object? value, T Function(Object? json) read) => value == null ? null : read(value);
+
+/// Leaves out the names whose value is not set.
+Map<String, Object?> _drop(Map<String, Object?> fields, Set<String> optional) =>
+    {for (final e in fields.entries) if (e.value != null || !optional.contains(e.key)) e.key: e.value};
+"#
+
+priv fn dart_type(p: Plan, ty: hyper.Type) -> str {
+    match ty {
+        .Any => "Object?",
+        .Nothing => "void",
+        .Bool => "bool",
+        .Int { bits, signed } => if bits == 64 && !signed { "BigInt" } else { "int" },
+        .Float { .. } => "double",
+        .Text => "String",
+        .Bytes => "Uint8List",
+        .List { item } => "List<${dart_type(p, std.Box.get(item))}>",
+        .Dict { value } => "Map<String, ${dart_type(p, std.Box.get(value))}>",
+        .Maybe { inner } => dart_optional(p, std.Box.get(inner)),
+        .Ref { name } => p.type_id(name),
+    }
+}
+
+priv fn dart_optional(p: Plan, ty: hyper.Type) -> str { if ty is .Any { "Object?" } else { "${dart_type(p, ty)}?" } }
+
+/// A function that reads `ty` from JSON.
+priv fn dart_reader(p: Plan, ty: hyper.Type) -> str {
+    match ty {
+        .Bool => "_as<bool>",
+        .Int { bits, signed } => if bits == 64 && !signed { "_big" } else { "_as<int>" },
+        .Float { .. } => "_double",
+        .Text => "_as<String>",
+        .Ref { name } => "${p.type_id(name)}._read",
+        .Any | .Nothing | .Bytes => "_as<Object?>",
+        .List { .. } | .Dict { .. } | .Maybe { .. } => "(x) => ${dart_read(p, ty, "x")}",
+    }
+}
+
+priv fn dart_read(p: Plan, ty: hyper.Type, at: str) -> str {
+    match ty {
+        .Any => at.clone(),
+        .List { item } => "_list($at, ${dart_reader(p, std.Box.get(item))})",
+        .Dict { value } => "_map($at, ${dart_reader(p, std.Box.get(value))})",
+        .Maybe { inner } => if std.Box.get(inner) is .Any { at.clone() } else { "_maybe($at, ${dart_reader(p, std.Box.get(inner))})" },
+        _ => "${dart_reader(p, ty)}($at)",
+    }
+}
+
+/// The JSON of `at`. `null` stays when `optional`.
+priv fn dart_write(p: Plan, ty: hyper.Type, at: str, optional: bool) -> str {
+    let q = if optional { "?" } else { "" }
+    match ty {
+        .List { item } => {
+            let inner = dart_write(p, std.Box.get(item), "x", false)
+            if inner == "x" { at.clone() } else { "$at$q.map((x) => $inner).toList()" }
+        },
+        .Dict { value } => {
+            let inner = dart_write(p, std.Box.get(value), "x", false)
+            if inner == "x" { at.clone() } else { "$at$q.map((key, x) => MapEntry(key, $inner))" }
+        },
+        .Maybe { inner } => dart_write(p, std.Box.get(inner), at, true),
+        .Ref { .. } => if p.is_text(ty) { "$at$q.wire" } else { "$at$q._write()" },
+        _ => at.clone(),
+    }
+}
+
+priv fn dart_doc(mut c: Code, text: str) { if !text.trim().is_empty() { c.lines("/// ", "/// ", text) } }
+
+priv fn dart_class(p: Plan, mut c: Code, id: str, of: str, doc: str, fields: Vec<PlanField>, t: PlanType, tag: str, name: str, nested: bool) {
+    c.line("")
+    dart_doc(mut c, doc)
+    c.open("final class $id${if of.is_empty() { "" } else { " extends $of" }} {")
+    for f in fields {
+        dart_doc(mut c, f.doc)
+        c.line("final ${if f.optional { dart_optional(p, f.ty) } else { dart_type(p, f.ty) }} ${f.id};")
+    }
+    if fields.len() > 0 { c.line("") }
+    let params = ["${if f.optional { "" } else { "required " }}this.${f.id}" for f in fields]
+    c.line("const $id(${if params.len() > 0 { "{${std.text.join(params, ", ")}}" } else { "" }});")
+    if t.read && !(!of.is_empty() && fields.len() == 0) {
+        c.line("")
+        c.open("static $id _read(Object? json) {")
+        c.line("final v = _as<Map<String, Object?>>(json);")
+        c.open("return $id(")
+        for f in fields {
+            let at = "v[${dollar_lit(f.wire)}]"
+            c.line("${f.id}: ${if f.optional { dart_read(p, .Maybe { inner: Box.new(f.ty.clone()) }, at) } else { dart_read(p, f.ty, at) }},")
+        }
+        c.close(");")
+        c.close("}")
+    }
+    c.line("")
+    if !t.written {
+        c.close("}")
+        return
+    }
+    if !of.is_empty() { c.line("@override") }
+    if nested && fields.len() == 0 { c.line("Object _write() => ${dollar_lit(name)};") } else {
+        c.open("${if of.is_empty() { "Map<String, Object?>" } else { "Object" }} _write() => ${if nested { "{${dollar_lit(name)}: " } else { "" }}_drop({")
+        if !tag.is_empty() { c.line("${dollar_lit(tag)}: ${dollar_lit(name)},") }
+        for f in fields { c.line("${dollar_lit(f.wire)}: ${dart_write(p, f.ty, f.id, f.optional)},") }
+        let may = std.text.join([dollar_lit(f.wire) for f in fields if f.optional], ", ")
+        c.close("}, const {$may})${if nested { "}" } else { "" }};")
+    }
+    c.close("}")
+}
+
+priv fn dart_declare(p: Plan, mut c: Code, t: PlanType) {
+    match t.shape {
+        .Object { fields } => dart_class(p, mut c, t.id, "", t.doc, fields, t, "", "", false),
+        .Choice { values } => {
+            c.line("")
+            dart_doc(mut c, t.doc)
+            c.open("enum ${t.id} {")
+            for i in 0..values.len() {
+                dart_doc(mut c, values[i].doc)
+                c.line("${values[i].id}(${dollar_lit(values[i].wire)})${if i + 1 < values.len() { "," } else { ";" }}")
+            }
+            c.line("")
+            c.line("/// The value on the wire.")
+            c.line("final String wire;")
+            c.line("")
+            c.line("const ${t.id}(this.wire);")
+            if t.read {
+                c.line("")
+                c.line("static ${t.id} _read(Object? json) => values.firstWhere((x) => x.wire == json, orElse: () => throw FormatException('${t.id} has no such value: $$json'));")
+            }
+            c.close("}")
+        },
+        .Union { tag, variants } => {
+            c.line("")
+            dart_doc(mut c, t.doc)
+            c.open("sealed class ${t.id} {")
+            c.line("const ${t.id}();")
+            c.line("")
+            c.open("static ${t.id} _read(Object? json) => switch (json) {")
+            for v in variants {
+                c.line(
+                    if !tag.is_empty() { "{${dollar_lit(tag)}: ${dollar_lit(v.wire)}} => ${if v.fields.len() == 0 { "const ${v.type_id}()" } else { "${v.type_id}._read(json)" }}," }
+                    else if v.fields.len() == 0 { "${dollar_lit(v.wire)} => const ${v.type_id}()," }
+                    else { "{${dollar_lit(v.wire)}: final Object? x} => ${v.type_id}._read(x)," },
+                )
+            }
+            c.line("_ => throw FormatException('${t.id} has no such variant: $$json'),")
+            c.close("};")
+            c.line("")
+            if t.written { c.line("Object _write();") }
+            c.close("}")
+            for v in variants { dart_class(p, mut c, v.type_id, t.id, v.doc, v.fields, t, tag, v.wire, tag.is_empty()) }
+        },
+    }
+}
+
+priv fn dart_method(p: Plan, mut c: Code, op: PlanOp) {
+    let docs: Vec<str> = [op.doc.clone()]
+    let args = ["[${a.id}]: ${a.doc.replace("\n", " ")}" for a in op.args if !a.doc.is_empty()]
+    if args.len() > 0 { docs.push(std.text.join(args, "\n\n")) }
+    if op.failures.len() > 0 { docs.push("Throws ${std.text.join(["[${f.id}]" for f in op.failures], ", ")}.") }
+    c.line("")
+    dart_doc(mut c, std.text.join(docs, "\n\n"))
+    if op.deprecated { c.line("@Deprecated('The API marks this operation as deprecated.')") }
+    let need = ["${dart_type(p, a.ty)} ${a.id}" for a in op.args if !a.optional]
+    let may = ["${dart_optional(p, a.ty)} ${a.id}" for a in op.args if a.optional]
+    if may.len() > 0 { need.push("{${std.text.join(may, ", ")}}") }
+    let result = if op.reply == "*/*" { "http.Response" } else { dart_type(p, op.reply_ty) }
+
+    let path: str = ""
+    for part in op.parts {
+        match part {
+            .Text { text } => path.push(text.replace("\\", "\\\\").replace("'", "\\'").replace("$$", "\\$$")),
+            .Arg { id, rest } => for a in op.args {
+                if a.id == id { path.push("$${${if rest { "_rest" } else { "_segment" }}(${dart_write(p, a.ty, id, false)})}") }
+            },
+        }
+    }
+    let call: Vec<str> = [dollar_lit(op.method), "'$path'"]
+    for (key, place) in [("query", Place.Query), ("headers", Place.Header), ("cookies", Place.Cookie)] {
+        let pairs = ["(${dollar_lit(a.wire)}, ${dart_write(p, a.ty, a.id, a.optional)})" for a in op.args if a.place == place]
+        if pairs.len() > 0 { call.push("$key: [${std.text.join(pairs, ", ")}]") }
+    }
+    if op.args.find({ a => a.place is .Body }) is .Some(body) {
+        let write = dart_write(p, body.ty, body.id, false)
+        call.push(match op.body {
+            "application/json" => "body: utf8.encode(_write($write))",
+            "application/x-www-form-urlencoded" => "body: utf8.encode(_pairs([for (final e in $write.entries) (e.key, e.value)]))",
+            _ => "body: ${body.id}",
+        })
+        call.push("media: ${dollar_lit(op.body)}")
+    }
+    let send = "_core.send(${std.text.join(call, ", ")})"
+    c.open("Future<$result> ${op.id}(${std.text.join(need, ", ")}) async {")
+    c.line(match op.reply {
+        "" => "await $send;",
+        "*/*" => "return $send;",
+        "text/plain" => "return utf8.decode((await $send).bodyBytes);",
+        "application/octet-stream" => "return (await $send).bodyBytes;",
+        _ => "return _core.json($send, ${dart_reader(p, op.reply_ty)});",
+    })
+    c.close("}")
+}
+
+/// One file, `<package>.dart`, for Dart 3 or later.
+pub fn dart(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
+    let p = plan(spec, options, Style {
+        values: "camelCase", reserved: DART_RESERVED, types_taken: DART_TYPES, failure: "Exception", args_taken: "http utf8 json",
+        fields_taken: "hashCode toString runtimeType noSuchMethod v json", methods_taken: "hashCode toString runtimeType noSuchMethod",
+    })
+    let c = Code { unit: "  " }
+    dart_doc(mut c, std.text.join([x.clone() for x in [p.banner(), p.description.clone()] if !x.is_empty()], "\n\n"))
+    c.line("library;")
+    c.line("")
+    for used in ["dart:async", "dart:convert", "dart:typed_data"] { c.line("import '$used';") }
+    c.line("")
+    c.line("import 'package:http/http.dart' as http;")
+    c.block(DART_RUNTIME)
+    for f in p.failures {
+        c.line("")
+        dart_doc(mut c, std.text.join([x.clone() for x in ["`${f.code}`: ${f.message}", f.fix.clone()] if !x.is_empty()], " "))
+        c.open("class ${f.id} extends ApiException {")
+        c.line("const ${f.id}(super.status, super.code, super.message, super.fix, super.issues, super.body);")
+        c.close("}")
+    }
+    c.line("")
+    c.open("ApiException _make(int status, String code, String message, String? fix, List<Issue> issues, String body) => switch (code) {")
+    for f in p.failures { c.line("${dollar_lit(f.code)} => ${f.id}(status, code, message, fix, issues, body),") }
+    c.line("_ => ApiException(status, code, message, fix, issues, body),")
+    c.close("};")
+    for t in p.types { dart_declare(p, mut c, t) }
+    for g in p.groups {
+        c.line("")
+        c.line("/// The operations of ${g.name}.")
+        c.open("class ${g.type_id} {")
+        c.line("final _Core _core;")
+        c.line("")
+        c.line("${g.type_id}._(this._core);")
+        for op in g.ops { dart_method(p, mut c, op) }
+        c.close("}")
+    }
+    c.line("")
+    c.line("/// Every operation of ${p.title}, grouped by API.")
+    c.open("class Client {")
+    c.line("final _Core _core;")
+    c.line("")
+    dart_doc(mut c, "[auth] is asked before each request, so the credentials may change. [timeout] is null for no limit.\n[client] sends the requests, such as a `MockClient` in a test.")
+    c.open("Client(")
+    c.line("String baseUrl, {")
+    c.line("FutureOr<Auth> Function() auth = _none,")
+    c.line("Map<String, String> headers = const {},")
+    c.line("Duration? timeout = const Duration(seconds: 30),")
+    c.line("http.Client? client,")
+    c.close("}) : _core = _Core(baseUrl, auth, headers, timeout, client ?? http.Client());")
+    if !p.base_url.is_empty() {
+        c.line("")
+        c.line("/// The server that the client was made for.")
+        c.line("static const baseUrl = ${dollar_lit(p.base_url)};")
+    }
+    c.line("")
+    c.line("static Auth _none() => const Auth();")
+    c.line("")
+    for g in p.groups { c.line("late final ${g.id} = ${g.type_id}._(_core);") }
+    c.line("")
+    c.line("/// Closes the connections.")
+    c.line("void close() => _core.client.close();")
+    c.close("}")
+    [File { path: "${p.package}.dart", text: c.text }]
+}
