@@ -5,6 +5,8 @@ namespace hyper.jose
 priv linear enum Private {
     Secret { bytes: std.crypto.Secret<Vec<u8>> },
     Pair { key: tls.ServerKey },
+    /// For `RS*`, in the form of [[hyper.jose.rsa.pack]].
+    Pkcs1 { bytes: std.crypto.Secret<std.bytes.Bytes> },
 }
 
 /// A key that signs with one algorithm. Keep it for as long as the program signs: an RSA key
@@ -27,6 +29,7 @@ pub fn Signer.wipe(move s: Signer) {
     match private {
         .Secret { bytes } => std.crypto.Secret.wipe(move bytes),
         .Pair { key } => tls.ServerKey.wipe(move key),
+        .Pkcs1 { bytes } => std.crypto.Secret.wipe(move bytes),
     }
 }
 
@@ -37,9 +40,7 @@ pub fn Signer.secret(alg: Alg, secret: [u8], kid: str = "") -> Signer fails { Er
     Signer { public, private: .Secret { bytes: std.crypto.Secret.from_mut(mut bytes) } }
 }
 
-/// The private JWK of a key for `EdDSA`, `ES256` or `ES384`. An RSA key also needs its CRT members,
-/// and signs with `PS256`, `PS384` or `PS512`: `RS*` only verifies here, because Blood's RSA has no
-/// public way to sign with PKCS#1 v1.5.
+/// The private JWK of a key. An RSA key also needs its CRT members `p`, `q`, `dp`, `dq` and `qi`.
 pub fn Signer.from_jwk(json: str, alg: Option<Alg> = .None) -> Signer fails { Error } {
     let p = read_jwk(json, "sign")?
     let chosen = jwk_alg(p, alg)?
@@ -48,11 +49,10 @@ pub fn Signer.from_jwk(json: str, alg: Option<Alg> = .None) -> Signer fails { Er
         let secret = jwk_bytes(p, "k")?
         return Signer { public, private: .Secret { bytes: std.crypto.Secret.from_mut(mut secret) } }
     }
-    if p.kty is .Rsa && !is_pss(chosen) { fail bad_key("RS256, RS384 and RS512 cannot sign here, so use PS256 or ES256") }
     let d = jwk_bytes(p, "d")?
     defer std.crypto.Wipe.wipe_in_place(mut d)
+    if p.kty is .Rsa { return Signer { public, private: rsa_private(p, public, d.view_of())? } }
     let key: tls.ServerKey = match p.kty {
-        .Rsa => rsa_private(p, public, d.view_of())?,
         .P384 => {
             let scalar: [u8; 48] = [0; 48]
             defer std.mem.volatile_zero(mut scalar)
@@ -86,20 +86,32 @@ priv fn Signer.fits(s: Signer) -> bool {
     if r is .Ok(sig) { s.public.verify_bytes("hyper.jose", sig.view_of()) } else { false }
 }
 
-priv fn rsa_private(p: Parsed, public: Key, d: [u8]) -> tls.ServerKey fails { Error } {
+priv fn rsa_private(p: Parsed, public: Key, d: [u8]) -> Private fails { Error } {
+    let (n, e) = (public.a.view_of(), public.b.view_of())
     let (f, g, dp, dq, qi) = (jwk_bytes(p, "p")?, jwk_bytes(p, "q")?, jwk_bytes(p, "dp")?, jwk_bytes(p, "dq")?, jwk_bytes(p, "qi")?)
-    let made = try tls.ServerKey.rsa(
-        public.a.view_of(), public.b.view_of(), d, f.view_of(), g.view_of(), dp.view_of(), dq.view_of(), qi.view_of(),
-    )
+    let made: Option<Private> = if is_pss(public.alg()) {
+        try rsa_pss_key(n, e, d, f.view_of(), g.view_of(), dp.view_of(), dq.view_of(), qi.view_of())
+    } else {
+        try rsa_pkcs1_key(n, e, d, f.view_of(), g.view_of(), dp.view_of(), dq.view_of(), qi.view_of())
+    }
     std.crypto.Wipe.wipe_in_place(mut f)
     std.crypto.Wipe.wipe_in_place(mut g)
     std.crypto.Wipe.wipe_in_place(mut dp)
     std.crypto.Wipe.wipe_in_place(mut dq)
     std.crypto.Wipe.wipe_in_place(mut qi)
     match move made {
-        .Ok(key) => key,
-        .Err(_) => fail bad_key("the parts of the RSA key do not fit together"),
+        .Some(key) => key,
+        .None => fail bad_key("the parts of the RSA key do not fit together"),
     }
+}
+
+priv fn rsa_pss_key(n: [u8], e: [u8], d: [u8], p: [u8], q: [u8], dp: [u8], dq: [u8], qi: [u8]) -> Private fails { tls.ServerConfigError } {
+    .Pair { key: tls.ServerKey.rsa(n, e, d, p, q, dp, dq, qi)? }
+}
+
+priv fn rsa_pkcs1_key(n: [u8], e: [u8], d: [u8], p: [u8], q: [u8], dp: [u8], dq: [u8], qi: [u8]) -> Private fails { hyper.jose.rsa.Refused } {
+    let packed = hyper.jose.rsa.pack(n, e, d, p, q, dp, dq, qi)?
+    .Pkcs1 { bytes: std.crypto.Secret.from_mut(mut packed) }
 }
 
 /// The JOSE signature of `data`. PSS takes its salt from the digest, so the same data gives the
@@ -113,6 +125,10 @@ pub fn Signer.sign_bytes(s: Signer, data: [u8]) -> Vec<u8> fails { Error } {
         .Secret { bytes } => {
             tls.hmac_into(hash, bytes.expose_bytes(), data, mut digest[0..n])
             std.slice.to_vec(digest[0..n])
+        },
+        .Pkcs1 { bytes } => {
+            tls.hash_into(hash, data, mut digest[0..n])
+            hyper.jose.rsa.sign(bytes.expose_bytes(), hash, digest[0..n]) catch { _ => fail bad_key("the key cannot sign") }
         },
         .Pair { key } => match alg.kty() {
             .Rsa => {
