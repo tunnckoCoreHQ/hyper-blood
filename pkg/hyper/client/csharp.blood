@@ -1,0 +1,462 @@
+/// The C# client: one file over the libraries of .NET.
+namespace hyper.client
+
+priv const CS_RESERVED: str = "abstract as base bool break byte case catch char checked class const continue decimal default delegate do double else enum event explicit extern false finally fixed float for foreach goto if implicit in int interface internal is lock long namespace new null object operator out override params private protected public readonly ref return sbyte sealed short sizeof stackalloc static string struct switch this throw true try typeof uint ulong unchecked unsafe ushort using virtual void volatile while await async var dynamic record required file scoped"
+priv const CS_TYPES: str = "ApiException Auth Client ClientOptions Core Issue Task List Dictionary String Object Exception HttpClient HttpMethod HttpRequestMessage HttpResponseMessage JsonNode JsonConverter JsonSerializer JsonException Uri CancellationToken TimeSpan Func Convert Encoding Enumerable Math Console Type Attribute"
+
+priv const CS_RUNTIME: str = r#"
+/// <summary>One broken rule in the input.</summary>
+public sealed record Issue(
+    [property: JsonPropertyName("path")] string Path,
+    [property: JsonPropertyName("code")] string Code,
+    [property: JsonPropertyName("message")] string Message);
+
+/// <summary>Every failure that the server answers with. Each code has a subclass.</summary>
+public class ApiException(int status, string code, string message, string? fix, IReadOnlyList<Issue> issues, string body) : Exception(message)
+{
+    public int Status { get; } = status;
+
+    /// <summary>The stable name of the failure, or <c>unknown</c>.</summary>
+    public string Code { get; } = code;
+
+    /// <summary>What the caller can do about it.</summary>
+    public string? Fix { get; } = fix;
+
+    public IReadOnlyList<Issue> Issues { get; } = issues;
+
+    public string Body { get; } = body;
+}
+
+/// <summary>The credentials of the caller. Those that are set go with every request.</summary>
+public sealed class Auth
+{
+    public string? Bearer { get; init; }
+
+    public (string Name, string Password)? Basic { get; init; }
+
+    public string? ApiKey { get; init; }
+
+    public string ApiKeyHeader { get; init; } = "X-API-Key";
+
+    public IReadOnlyDictionary<string, string> Cookies { get; init; } = new Dictionary<string, string>();
+}
+
+public sealed class ClientOptions
+{
+    public string BaseUrl { get; init; } = Core.DefaultBaseUrl;
+
+    public Auth Auth { get; init; } = new();
+
+    /// <summary>Replaces <see cref="Auth"/> for credentials that change.</summary>
+    public Func<CancellationToken, Task<Auth>>? AuthProvider { get; init; }
+
+    public IReadOnlyDictionary<string, string> Headers { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>
+    /// Sends the requests. The default gives up after 30 seconds and follows no redirect,
+    /// so the credentials never reach another host.
+    /// </summary>
+    public HttpClient? Http { get; init; }
+}
+
+internal sealed class Call(string method, string path)
+{
+    public string Method { get; } = method;
+    public string Path { get; } = path;
+    public List<KeyValuePair<string, string>> Query { get; } = [];
+    public List<KeyValuePair<string, string>> Headers { get; } = [];
+    public List<KeyValuePair<string, string>> Cookies { get; } = [];
+    public byte[]? Body { get; set; }
+    public string? Media { get; set; }
+}
+
+internal sealed class Core(ClientOptions options)
+{
+    private static readonly HttpClient Shared = new(new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false }) { Timeout = TimeSpan.FromSeconds(30) };
+
+    public static readonly JsonSerializerOptions Json = new() { AllowOutOfOrderMetadataProperties = true, RespectNullableAnnotations = true };
+
+    public async Task<HttpResponseMessage> SendAsync(Call call, CancellationToken cancel)
+    {
+        var auth = options.AuthProvider is null ? options.Auth : await options.AuthProvider(cancel).ConfigureAwait(false);
+        var headers = new Dictionary<string, string>(options.Headers, StringComparer.OrdinalIgnoreCase);
+        if (auth.Basic is var (name, password))
+        {
+            headers["Authorization"] = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes($"{name}:{password}"));
+        }
+        if (auth.Bearer is not null)
+        {
+            headers["Authorization"] = $"Bearer {auth.Bearer}";
+        }
+        if (auth.ApiKey is not null)
+        {
+            headers[auth.ApiKeyHeader] = auth.ApiKey;
+        }
+        foreach (var pair in call.Headers)
+        {
+            headers[pair.Key] = pair.Value;
+        }
+        var cookies = new Dictionary<string, string>(auth.Cookies);
+        foreach (var pair in call.Cookies)
+        {
+            cookies[pair.Key] = pair.Value;
+        }
+        foreach (var pair in cookies)
+        {
+            if (pair.Value.Any(c => c <= ' ' || c == 127 || ";,\"\\".Contains(c)))
+            {
+                throw new ArgumentException($"the cookie {pair.Key} has a character that a cookie can't hold");
+            }
+        }
+        if (cookies.Count > 0)
+        {
+            headers["Cookie"] = string.Join("; ", cookies.Select(pair => $"{pair.Key}={pair.Value}"));
+        }
+
+        var search = Pairs(call.Query);
+        var url = options.BaseUrl.TrimEnd('/') + call.Path + (search == "" ? "" : $"?{search}");
+        using var request = new HttpRequestMessage(new HttpMethod(call.Method), url);
+        if (call.Media is not null)
+        {
+            request.Content = new ByteArrayContent(call.Body ?? []);
+            request.Content.Headers.TryAddWithoutValidation("Content-Type", call.Media);
+        }
+        foreach (var pair in headers)
+        {
+            if (pair.Value.AsSpan().ContainsAny('\r', '\n', '\0') || !request.Headers.TryAddWithoutValidation(pair.Key, pair.Value))
+            {
+                throw new ArgumentException($"the header {pair.Key} can't be sent");
+            }
+        }
+        var response = await (options.Http ?? Shared).SendAsync(request, cancel).ConfigureAwait(false);
+        if ((int)response.StatusCode is >= 200 and < 400)
+        {
+            return response;
+        }
+        using (response)
+        {
+            throw Failure((int)response.StatusCode, await response.Content.ReadAsStringAsync(cancel).ConfigureAwait(false));
+        }
+    }
+
+    public async Task<byte[]> BytesAsync(Call call, CancellationToken cancel)
+    {
+        using var response = await SendAsync(call, cancel).ConfigureAwait(false);
+        return await response.Content.ReadAsByteArrayAsync(cancel).ConfigureAwait(false);
+    }
+
+    public async Task<string> TextAsync(Call call, CancellationToken cancel) =>
+        Encoding.UTF8.GetString(await BytesAsync(call, cancel).ConfigureAwait(false));
+
+    public async Task<T> JsonAsync<T>(Call call, CancellationToken cancel)
+    {
+        using var response = await SendAsync(call, cancel).ConfigureAwait(false);
+        var body = await response.Content.ReadAsStringAsync(cancel).ConfigureAwait(false);
+        try
+        {
+            return JsonSerializer.Deserialize<T>(body, Json)!;
+        }
+        catch (JsonException error)
+        {
+            throw new ApiException((int)response.StatusCode, "invalid_response", $"the answer is not what the spec says: {error.Message}", null, [], body);
+        }
+    }
+
+    private sealed record Problem(
+        [property: JsonPropertyName("title")] string? Title,
+        [property: JsonPropertyName("detail")] string? Detail,
+        [property: JsonPropertyName("code")] string? Code,
+        [property: JsonPropertyName("fix")] string? Fix,
+        [property: JsonPropertyName("issues")] List<Issue>? Issues);
+
+    private static ApiException Failure(int status, string body)
+    {
+        Problem? problem = null;
+        try
+        {
+            problem = JsonSerializer.Deserialize<Problem>(body, Json);
+        }
+        catch (JsonException)
+        {
+            // The body of an error page is not JSON. The status still says what happened.
+        }
+        var message = problem?.Detail ?? problem?.Title ?? $"HTTP {status}";
+        return Make(status, problem?.Code ?? "unknown", message, problem?.Fix, problem?.Issues ?? [], body);
+    }
+
+    /// <summary>A value outside JSON: a string stays as it is, and null is nothing.</summary>
+    private static string? Text<T>(T value)
+    {
+        var json = JsonSerializer.SerializeToElement(value, Json);
+        return json.ValueKind switch
+        {
+            JsonValueKind.Null => null,
+            JsonValueKind.String => json.GetString(),
+            _ => json.GetRawText(),
+        };
+    }
+
+    public static void Add<T>(List<KeyValuePair<string, string>> to, string name, T value)
+    {
+        if (Text(value) is { } text)
+        {
+            to.Add(new(name, text));
+        }
+    }
+
+    /// <summary>A list repeats its key.</summary>
+    public static void AddAll<T>(List<KeyValuePair<string, string>> to, string name, IEnumerable<T>? values)
+    {
+        foreach (var value in values ?? [])
+        {
+            Add(to, name, value);
+        }
+    }
+
+    public static string Pairs(List<KeyValuePair<string, string>> pairs) =>
+        string.Join("&", pairs.Select(pair => $"{Uri.EscapeDataString(pair.Key)}={Uri.EscapeDataString(pair.Value)}"));
+
+    /// <summary>One segment of a path. A URL drops "." and "..", so they would reach another operation.</summary>
+    public static string Segment<T>(T value)
+    {
+        var text = Text(value) ?? "";
+        return text is "" or "." or ".." ? throw new ArgumentException($"a path parameter can't be \"{text}\"") : Uri.EscapeDataString(text);
+    }
+
+    /// <summary>The rest of a path, which keeps its slashes.</summary>
+    public static string Rest(string value) => string.Join("/", value.Split('/').Select(Segment));
+"#
+
+priv fn cs_type(p: Plan, ty: hyper.Type) -> str {
+    match ty {
+        .Any => "JsonNode?",
+        .Nothing => "void",
+        .Bool => "bool",
+        .Int { bits, signed } => match bits { 8 => if signed { "sbyte" } else { "byte" }, 16 => if signed { "short" } else { "ushort" }, 32 => if signed { "int" } else { "uint" }, _ => if signed { "long" } else { "ulong" } },
+        .Float { bits } => if bits == 32 { "float" } else { "double" },
+        .Text => "string",
+        .Bytes => "byte[]",
+        .List { item } => "List<${cs_type(p, std.Box.get(item))}>",
+        .Dict { value } => "Dictionary<string, ${cs_type(p, std.Box.get(value))}>",
+        .Maybe { inner } => cs_optional(p, std.Box.get(inner)),
+        .Ref { name } => p.type_id(name),
+    }
+}
+
+priv fn cs_optional(p: Plan, ty: hyper.Type) -> str {
+    let made = cs_type(p, ty)
+    if made.ends_with("?") { made } else { "$made?" }
+}
+
+priv fn cs_doc(mut c: Code, text: str, tag: str) {
+    if text.trim().is_empty() { return }
+    let safe = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    let close = tag[0..tag.find(" ") ?? tag.len()].clone()
+    if safe.contains("\n") {
+        c.line("/// <$tag>")
+        c.lines("/// ", "/// ", safe)
+        c.line("/// </$close>")
+    } else { c.line("/// <$tag>$safe</$close>") }
+}
+
+priv fn cs_record(p: Plan, mut c: Code, id: str, of: str, doc: str, fields: Vec<PlanField>) {
+    c.line("")
+    cs_doc(mut c, doc, "summary")
+    let head = "public sealed record $id${if of.is_empty() { "" } else { " : $of" }}"
+    if fields.len() == 0 { c.line("$head;"); return }
+    c.line(head)
+    c.open("{")
+    for i in 0..fields.len() {
+        let f = fields[i]
+        if i > 0 { c.line("") }
+        cs_doc(mut c, f.doc, "summary")
+        c.line("[JsonPropertyName(${lit(f.wire)})]")
+        if f.optional { c.line("[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]") }
+        // A member can't have the name of its class.
+        let name = if f.id == id { "${f.id}Value" } else { f.id.clone() }
+        c.line("public ${if f.optional { cs_optional(p, f.ty) } else { "required ${cs_type(p, f.ty)}" }} $name { get; init; }")
+    }
+    c.close("}")
+}
+
+priv fn cs_declare(p: Plan, mut c: Code, t: PlanType) {
+    match t.shape {
+        .Object { fields } => cs_record(p, mut c, t.id, "", t.doc, fields),
+        .Choice { values } => {
+            c.line("")
+            cs_doc(mut c, t.doc, "summary")
+            c.line("[JsonConverter(typeof(JsonStringEnumConverter<${t.id}>))]")
+            c.line("public enum ${t.id}")
+            c.open("{")
+            for v in values {
+                cs_doc(mut c, v.doc, "summary")
+                c.line("[JsonStringEnumMemberName(${lit(v.wire)})]")
+                c.line("${v.id},")
+            }
+            c.close("}")
+        },
+        .Union { tag, variants } => {
+            c.line("")
+            cs_doc(mut c, t.doc, "summary")
+            if !tag.is_empty() {
+                c.line("[JsonPolymorphic(TypeDiscriminatorPropertyName = ${lit(tag)})]")
+                for v in variants { c.line("[JsonDerivedType(typeof(${v.type_id}), ${lit(v.wire)})]") }
+                c.line("public abstract record ${t.id};")
+            } else {
+                c.line("[JsonConverter(typeof(${t.id}Json))]")
+                c.line("public abstract record ${t.id};")
+                c.line("")
+                c.line("internal sealed class ${t.id}Json : JsonConverter<${t.id}>")
+                c.open("{")
+                c.line("public override ${t.id} Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)")
+                c.open("{")
+                c.line("using var document = JsonDocument.ParseValue(ref reader);")
+                c.line("var root = document.RootElement;")
+                for v in variants {
+                    let name = lit(v.wire)
+                    c.line(if v.fields.len() == 0 { "if (root.ValueKind == JsonValueKind.String && root.ValueEquals($name))" } else { "if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty($name, out var in${v.id}))" })
+                    c.open("{")
+                    c.line(if v.fields.len() == 0 { "return new ${v.type_id}();" } else { "return in${v.id}.Deserialize<${v.type_id}>(options) ?? throw new JsonException();" })
+                    c.close("}")
+                }
+                c.line("throw new JsonException(${lit("${t.id} has no such variant")});")
+                c.close("}")
+                c.line("")
+                c.line("public override void Write(Utf8JsonWriter writer, ${t.id} value, JsonSerializerOptions options)")
+                c.open("{")
+                c.line("switch (value)")
+                c.open("{")
+                for v in variants {
+                    c.open("case ${v.type_id}${if v.fields.len() == 0 { "" } else { " it" }}:")
+                    if v.fields.len() == 0 { c.line("writer.WriteStringValue(${lit(v.wire)});") } else {
+                        c.line("writer.WriteStartObject();")
+                        c.line("writer.WritePropertyName(${lit(v.wire)});")
+                        c.line("JsonSerializer.Serialize(writer, it, options);")
+                        c.line("writer.WriteEndObject();")
+                    }
+                    c.line("break;")
+                    c.depth -= 1
+                }
+                c.open("default:")
+                c.line("throw new JsonException(${lit("${t.id} has no such variant")});")
+                c.depth -= 1
+                c.close("}")
+                c.close("}")
+                c.close("}")
+            }
+            for v in variants { cs_record(p, mut c, v.type_id, t.id, v.doc, v.fields) }
+        },
+    }
+}
+
+priv fn cs_method(p: Plan, mut c: Code, op: PlanOp) {
+    c.line("")
+    cs_doc(mut c, op.doc, "summary")
+    for a in op.args { cs_doc(mut c, a.doc.replace("\n", " "), "param name=\"${a.id}\"") }
+    for f in op.failures { cs_doc(mut c, f.message, "exception cref=\"${f.id}\"") }
+    if op.deprecated { c.line("[Obsolete(\"The API marks this operation as deprecated.\")]") }
+    let params = ["${if a.optional { cs_optional(p, a.ty) } else { cs_type(p, a.ty) }} ${a.id}${if a.optional { " = null" } else { "" }}" for a in op.args]
+    params.push("CancellationToken cancel = default")
+    let result = match op.reply { "" => "Task", "*/*" => "Task<HttpResponseMessage>", _ => "Task<${cs_type(p, op.reply_ty)}>" }
+    c.line("public $result ${op.id}Async(${std.text.join(params, ", ")})")
+    c.open("{")
+    let path: Vec<str> = []
+    for part in op.parts {
+        match part {
+            .Text { text } => path.push(lit(text)),
+            .Arg { id, rest } => path.push("Core.${if rest { "Rest" } else { "Segment" }}($id)"),
+        }
+    }
+    c.line("var call = new Call(${lit(op.method)}, ${std.text.join(path, " + ")});")
+    for a in op.args {
+        let add = if a.ty is .List { .. } { "Core.AddAll" } else { "Core.Add" }
+        match a.place {
+            .Query => c.line("$add(call.Query, ${lit(a.wire)}, ${a.id});"),
+            .Header => c.line("$add(call.Headers, ${lit(a.wire)}, ${a.id});"),
+            .Cookie => c.line("$add(call.Cookies, ${lit(a.wire)}, ${a.id});"),
+            .Path => (),
+            .Body => {
+                match op.body {
+                    "application/json" => c.line("call.Body = JsonSerializer.SerializeToUtf8Bytes<${cs_type(p, a.ty)}>(${a.id}, Core.Json);"),
+                    "application/x-www-form-urlencoded" => {
+                        c.line("var form = new List<KeyValuePair<string, string>>();")
+                        if a.ty is .Ref { name } && p.shape_of(name) is .Some(s) && s is .Object { fields } {
+                            for f in fields { c.line("${if f.ty is .List { .. } { "Core.AddAll" } else { "Core.Add" }}(form, ${lit(f.wire)}, ${a.id}.${if f.id == p.type_id(name) { "${f.id}Value" } else { f.id.clone() }});") }
+                        }
+                        c.line("call.Body = Encoding.UTF8.GetBytes(Core.Pairs(form));")
+                    },
+                    _ => c.line("call.Body = ${a.id};"),
+                }
+                c.line("call.Media = ${lit(op.body)};")
+            },
+        }
+    }
+    c.line("return core.${match op.reply {
+        "" | "application/octet-stream" => "BytesAsync",
+        "*/*" => "SendAsync",
+        "text/plain" => "TextAsync",
+        _ => "JsonAsync<${cs_type(p, op.reply_ty)}>",
+    }}(call, cancel);")
+    c.close("}")
+}
+
+/// One file, `<Package>.cs`, for .NET 10 or later.
+pub fn csharp(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
+    let p = plan(spec, options, Style {
+        fields: "PascalCase", methods: "PascalCase", reserved: CS_RESERVED, types_taken: CS_TYPES, failure: "Exception",
+        args_taken: "call core cancel form", fields_taken: "Equals GetHashCode GetType ToString EqualityContract", methods_taken: "Equals GetHashCode GetType ToString",
+    })
+    let name = hyper.internal.apply_case(p.package, "PascalCase")
+    let c = Code {}
+    c.line("// <auto-generated>")
+    c.lines("// ", "// ", std.text.join([x.clone() for x in [p.banner(), p.description.clone()] if !x.is_empty()], "\n\n"))
+    c.line("// </auto-generated>")
+    c.line("#nullable enable")
+    for used in ["System", "System.Collections.Generic", "System.Linq", "System.Net.Http", "System.Text", "System.Text.Json", "System.Text.Json.Nodes", "System.Text.Json.Serialization", "System.Threading", "System.Threading.Tasks"] { c.line("using $used;") }
+    c.line("")
+    c.line("namespace $name;")
+    c.block(CS_RUNTIME)
+    c.depth += 1
+    c.line("")
+    c.line("public const string DefaultBaseUrl = ${lit(p.base_url)};")
+    c.line("")
+    c.line("private static ApiException Make(int status, string code, string message, string? fix, List<Issue> issues, string body) => code switch")
+    c.open("{")
+    for f in p.failures { c.line("${lit(f.code)} => new ${f.id}(status, code, message, fix, issues, body),") }
+    c.line("_ => new ApiException(status, code, message, fix, issues, body),")
+    c.close("};")
+    c.close("}")
+    for f in p.failures {
+        c.line("")
+        cs_doc(mut c, std.text.join([x.clone() for x in ["${f.code}: ${f.message}", f.fix.clone()] if !x.is_empty()], " "), "summary")
+        c.line("public sealed class ${f.id}(int status, string code, string message, string? fix, IReadOnlyList<Issue> issues, string body)")
+        c.line("    : ApiException(status, code, message, fix, issues, body);")
+    }
+    for t in p.types { cs_declare(p, mut c, t) }
+    for g in p.groups {
+        c.line("")
+        c.line("/// <summary>The operations of ${g.name}.</summary>")
+        c.line("public sealed class ${g.type_id}")
+        c.open("{")
+        c.line("private readonly Core core;")
+        c.line("")
+        c.line("internal ${g.type_id}(Core core) => this.core = core;")
+        for op in g.ops { cs_method(p, mut c, op) }
+        c.close("}")
+    }
+    c.line("")
+    cs_doc(mut c, "Every operation of ${p.title}, grouped by API.", "summary")
+    c.line("public sealed class Client")
+    c.open("{")
+    c.line("public Client(ClientOptions? options = null)")
+    c.open("{")
+    c.line("var core = new Core(options ?? new ClientOptions());")
+    for g in p.groups { c.line("${if g.id == "Client" { "ClientValue" } else { g.id.clone() }} = new ${g.type_id}(core);") }
+    c.close("}")
+    for g in p.groups {
+        c.line("")
+        c.line("public ${g.type_id} ${if g.id == "Client" { "ClientValue" } else { g.id.clone() }} { get; }")
+    }
+    c.close("}")
+    [File { path: "$name.cs", text: c.text }]
+}

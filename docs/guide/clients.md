@@ -1,6 +1,6 @@
 ---
 title: Typed clients
-description: A client for your API in TypeScript, Python, Go, Rust and Blood, from the same definition as the server
+description: A client for your API in the language of its caller, from the same definition as the server
 ---
 
 # Typed clients
@@ -22,6 +22,9 @@ The third argument is `hyper.client.Options { package: "todos", base_url: "https
 | Go | `go` | Go 1.24 and its standard library |
 | Rust | `rust` | The crates `serde`, `serde_json`, `http` and `ureq` |
 | Blood | `blood` | The package `http` of Blood |
+| Ruby | `ruby` | Ruby 3.4 and its standard library |
+| PHP | `php` | PHP 8.4 with `curl` |
+| C# | `csharp` | .NET 10 and its standard library |
 
 ## What every client has
 
@@ -29,7 +32,7 @@ The third argument is `hyper.client.Options { package: "todos", base_url: "https
 - **Operations.** There is one method for each operation, grouped by API, with your doc comments.
 - **Optional values.** A field or an argument with a default can be left out, and then the server fills it in.
 - **Failures.** Each failure has a type or a value of its own, with its `status`, `code`, `message`, `fix` and `issues`. A failure that the spec does not name still has its status and its code.
-- **Credentials.** A client sends a bearer token, a name and password, an API key or cookies. In TypeScript, Python and Go you can give it a function when they change.
+- **Credentials.** A client sends a bearer token, a name and password, an API key or cookies. In every language except Rust and Blood you can give it a function when they change.
 - **Your own transport.** You can replace the function that sends the request, for tests or for retries.
 
 Operations with `hidden: true` stay out of every client, with the types that only they use.
@@ -110,3 +113,50 @@ match try api.todos_get(7) {
 ```
 
 The requests go through the `http.Client` that your program provides, so a test provides `http.Client.Stub`. That layer refuses `http://` and private addresses until you allow them. Your workspace has to grant what `http` needs, and `blood pkg lock` names each grant.
+
+## Ruby
+
+```ruby
+require_relative "todos"
+
+api = Todos::Client.new("http://localhost:8080", auth: Todos::Auth.new(bearer: token), timeout: 5)
+
+begin
+  todo = api.todos.get(7)
+rescue Todos::TodoMissingError => e
+  puts e.message
+end
+```
+
+A struct is a `Data` class, so `todo.with(title: "milk")` makes a changed copy. The comments have the types for YARD.
+
+## PHP
+
+```php
+$api = new Todos\Client('http://localhost:8080', new Todos\Auth(bearer: $token), timeout: 5);
+
+try {
+    $todo = $api->todos->get(7);
+} catch (Todos\TodoMissingException $error) {
+    echo $error->getMessage();
+}
+```
+
+The property `name` of an exception holds the code of the failure, because `code` is a number in PHP. An unsigned integer of 64 bits that PHP can't hold is a string of digits, and you may pass one. In a field that takes any JSON, such an integer is a string when it is read, and it is sent back as a string.
+
+## C#
+
+```csharp
+var api = new Client(new ClientOptions { BaseUrl = "http://localhost:8080", Auth = new Auth { Bearer = token } });
+
+try
+{
+    var todo = await api.Todos.GetAsync(7);
+}
+catch (TodoMissingException error)
+{
+    Console.WriteLine(error.Message);
+}
+```
+
+Every method takes a `CancellationToken`. `ClientOptions.Http` takes an `HttpClient` of your own, and then its rules for redirects and cookies hold.
