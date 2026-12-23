@@ -1,5 +1,4 @@
 ---
-title: Install
 description: How to add Hyper to a Blood project
 ---
 

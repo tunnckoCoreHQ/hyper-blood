@@ -1,5 +1,4 @@
 ---
-title: Idempotency
 description: A request that is sent again gets the first answer, and the operation runs once
 ---
 

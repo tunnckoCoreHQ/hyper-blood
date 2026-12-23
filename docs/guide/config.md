@@ -1,5 +1,4 @@
 ---
-title: Configuration
 description: A typed configuration from the environment, checked once when the app starts
 ---
 

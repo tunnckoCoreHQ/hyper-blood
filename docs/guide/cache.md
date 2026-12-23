@@ -1,5 +1,4 @@
 ---
-title: Cache
 description: Answers from the store instead of from the operation
 ---
 

@@ -1,5 +1,4 @@
 ---
-title: WebSockets
 description: Take a connection, get its messages, and send to one caller or to a room
 ---
 

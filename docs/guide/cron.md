@@ -1,5 +1,4 @@
 ---
-title: Cron
 description: Jobs that run at a time, in one of many processes
 ---
 

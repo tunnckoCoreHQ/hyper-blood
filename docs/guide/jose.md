@@ -1,5 +1,4 @@
 ---
-title: Sign and verify tokens
 description: JWT, JWS, JWK and JWKS with hyper.jose
 ---
 

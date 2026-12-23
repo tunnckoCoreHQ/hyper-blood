@@ -1,5 +1,4 @@
 ---
-title: OpenAPI and JSON Schema
 description: The OpenAPI document, the docs page and the schemas that hyper-blood writes from your definition
 ---
 

@@ -1,5 +1,4 @@
 ---
-title: Command line
 description: One entry for your app, and a CLI for your API from the same definition
 ---
 

@@ -1,5 +1,4 @@
 ---
-title: Sign-in with JWT
 description: Find the caller from a bearer token, with a shared secret or the keys of an issuer
 ---
 

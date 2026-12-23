@@ -1,5 +1,4 @@
 ---
-title: Define an API
 description: Operations, parameters, schemas, failures and plugins
 ---
 

@@ -1,5 +1,4 @@
 ---
-title: Coming from Hyper
 description: Where each package of Hyper for Bun is in hyper-blood
 ---
 

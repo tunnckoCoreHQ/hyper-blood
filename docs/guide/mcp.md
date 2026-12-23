@@ -1,5 +1,4 @@
 ---
-title: MCP
 description: Operations as tools for models, over HTTP and over standard input and output
 ---
 

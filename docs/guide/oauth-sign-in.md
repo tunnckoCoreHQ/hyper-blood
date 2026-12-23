@@ -1,5 +1,4 @@
 ---
-title: Sign in with a provider
 description: Sign people in with Google, GitHub, Microsoft, Apple or any OpenID provider
 ---
 

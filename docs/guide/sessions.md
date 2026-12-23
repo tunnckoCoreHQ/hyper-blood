@@ -1,5 +1,4 @@
 ---
-title: Sessions
 description: Sign a person in with a cookie, protect it against other sites, and end it everywhere
 ---
 

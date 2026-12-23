@@ -1,5 +1,4 @@
 ---
-title: Webhooks
 description: Check the signature of a request from another service, and sign your own
 ---
 

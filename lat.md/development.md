@@ -10,7 +10,7 @@ The pages of `lat.md/` follow the lat.md format, and `pnpm lat` in `site` runs `
 - Each section starts with a paragraph of at most 250 characters.
 - A link to a page, a file, or a symbol is a wiki link, such as `[[overview#The parts]]`.
 - A comment `// @lat: [[section]]` in the code links to the section that explains that code.
-- A page of `docs/` starts with frontmatter that has a `title` and a `description`. It names only what a user types or sees.
+- A page of `docs/` starts with frontmatter that has a `description`, and then the title as a `#` heading. A `title` in the frontmatter too would show it two times. It names only what a user types or sees.
 
 ### The examples of the docs
 

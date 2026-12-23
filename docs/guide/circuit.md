@@ -1,5 +1,4 @@
 ---
-title: Circuit breaker
 description: Stop calling a service that fails, so that it can recover
 ---
 
