@@ -166,6 +166,9 @@ The limits need [the address of the caller](api.md#the-address-of-the-caller). W
 
 ## Limits
 
+- It cannot get the OpenID certificate for the basic profile, because that test sends most requests without PKCE. The one for the discovery document passes.
+- The userinfo endpoint takes the access token in the header only, not in a form.
+- `acr_values` is a wish. Your sign-in page sees it, and a client has to check the `acr` in the ID token.
 - The answer goes back in the query only. There is no `form_post`, no request object and no `claims` parameter.
 - There is no DPoP and no mutual TLS, so whoever has an access token can use it.
 - A sign-out at your app does not reach the other clients. There is no back-channel logout.
