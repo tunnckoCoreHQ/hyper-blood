@@ -17,6 +17,8 @@ Blood is a pre-alpha language and its cryptography is unaudited, so do not use t
 - [Store](guide/store.md): what plugins keep between requests
 - [Rate limit](guide/rate-limit.md): how many requests a caller sends
 - [Idempotency](guide/idempotency.md): a retry that runs once
+- [Cache](guide/cache.md): answers from the store
+- [Circuit breaker](guide/circuit.md): stop calling a service that fails
 - [OpenAPI and JSON Schema](guide/openapi.md): the schemas from your types
 - [llms.txt](guide/llms.md): the API in Markdown for language models
 - [HTTP plugins](guide/http-plugins.md): CORS, security headers, ETags, compression, timing and health probes

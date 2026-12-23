@@ -1,0 +1,165 @@
+namespace hyper.cache
+
+@derive(hyper.Api)
+service News {
+    @hyper.get(path: "/news")
+    @hyper.meta(cache: "60s", cache_stale: "5m", cache_tags: "news")
+    fn list(page: Option<u32>) -> str
+    @hyper.get(path: "/mine", scopes: "read")
+    @hyper.meta(cache: 60)
+    fn mine(who: hyper.Principal) -> str
+    @hyper.get(path: "/tenant")
+    @hyper.meta(cache: 60)
+    @hyper.headers(tenant: "X-Tenant")
+    fn tenant(tenant: str) -> str
+    /// `kind` picks what the operation answers.
+    @hyper.get(path: "/kinds/{kind}")
+    @hyper.meta(cache: 60, cache_stale: "5m")
+    fn kind(kind: str, mut c: hyper.Ctx) -> http.Response
+    @hyper.get(path: "/plain")
+    fn plain() -> str
+    @hyper.post(path: "/news")
+    fn add() -> str fails { hyper.store.Unavailable }
+}
+
+service Runs { fn next() -> u64; fn break_now(on: bool); fn broken() -> bool }
+struct Tally { n: u64, bad: bool }
+layer RunsLive: Runs {
+    let n: std.sync.Shared<std.sync.Mutex<Tally>> = std.sync.Shared.new_mutex<Tally>(Tally { n: 0, bad: false })
+    fn next() -> u64 { std.sync.Shared.with_mutex(n, { mut x => x.n += 1; x.n }) }
+    fn break_now(on: bool) { std.sync.Shared.with_mutex(n, { mut x => x.bad = on }) }
+    fn broken() -> bool { std.sync.Shared.with_mutex(n, { mut x => x.bad }) }
+}
+
+layer NewsLive: News needs { Runs, hyper.store.Store, std.sys.Random } {
+    fn list(page: Option<u32>) -> str { "news ${Runs.next()}" }
+    fn mine(who: hyper.Principal) -> str { "${who.subject} ${Runs.next()}" }
+    fn tenant(tenant: str) -> str { "$tenant ${Runs.next()}" }
+    fn kind(kind: str, mut c: hyper.Ctx) -> http.Response {
+        let r = http.Response.text(200, "${c.header("Accept-Language") ?? "-"} ${Runs.next()}")
+        match kind {
+            "cookie" => r.with_header("Set-Cookie", "a=1"),
+            "late-cookie" => { c.set_header("Set-Cookie", "a=1"); r },
+            "private" => r.with_header("Cache-Control", "private"),
+            "no-store" => r.with_header("Cache-Control", "no-store"),
+            "any" => r.with_header("Vary", "*"),
+            "stream" => r.with_content_type("text/event-stream"),
+            "missing" => http.Response.text(404, "${Runs.next()}"),
+            "partial" => http.Response.text(206, "${Runs.next()}"),
+            "lang" => r.with_header("Vary", "Accept-Language").with_header("Cache-Control", "public, max-age=5"),
+            "big" => http.Response.text(200, std.text.repeat("x", 5000)),
+            "broken" => if Runs.broken() { http.Response.text(500, "down") } else { r },
+            "bytes" => http.Response.bytes(200, [255, 0, Runs.next().to_u8()]),
+            _ => r,
+        }
+    }
+    fn plain() -> str { "${Runs.next()}" }
+    fn add() -> str fails { hyper.store.Unavailable } { purge("news")?; "ok" }
+}
+
+layer Fake: hyper.App needs { hyper.App } {
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        if c.header("X-User") is .Some(u) { c.principal = .Some(hyper.Principal { subject: u, scheme: "fake", scopes: hyper.internal.words(c.header("X-Scopes") ?? "read", " ") }) }
+        hyper.App.handle(mut c)
+    }
+    ..
+}
+
+fn body(path: str, headers: str = "") -> str needs { hyper.App } { std.text.from_utf8_lossy(hyper.call(.Get, path, headers).body.as_bytes()) }
+fn how(path: str, headers: str = "") -> str needs { hyper.App } { hyper.call(.Get, path, headers).header("X-Cache") ?? "-" }
+
+test "a kept answer comes back until it is too old, and the query is part of the key" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, NewsLive, News.App, Plugin(Config {}), Fake() } {
+        let first = hyper.call(.Get, "/news")
+        assert first.header("X-Cache") == .Some("miss") && first.header("Cache-Control") == .Some("private, max-age=60, stale-while-revalidate=300")
+        std.sys.Clock.TestControl.advance(std.time.seconds(10))
+        let hit = hyper.call(.Get, "/news")
+        assert hit.header("X-Cache") == .Some("hit") && hit.header("Age") == .Some("10") && hit.content_type == first.content_type && body("/news") == "news 1"
+        assert body("/news?page=2") == "news 2" && body("/news?page=2") == "news 2"
+        assert body("/plain") == "3" && body("/plain") == "4" && how("/plain") == "-"
+        std.sys.Clock.TestControl.advance(std.time.seconds(400))
+        assert body("/news") == "news 6"
+        assert hyper.call(.Get, "/kinds/bytes").body.as_bytes().eq([255, 0, 8]) && hyper.call(.Get, "/kinds/bytes").body.as_bytes().eq([255, 0, 8])
+    }
+}
+
+test "no caller gets the answer of another" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, NewsLive, News.App, Plugin(Config {}), Fake() } {
+        assert body("/mine", "X-User: ada\r\n") == "ada 1" && body("/mine", "X-User: ada\r\n") == "ada 1" && body("/mine", "X-User: bob\r\n") == "bob 2"
+        assert hyper.call(.Get, "/mine").status == 401 && hyper.call(.Get, "/mine", "X-User: ada\r\nX-Scopes: other\r\n").status == 403
+        assert body("/news") == "news 3" && body("/news", "Authorization: Bearer a\r\n") == "news 4" && body("/news", "Authorization: Bearer b\r\n") == "news 5" && body("/news", "Cookie: s=1\r\n") == "news 6"
+        assert body("/news", "Cookie: s=1\r\nCookie: t=2\r\n") == "news 7" && body("/news") == "news 3"
+        assert body("/tenant", "X-Tenant: a\r\n") == "a 8" && body("/tenant", "X-Tenant: b\r\n") == "b 9" && body("/tenant", "X-Tenant: a\r\n") == "a 8"
+    }
+}
+
+test "an auth plugin on the inside keeps the cache empty" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, NewsLive, News.App, Fake(), Plugin(Config {}) } {
+        assert body("/news", "X-User: ada\r\n") == "news 1" && body("/news", "X-User: bob\r\n") == "news 2"
+    }
+}
+
+test "what may not be shared or is not whole is never kept" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, NewsLive, News.App, Plugin(Config { max_bytes: 4000 }) } {
+        for kind in ["cookie", "late-cookie", "private", "no-store", "any", "stream", "missing", "partial", "big"] {
+            let _ = hyper.call(.Get, "/kinds/$kind")
+            assert how("/kinds/$kind") != "hit"
+        }
+        assert body("/news", "Range: bytes=0-1\r\n") != body("/news")
+        assert body("/news", "Range: bytes=0-1\r\n") != body("/news")
+    }
+}
+
+test "Vary keeps the answers for two languages apart" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, NewsLive, News.App, Plugin(Config {}) } {
+        assert body("/kinds/lang", "Accept-Language: de\r\n") == "de 1" && body("/kinds/lang", "Accept-Language: fr\r\n") == "fr 2"
+        assert body("/kinds/lang", "Accept-Language: de\r\n") == "de 1" && body("/kinds/lang", "Accept-Language: fr\r\n") == "fr 2" && body("/kinds/lang") == "- 3"
+        assert hyper.call(.Get, "/kinds/lang").header("Cache-Control") == .Some("public, max-age=5")
+    }
+}
+
+test "an old answer is there while one request makes a new one" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, NewsLive, News.App, Plugin(Config {}) } {
+        assert body("/news") == "news 1"
+        std.sys.Clock.TestControl.advance(std.time.seconds(61))
+        // Another process makes the new answer.
+        let c = hyper.store.key("cache", ["news_list", "localhost", "/news", "", ""])
+        assert hyper.store.Store.add("$c:refresh", "1", 30000)?
+        assert how("/news") == "stale" && body("/news") == "news 1"
+        std.sys.Clock.TestControl.advance(std.time.seconds(31))
+        assert body("/news") == "news 2" && how("/news") == "hit"
+    }
+}
+
+test "purge drops the answers with the tag" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, NewsLive, News.App, Plugin(Config {}) } {
+        assert body("/news") == "news 1" && body("/news?page=2") == "news 2" && body("/kinds/x") == "- 3"
+        assert hyper.call(.Post, "/news").status == 200
+        assert body("/news") == "news 4" && body("/news?page=2") == "news 5" && body("/kinds/x") == "- 3" && body("/news") == "news 4"
+    }
+}
+
+@derive(hyper.Api)
+service Wrong {
+    @hyper.post(path: "/w")
+    @hyper.meta(cache: 60)
+    fn w() -> str
+}
+layer WrongLive: Wrong { fn w() -> str { "w" } }
+
+test "a cache on a POST stops the start" {
+    let ok = try { provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), WrongLive, Wrong.App, Plugin(Config {}) } { true } } catch { hyper.BadConfig { .. } => false, hyper.store.Unavailable { .. } => true }
+    assert !ok
+}
+
+test "a failed refresh leaves the old answer" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, NewsLive, News.App, Plugin(Config {}) } {
+        assert body("/kinds/broken") == "- 1"
+        Runs.break_now(true)
+        std.sys.Clock.TestControl.advance(std.time.seconds(61))
+        let old = hyper.call(.Get, "/kinds/broken")
+        assert old.status == 200 && old.header("X-Cache") == .Some("stale") && body("/kinds/broken") == "- 1"
+        std.sys.Clock.TestControl.advance(std.time.seconds(400))
+        assert hyper.call(.Get, "/kinds/broken").status == 500
+    }
+}

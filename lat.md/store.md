@@ -33,3 +33,16 @@ The rate limit and the idempotency each decide what a dead store means. Both clo
 - [[pkg/hyper/rate_limit/rate_limit.blood]] counts in a fixed window with one `incr`. It has no other algorithm: Hyper has none, and one call is one step in every layer.
 - [[pkg/hyper/idempotency/idempotency.blood]] keeps the lock and the answer in one entry, and `swap` turns the first into the second. With two entries, a retry could arrive between them.
 - An auth plugin on the inside names the caller too late for the key. The idempotency plugin sees that and keeps nothing, so no caller gets the answer of another.
+- [[pkg/hyper/cache/cache.blood]] and [[pkg/hyper/circuit/circuit.blood]] open when the store is down, because they save work and guard nothing.
+
+### The cache refreshes in a request
+
+Hyper refreshes an old answer after it has answered. The server of `pkg/http` has no work after an answer, so the request that finds the old answer makes the new one and waits.
+
+A lock in the store picks that request. After a failure the lock stays, so the next try comes only when it ends.
+
+### Purge changes a version
+
+A store cannot list its keys, so `purge` cannot delete by tag. Each tag has a random version instead, and an answer counts only with the versions that were there before its operation ran.
+
+A tag that the store dropped gets a new random version, never an old one, so an answer from before a purge cannot come back.

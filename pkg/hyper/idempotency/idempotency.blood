@@ -8,6 +8,11 @@ pub struct Config {
     pub lock: str = "5m",
 }
 
+const REUSED: hyper.FailureSpec = hyper.FailureSpec { status: 422, code: "idempotency_key_reused", message: "This Idempotency-Key belongs to another request.", fix: "Send a new key with a new request." }
+const IN_FLIGHT: hyper.FailureSpec = hyper.FailureSpec { status: 409, code: "idempotency_in_flight", message: "The first request with this Idempotency-Key still runs.", fix: "Try again in a moment." }
+const MISSING: hyper.FailureSpec = hyper.FailureSpec { status: 400, code: "idempotency_key_missing", message: "This needs the header Idempotency-Key.", fix: "Send a new random key with each new request, and the same key with a retry." }
+const INVALID: hyper.FailureSpec = hyper.FailureSpec { status: 400, code: "idempotency_key_invalid", message: "The header Idempotency-Key must be one value of 1 to 255 visible characters." }
+
 @derive(Copy)
 struct Times { keep_ms: u64, lock_ms: u64 }
 
@@ -50,15 +55,13 @@ priv fn is_final(r: http.Response) -> bool {
 
 priv fn replay(r: Record, print: str) -> http.Response {
     if r.print != print {
-        return hyper.problem(422, "idempotency_key_reused", "This Idempotency-Key belongs to another request.", "Send a new key with a new request.")
+        return REUSED.response()
     }
     match r.answer {
         .Some(a) => a.response().with_header("Idempotent-Replayed", "true"),
-        .None => hyper.problem(409, "idempotency_in_flight", "The first request with this Idempotency-Key still runs.", "Try again in a moment.").with_header("Retry-After", "1"),
+        .None => IN_FLIGHT.response().with_header("Retry-After", "1"),
     }
 }
-
-priv fn down() -> http.Response { hyper.problem(503, "store_unavailable", "The service is not ready. Try again.").with_header("Retry-After", "1") }
 
 priv fn read_spec() -> hyper.Spec needs { hyper.App } { hyper.App.spec() }
 
@@ -87,6 +90,20 @@ pub layer Plugin(move config: Config): hyper.App needs { hyper.App, hyper.store.
     let times: Times = compile(config)?
     let endpoints: hyper.Spec = read_spec()
 
+    /// An operation that requires the header has it as a parameter, so that every output asks for it.
+    fn spec() -> hyper.Spec {
+        let s = hyper.App.spec()
+        for e in mut s.endpoints {
+            let mode = e.meta_of("idempotency") ?? ""
+            if e.is_read_only() || mode == "off" { continue }
+            for f in [REUSED, IN_FLIGHT, INVALID, hyper.store.DOWN] { e.add_failure(f) }
+            if mode != "required" { continue }
+            e.add_failure(MISSING)
+            e.params.push(hyper.Param { name: "idempotency_key", wire: "Idempotency-Key", at: .Header, ty: .Text, doc: "A new random value for each new request, and the same one for a retry." })
+        }
+        s
+    }
+
     fn handle(mut c: hyper.Ctx) -> http.Response {
         let .Some(e) = endpoints.by_route(c.route()) else { return hyper.App.handle(mut c) }
         let mode = e.meta_of("idempotency") ?? ""
@@ -97,10 +114,10 @@ pub layer Plugin(move config: Config): hyper.App needs { hyper.App, hyper.store.
         let given = hyper.store.header_values(c, "Idempotency-Key")
         if given.is_empty() {
             if mode != "required" { return hyper.App.handle(mut c) }
-            return hyper.problem(400, "idempotency_key_missing", "This needs the header Idempotency-Key.", "Send a new random key with each new request, and the same key with a retry.")
+            return MISSING.response()
         }
         if given.len() > 1 || !valid_key(given[0]) {
-            return hyper.problem(400, "idempotency_key_invalid", "The header Idempotency-Key must be one value of 1 to 255 visible characters.")
+            return INVALID.response()
         }
 
         let target = "${c.path()}?${std.text.from_utf8_lossy(c.req.query())}"
@@ -109,10 +126,10 @@ pub layer Plugin(move config: Config): hyper.App needs { hyper.App, hyper.store.
         parts.push(c.header("Content-Type") ?? "")
         parts.push(std.enc.hex_str(std.crypto.sha256(c.req.body_bytes())))
         let print = hyper.store.key("req", parts)
-        let run = try { std.enc.hex_str(std.sys.Random.bytes(16)?) } catch { std.os.Errno { .. } => return down() }
+        let run = try { std.enc.hex_str(std.sys.Random.bytes(16)?) } catch { std.os.Errno { .. } => return hyper.store.down() }
         let mine = std.json.encode(Record { print: print.clone(), run })
 
-        let known = try { claim(key, mine, print, times.lock_ms)? } catch { hyper.store.Unavailable { .. } => return down() }
+        let known = try { claim(key, mine, print, times.lock_ms)? } catch { hyper.store.Unavailable { .. } => return hyper.store.down() }
         if known is .Some(r) { return r.clone() }
 
         let before = c.reply_headers.len()
