@@ -1,0 +1,93 @@
+namespace hyper.api_key
+
+@derive(hyper.Api)
+service Vault {
+    @hyper.get(path: "/open")
+    fn open(who: Option<hyper.Principal>) -> str
+    @hyper.get(path: "/me", auth: true)
+    fn me(who: hyper.Principal) -> str
+    @hyper.get(path: "/admin", scopes: "read admin")
+    fn admin() -> str
+}
+layer VaultLive: Vault {
+    fn open(who: Option<hyper.Principal>) -> str { match who { .Some(p) => p.subject.clone(), .None => "nobody" } }
+    fn me(who: hyper.Principal) -> str { "${who.subject} ${who.scheme}" }
+    fn admin() -> str { "ok" }
+}
+
+const CI: str = "sk_0123456789abcdef0123456789abcdef"
+const ROOT: str = "sk_fedcba9876543210fedcba9876543210"
+
+fn keys() -> Vec<Key> fails { hyper.auth.WeakSecret } { [Key.of("ci", CI, ["read"])?, Key.of("root", ROOT, ["admin", "read"])?] }
+fn text(r: http.Response) -> str { match r.body { .Text(t) => t.clone(), _ => "" } }
+
+test "a key in either header names its caller, and scopes hold" {
+    let known = keys()?
+    provide { VaultLive, Vault.App, Static(known), Auth(Config {}) } {
+        assert text(hyper.call(.Get, "/me", "X-API-Key: $CI\r\n")) == "ci api_key"
+        assert text(hyper.call(.Get, "/me", "Authorization: bearer $ROOT\r\n")) == "root api_key"
+        assert text(hyper.call(.Get, "/open")) == "nobody"
+        assert hyper.call(.Get, "/admin", "X-API-Key: $CI\r\n").status == 403
+        assert hyper.call(.Get, "/admin", "X-API-Key: $ROOT\r\n").status == 200
+    }
+}
+
+test "a wrong or missing key is a 401 with a challenge" {
+    let known = keys()?
+    provide { VaultLive, Vault.App, Static(known), Auth(Config { realm: "a\", evil=\"1\r\nx: y" }) } {
+        let none = hyper.call(.Get, "/me")
+        assert none.status == 401 && none.header("WWW-Authenticate") == .Some("Bearer realm=\"a, evil=1x: y\"")
+        let wrong = hyper.call(.Get, "/open", "X-API-Key: ${CI}x\r\n")
+        assert wrong.status == 401 && (wrong.header("WWW-Authenticate") ?? "").contains("invalid_token")
+        assert !text(wrong).contains("sk_")
+        assert hyper.call(.Get, "/me", "X-API-Key: ${hyper.auth.digest(CI)}\r\n").status == 401
+        assert hyper.call(.Get, "/me?api_key=$CI").status == 401
+        assert hyper.call(.Get, "/me", "Authorization: Basic $CI\r\n").status == 401
+    }
+}
+
+test "the header, the prefix and bearer follow the config" {
+    let known = keys()?
+    provide { VaultLive, Vault.App, Static(known), Auth(Config { header: "X-Token", bearer: false, prefix: "sk_" }) } {
+        assert hyper.call(.Get, "/me", "X-Token: $CI\r\n").status == 200
+        assert hyper.call(.Get, "/me", "X-API-Key: $CI\r\n").status == 401
+        assert hyper.call(.Get, "/me", "Authorization: Bearer $CI\r\n").status == 401
+        assert hyper.call(.Get, "/open", "X-Token: pk_1\r\n").status == 401
+    }
+    provide { VaultLive, Vault.App, Static(known), Auth(Config { prefix: "sk_" }) } {
+        // Another plugin may know this token.
+        assert text(hyper.call(.Get, "/open", "Authorization: Bearer eyJ.a.b\r\n")) == "nobody"
+        assert hyper.call(.Get, "/open", "Authorization: Bearer sk_nope\r\n").status == 401
+    }
+}
+
+test "a short key, an empty key and a hash that is none are refused at boot" {
+    assert (try Key.of("ci", "")).is_err()
+    assert (try Key.of("ci", "                                        ")).is_err()
+    assert (try Key.of("ci", "short")).is_err()
+    for hash in ["", "abc", CI, "Z123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] {
+        let bad: Vec<Key> = [Key { id: "ci", hash: hash.clone() }]
+        let started = try { provide { Static(bad) } { true } } catch { hyper.auth.WeakSecret { .. } => false }
+        assert !started
+    }
+}
+
+test "an issued key has its prefix, 256 bits, and a hash that finds it" {
+    provide { std.sys.Random.Live } {
+        let (key, hash) = issue("sk_")?
+        let (other, _) = issue("sk_")?
+        assert key.starts_with("sk_") && key.len() == 46 && key != other && hash == hyper.auth.digest(key)
+        provide { VaultLive, Vault.App, Static([Key { id: "new", hash }]), Auth(Config {}) } {
+            assert text(hyper.call(.Get, "/me", "X-API-Key: $key\r\n")) == "new api_key"
+        }
+    }
+}
+
+layer Down: Keys { fn find(_hash: str) -> Option<Key> fails { hyper.store.Unavailable } { fail hyper.store.Unavailable { why: "db secret" } } }
+
+test "keys that cannot be read let nobody in" {
+    provide { VaultLive, Vault.App, Down, Auth(Config {}) } {
+        let r = hyper.call(.Get, "/me", "X-API-Key: $CI\r\n")
+        assert r.status == 503 && !text(r).contains("db secret")
+    }
+}

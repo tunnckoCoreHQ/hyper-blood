@@ -1,0 +1,500 @@
+/// Sessions: a random id in a cookie, and everything else in the store under the hash of that id.
+///
+///     provide { Memory(64 << 20), Todos.App, hyper.session.Sessions(hyper.session.Config {}) } { .. }
+///
+///     fn login(mut c: hyper.Ctx, who: Login) -> str fails { LoginError } {
+///         let user = check_password(who)?
+///         hyper.session.sign_in(mut c, user.id, user.scopes)
+///         "welcome"
+///     }
+///
+/// An operation changes the session in `ctx`, and the plugin writes it after the operation, before the answer goes out.
+/// An unsafe request with a session needs the token of [[hyper.csrf]].
+namespace hyper.session
+
+pub struct Config {
+    /// The name of the cookie, after `__Host-`.
+    pub cookie: str = "session",
+    /// The cookie with the CSRF token, which a script of the site may read.
+    pub csrf_cookie: str = "csrf",
+    /// A session ends when nobody uses it for this long.
+    pub idle_ms: u64 = 604_800_000,
+    /// A session ends this long after the sign-in, used or not. At most 400 days, like a cookie.
+    pub absolute_ms: u64 = 2_592_000_000,
+    pub same_site: http.SameSite = http.SameSite.Lax,
+    /// Cookies without `Secure` and `__Host-`, for plain HTTP on a machine that is not `localhost`. Never for a public site.
+    pub insecure: bool = false,
+    /// A sign-in beyond this ends the oldest session of the subject.
+    pub max_per_subject: u64 = 50,
+    pub csrf: hyper.csrf.Config = hyper.csrf.Config {},
+}
+
+/// Why the app does not start.
+@derive(Eq, Show)
+pub struct BadConfig { pub why: str }
+
+@derive(hyper.Failure, Copy, Eq, Show)
+pub enum Refused {
+    /// Another request changed the same part of the session at the same time.
+    @hyper.Failure(status: 409, code: "session_conflict", fix: "Send the request again.") Conflict,
+}
+
+/// One session of a subject, for a page that lists them.
+@derive(hyper.Schema, Eq, Show)
+pub struct Info {
+    /// Names the session, and is of no use to sign in.
+    pub handle: str,
+    /// Milliseconds since 1970.
+    pub created_ms: u64,
+    /// When it was last used, to about a minute.
+    pub seen_ms: u64,
+    /// The `User-Agent` of the sign-in.
+    pub agent: str,
+}
+
+const MAX_MS: u64 = 34_560_000_000
+const SLOT: str = "hyper.session"
+const TRIES: u64 = 100
+
+/// What the store holds for a session.
+@derive(std.Json, Eq, Show)
+struct Record {
+    handle: str,
+    subject: str = "",
+    scopes: Vec<str> = [],
+    created: u64,
+    seen: u64,
+    agent: str = "",
+    data: Map<str, str> = Map.new(),
+}
+
+/// What the store holds for each session of a subject. A session that is not in the list of its
+/// subject is over, so one write ends all of them.
+@derive(std.Json, Eq, Show)
+struct Entry { key: str, handle: str, created: u64 }
+
+@derive(std.Json, Eq, Show, Copy)
+enum Act { Stay, SignIn, Scopes, SignOut }
+
+@derive(std.Json, Eq, Show)
+struct Change { key: str, value: Option<str> }
+
+/// The session on its way through one request.
+@derive(std.Json, Eq, Show)
+struct Live {
+    /// The id in the cookie, or `""` when the request has no live session.
+    id: str = "",
+    /// Whether the request sent a cookie at all.
+    cookie: bool = false,
+    record: Option<Record> = .None,
+    reads: Vec<str> = [],
+    changes: Vec<Change> = [],
+    act: Act = Act.Stay,
+    subject: str = "",
+    scopes: Vec<str> = [],
+    /// Whether the next session starts without the data of this one.
+    fresh: bool = false,
+    everywhere: bool = false,
+}
+
+priv fn live_of(c: hyper.Ctx) -> Live {
+    match c.get(SLOT) { .Some(text) => std.json.decode<Live>(text) ?? Live {}, .None => Live {} }
+}
+priv fn keep(mut c: hyper.Ctx, live: Live) { c.set(SLOT, std.json.encode(live)) }
+
+// ── What an operation calls ─────────────────────────────────────────────────────────────────
+
+/// A value of the session. When the operation also changes this key, and another request changed it
+/// in the meantime, the answer is `409 session_conflict` and nothing is written.
+pub fn get(mut c: hyper.Ctx, key: str) -> Option<str> {
+    let live = live_of(c)
+    if !live.reads.contains(key) {
+        live.reads.push(key.clone())
+        keep(mut c, live)
+    }
+    let i = live.changes.len()
+    while i > 0 {
+        i -= 1
+        if live.changes[i].key == key { return live.changes[i].value.clone() }
+    }
+    if live.fresh { return .None }
+    match live.record { .Some(r) => r.data.lookup(key), .None => .None }
+}
+
+priv fn change(mut c: hyper.Ctx, key: str, value: Option<str>) {
+    let live = live_of(c)
+    live.changes.push(Change { key: key.clone(), value: value.clone() })
+    keep(mut c, live)
+}
+
+/// Sets a value. The first one starts a session, also for a caller who is not signed in.
+pub fn set(mut c: hyper.Ctx, key: str, value: str) { change(mut c, key, .Some(value.clone())) }
+pub fn remove(mut c: hyper.Ctx, key: str) { change(mut c, key, .None) }
+
+/// Signs the caller in, under a new id. The values of a session without a subject stay, and the values of another subject do not.
+pub fn sign_in(mut c: hyper.Ctx, subject: str, scopes: Vec<str> = []) {
+    if subject.is_empty() { return }
+    let live = live_of(c)
+    if live.record is .Some(r) {
+        if !r.subject.is_empty() && r.subject != subject { live.fresh = true }
+    }
+    live.act = Act.SignIn
+    live.subject = subject.clone()
+    live.scopes = scopes.clone()
+    keep(mut c, live)
+    c.principal = .Some(hyper.Principal { subject: subject.clone(), scopes: scopes.clone(), scheme: "session" })
+}
+
+/// Changes the scopes of the signed-in caller, under a new id.
+pub fn set_scopes(mut c: hyper.Ctx, scopes: Vec<str>) {
+    let live = live_of(c)
+    let subject = if live.act is .SignIn { live.subject.clone() } else { match live.record { .Some(r) => r.subject.clone(), .None => "" } }
+    if subject.is_empty() || live.act is .SignOut { return }
+    if live.act is .Stay { live.act = Act.Scopes }
+    live.scopes = scopes.clone()
+    keep(mut c, live)
+    c.principal = .Some(hyper.Principal { subject, scopes: scopes.clone(), scheme: "session" })
+}
+
+/// Ends this session. It ends also when the operation fails after this.
+pub fn sign_out(mut c: hyper.Ctx) {
+    let live = live_of(c)
+    live.act = Act.SignOut
+    live.fresh = true
+    live.changes = []
+    keep(mut c, live)
+    c.principal = .None
+}
+
+/// Ends every session of the caller, this one too.
+pub fn sign_out_everywhere(mut c: hyper.Ctx) {
+    sign_out(mut c)
+    let live = live_of(c)
+    live.everywhere = true
+    keep(mut c, live)
+}
+
+/// The token for a form of this session, as the field `csrf_token`. After a sign-in, only the next request has it.
+pub fn csrf_token(c: hyper.Ctx) -> Option<str> {
+    let live = live_of(c)
+    if live.id.is_empty() { .None } else { .Some(hyper.csrf.token(live.id)) }
+}
+
+/// The handle of the session of this request.
+pub fn current(c: hyper.Ctx) -> Option<str> {
+    match live_of(c).record { .Some(r) => .Some(r.handle.clone()), .None => .None }
+}
+
+// ── The sessions of a subject ───────────────────────────────────────────────────────────────
+
+/// The live sessions of a subject, the newest last.
+pub fn sessions_of(subject: str) -> Vec<Info> needs { hyper.store.Store } fails { hyper.store.Unavailable } {
+    let out: Vec<Info> = []
+    for e in entries(hyper.store.Store.get(index_key(subject))?) {
+        if record_of(hyper.store.Store.get(e.key)?) is .Some(r) {
+            out.push(Info { handle: r.handle.clone(), created_ms: r.created, seen_ms: r.seen, agent: r.agent.clone() })
+        }
+    }
+    out
+}
+
+/// Ends one session of a subject, and says whether there was one.
+pub fn end(subject: str, handle: str) -> bool needs { hyper.store.Store } fails { hyper.store.Unavailable } {
+    drop_entries(subject, { e => e.handle == handle })? > 0
+}
+
+/// Ends every session of a subject, but not the one with the handle `except`. Call it when a password changes. It gives the number of ended sessions.
+pub fn end_all(subject: str, except: str = "") -> u64 needs { hyper.store.Store } fails { hyper.store.Unavailable } {
+    drop_entries(subject, { e => except.is_empty() || e.handle != except })?
+}
+
+// ── The store ───────────────────────────────────────────────────────────────────────────────
+
+priv fn key_of(id: str) -> str { "session:id:${hyper.auth.digest(id)}" }
+priv fn index_key(subject: str) -> str { "session:of:${hyper.auth.digest(subject)}" }
+
+priv fn record_of(text: Option<str>) -> Option<Record> {
+    let .Some(t) = text else { return .None }
+    match (try std.json.decode<Record>(t)) { .Ok(r) => .Some(r.clone()), .Err(_) => .None }
+}
+priv fn entries(text: Option<str>) -> Vec<Entry> {
+    let .Some(t) = text else { return [] }
+    std.json.decode<Vec<Entry>>(t) ?? []
+}
+
+priv fn busy() -> hyper.store.Unavailable { hyper.store.Unavailable { why: "too many requests changed one session at once" } }
+
+/// Takes the entries that `ends` picks out of the list, then deletes their sessions. The list comes first: without its entry, a session is over.
+priv fn drop_entries(subject: str, ends: |Entry| -> bool) -> u64 needs { hyper.store.Store } fails { hyper.store.Unavailable } {
+    for _ in 0..TRIES {
+        let was = hyper.store.Store.get(index_key(subject))?
+        let stay: Vec<Entry> = []
+        let gone: Vec<Entry> = []
+        for e in entries(was) { if ends(e) { gone.push(e.clone()) } else { stay.push(e.clone()) } }
+        if gone.is_empty() { return 0 }
+        if hyper.store.Store.swap(index_key(subject), was, std.json.encode(stay), MAX_MS)? {
+            for e in gone { let _ = hyper.store.Store.delete(e.key)? }
+            return gone.len()
+        }
+    }
+    fail busy()
+}
+
+priv fn add_entry(subject: str, entry: Entry, now: u64, config: Config) needs { hyper.store.Store } fails { hyper.store.Unavailable } {
+    for _ in 0..TRIES {
+        let was = hyper.store.Store.get(index_key(subject))?
+        let live = [e.clone() for e in entries(was) if left(e.created, config.absolute_ms, now) > 0]
+        let over = if live.len() >= config.max_per_subject { live.len() - config.max_per_subject + 1 } else { 0 }
+        let stay = live.slice(over, live.len())
+        let gone = live.slice(0, over)
+        stay.push(entry.clone())
+        if hyper.store.Store.swap(index_key(subject), was, std.json.encode(stay), MAX_MS)? {
+            for e in gone { let _ = hyper.store.Store.delete(e.key)? }
+            return
+        }
+    }
+    fail busy()
+}
+
+/// Gives a session of the list its new key. False when the session ended in the meantime.
+priv fn move_entry(subject: str, from: str, to: str) -> bool needs { hyper.store.Store } fails { hyper.store.Unavailable } {
+    for _ in 0..TRIES {
+        let was = hyper.store.Store.get(index_key(subject))?
+        let list = entries(was)
+        let at = list.find_index({ e => e.key == from }) ?? return false
+        list[at].key = to.clone()
+        if hyper.store.Store.swap(index_key(subject), was, std.json.encode(list), MAX_MS)? { return true }
+    }
+    fail busy()
+}
+
+/// The milliseconds until `from + span`, or `0`.
+priv fn left(from: u64, span: u64, now: u64) -> u64 {
+    let end = from.checked_add(span) ?? std.u64.MAX
+    if end > now { end - now } else { 0 }
+}
+priv fn ttl(r: Record, now: u64, config: Config) -> u64 { std.num.min(left(r.seen, config.idle_ms, now), left(r.created, config.absolute_ms, now)) }
+
+priv fn random_text(bytes: u64) -> str needs { std.sys.Random } fails { hyper.store.Unavailable } {
+    let raw = try { std.sys.Random.bytes(bytes)? } catch { _ => fail hyper.store.Unavailable { why: "no random bytes" } }
+    std.enc.base64_str(raw, .UrlNoPad)
+}
+
+/// Writes a session under a new id, which only the cookie of the answer holds.
+priv fn write_new(r: Record, now: u64, config: Config) -> str needs { hyper.store.Store, std.sys.Random } fails { hyper.store.Unavailable } {
+    let id = random_text(32)?
+    if !hyper.store.Store.add(key_of(id), std.json.encode(r), std.num.max(ttl(r, now, config), 1))? { fail hyper.store.Unavailable { why: "a new session id was taken" } }
+    id
+}
+
+// ── One request ─────────────────────────────────────────────────────────────────────────────
+
+priv fn cookie_name(config: Config, name: str) -> str { if config.insecure { name.clone() } else { "__Host-$name" } }
+
+priv fn checked(config: Config) -> bool fails { BadConfig } {
+    if config.idle_ms == 0 || config.absolute_ms == 0 || config.absolute_ms > MAX_MS { fail BadConfig { why: "idle_ms and absolute_ms are more than 0, and absolute_ms is at most 400 days" } }
+    if config.max_per_subject == 0 { fail BadConfig { why: "max_per_subject is more than 0" } }
+    if config.cookie == config.csrf_cookie { fail BadConfig { why: "the two cookies need two names" } }
+    for name in [config.cookie.clone(), config.csrf_cookie.clone()] {
+        if cookie_line(config, name, "x", 1, true) is .None { fail BadConfig { why: "the cookie $name has a bad name, or SameSite=None without Secure" } }
+    }
+    true
+}
+
+priv fn cookie_line(config: Config, name: str, value: str, max_age: u64, http_only: bool) -> Option<str> {
+    let options = http.CookieOptions { http_only, secure: !config.insecure, same_site: config.same_site, max_age: .Some(max_age) }
+    http.Cookie.format(cookie_name(config, name), value, options)
+}
+
+/// Finds the live session of the request. An id that the store does not know is never taken over.
+priv fn load(c: hyper.Ctx, config: Config) -> Live needs { hyper.store.Store, std.sys.Clock } fails { hyper.store.Unavailable } {
+    let .Some(id) = http.cookie_str_opt(c.req.wire(), c.req.rx.view_of(), cookie_name(config, config.cookie)) else { return Live {} }
+    let none = Live { cookie: true }
+    if id.len() != 43 { return none }
+
+    let key = key_of(id)
+    let .Some(r) = record_of(hyper.store.Store.get(key)?) else { return none }
+    let listed = r.subject.is_empty() || entries(hyper.store.Store.get(index_key(r.subject))?).any({ e => e.key == key })
+    if !listed || ttl(r, hyper.auth.now_ms(), config) == 0 {
+        let _ = hyper.store.Store.delete(key)?
+        return none
+    }
+    Live { id, cookie: true, record: .Some(r) }
+}
+
+/// What happens to the cookies.
+enum Outcome { Keep, Clear, Issue { id: str, max_age_s: u64 } }
+
+/// `latest` with the changes of this request, unless another request changed what this one read.
+priv fn merged(live: Live, latest: Record) -> Map<str, str> fails { Refused } {
+    let data = latest.data.clone()
+    let before: Map<str, str> = match live.record { .Some(r) => r.data.clone(), .None => Map.new() }
+    for ch in live.changes {
+        if live.reads.contains(ch.key) && before.lookup(ch.key) != latest.data.lookup(ch.key) { fail .Conflict }
+    }
+    apply(mut data, live.changes)
+    data
+}
+priv fn apply(mut data: Map<str, str>, changes: Vec<Change>) {
+    for ch in changes {
+        match ch.value { .Some(v) => { data.insert(ch.key.clone(), v.clone()) }, .None => { let _ = data.remove(ch.key) } }
+    }
+}
+
+/// Closes the old id, so that no other request can still write under it, and gives its last state.
+priv fn retire(live: Live) -> Option<Record> needs { hyper.store.Store } fails { hyper.store.Unavailable, Refused } {
+    if live.id.is_empty() { return .None }
+    for _ in 0..TRIES {
+        let was = hyper.store.Store.get(key_of(live.id))?
+        let .Some(latest) = record_of(was) else { return .None }
+        if !live.fresh { let _ = merged(live, latest)? }
+        if hyper.store.Store.swap(key_of(live.id), was, "", 1000)? { return .Some(latest) }
+    }
+    fail busy()
+}
+
+priv fn commit(c: hyper.Ctx, live: Live, config: Config) -> Outcome needs { hyper.store.Store, std.sys.Clock, std.sys.Random } fails { hyper.store.Unavailable, Refused } {
+    let now = hyper.auth.now_ms()
+    let owner = match live.record { .Some(r) => r.subject.clone(), .None => "" }
+    if live.everywhere && !owner.is_empty() { let _ = end_all(owner)? }
+
+    match live.act {
+        .Stay => {
+            if !live.id.is_empty() { return update(live, now, config)? }
+            if live.changes.is_empty() { return .Keep }
+            let r = Record { handle: random_text(9)?, created: now, seen: now, agent: agent_of(c) }
+            apply(mut r.data, live.changes)
+            Outcome.Issue { id: write_new(r, now, config)?, max_age_s: config.absolute_ms / 1000 }
+        },
+        .SignIn => {
+            let r = Record { handle: random_text(9)?, subject: live.subject.clone(), scopes: live.scopes.clone(), created: now, seen: now, agent: agent_of(c) }
+            let old = retire(live)?
+            if old is .Some(o) {
+                if !live.fresh { r.data = o.data.clone() }
+                if !owner.is_empty() { let _ = drop_entries(owner, { e => e.handle == o.handle })? }
+            }
+            apply(mut r.data, live.changes)
+            let id = write_new(r, now, config)?
+            add_entry(r.subject, Entry { key: key_of(id), handle: r.handle.clone(), created: now }, now, config)?
+            Outcome.Issue { id, max_age_s: config.absolute_ms / 1000 }
+        },
+        .Scopes => {
+            let .Some(o) = retire(live)? else { return .Clear }
+            let r = Record { data: merged(live, o)?, scopes: live.scopes.clone(), seen: now, ..o.clone() }
+            let id = write_new(r, now, config)?
+            if !move_entry(owner, key_of(live.id), key_of(id))? {
+                let _ = hyper.store.Store.delete(key_of(id))?
+                return .Clear
+            }
+            Outcome.Issue { id, max_age_s: left(r.created, config.absolute_ms, now) / 1000 }
+        },
+        .SignOut => {
+            if live.record is .Some(r) {
+                if !owner.is_empty() { let _ = drop_entries(owner, { e => e.handle == r.handle })? }
+                let _ = hyper.store.Store.delete(key_of(live.id))?
+            }
+            if live.cookie { .Clear } else { .Keep }
+        },
+    }
+}
+
+/// Writes the changes over the newest state. When the session ended in the meantime, it stays ended.
+/// A request that changes nothing writes at most once a minute, to keep the session from being idle.
+priv fn update(live: Live, now: u64, config: Config) -> Outcome needs { hyper.store.Store } fails { hyper.store.Unavailable, Refused } {
+    let .Some(mine) = live.record else { return .Keep }
+    let due = std.num.min(config.idle_ms / 10, 60_000)
+    if live.changes.is_empty() && left(mine.seen, due, now) > 0 { return .Keep }
+
+    for _ in 0..TRIES {
+        let was = hyper.store.Store.get(key_of(live.id))?
+        let .Some(latest) = record_of(was) else { return .Keep }
+        let r = Record { data: merged(live, latest)?, seen: std.num.max(now, latest.seen), ..latest.clone() }
+        if hyper.store.Store.swap(key_of(live.id), was, std.json.encode(r), std.num.max(ttl(r, now, config), 1))? { return .Keep }
+    }
+    fail busy()
+}
+
+priv fn agent_of(c: hyper.Ctx) -> str {
+    let agent = c.header("User-Agent") ?? ""
+    let end = agent.floor_char_boundary(std.num.min(agent.len(), 200))
+    agent[0..end].clone()
+}
+
+priv const CACHE_HEADERS: [str; 4] = ["Cache-Control", "CDN-Cache-Control", "Surrogate-Control", "Expires"]
+
+/// The answer with its cookies. An answer with a cookie is for one person, so no cache may keep it,
+/// whatever the operation said.
+priv fn with_cookies(mut c: hyper.Ctx, move answer: http.Response, outcome: Outcome, config: Config) -> http.Response {
+    let (id, max_age) = match outcome {
+        .Keep => return answer,
+        .Clear => ("", 0u64),
+        .Issue { id, max_age_s } => (id.clone(), max_age_s),
+    }
+    let others: Vec<(str, str)> = []
+    for (k, v) in c.reply_headers {
+        if !CACHE_HEADERS.any({ h => k.eq_ignore_ascii_case(h) }) { others.push((k.clone(), v.clone())) }
+    }
+    c.reply_headers = others
+    for h in CACHE_HEADERS {
+        if answer.header(h) is .Some(_) { answer = answer.with_header(h, if h == "Expires" { "0" } else { "no-store" }) }
+    }
+    answer = answer.with_header("Cache-Control", "no-store")
+
+    let token = if id.is_empty() { "" } else { hyper.csrf.token(id) }
+    for line in [cookie_line(config, config.cookie, id, max_age, true), cookie_line(config, config.csrf_cookie, token, max_age, false)] {
+        if line is .Some(l) { answer = answer.with_added_header("Set-Cookie", l) }
+    }
+    answer
+}
+
+/// An answer to a session is private, unless the operation says how to cache it.
+priv fn private_by_default(c: hyper.Ctx, move answer: http.Response) -> http.Response {
+    let said = answer.header("Cache-Control").is_some() || c.reply_headers.any({ h => h.0.eq_ignore_ascii_case("Cache-Control") })
+    if said { answer } else { answer.with_added_header("Cache-Control", "private, no-cache") }
+}
+
+/// Gives each request its session. Put it after the plugins that cache or compress answers, and
+/// before the plugins for tokens and keys, which know their caller first.
+///
+/// When the store is down, a request with a session cookie gets `503`, and so does a sign-in.
+pub layer Sessions(config: Config): hyper.App needs { hyper.App, hyper.store.Store, std.sys.Clock, std.sys.Random } fails { BadConfig } {
+    let ready: bool = checked(config)?
+    let open: Vec<u32> = csrf_off()
+
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        let live = try { load(c, config)? } catch { e => return hyper.Failure.one<hyper.store.Unavailable>(e).response() }
+        keep(mut c, live)
+        let exempt = open.contains(c.route())
+        // Basic is sent by the browser on its own, as a cookie is. A token or a key is not.
+        let ambient = match c.principal { .Some(p) => p.scheme == "basic", .None => true }
+        if live.record is .Some(r) {
+            if ambient && !exempt {
+                try { hyper.csrf.check(c, live.id, config.csrf)? } catch { e => return hyper.Failure.one<hyper.csrf.Refused>(e).response() }
+            }
+            if c.principal is .None && !r.subject.is_empty() {
+                c.principal = .Some(hyper.Principal { subject: r.subject.clone(), scopes: r.scopes.clone(), scheme: "session" })
+            }
+        }
+
+        let answer = hyper.App.handle(mut c)
+        let after = live_of(c)
+        // A sign-in that another site sends would put the visitor into an account of the attacker.
+        if after.act is .SignIn && !exempt && hyper.csrf.is_unsafe(c) && hyper.csrf.crosses(c, config.csrf.trusted_origins) {
+            return hyper.Failure.one<hyper.csrf.Refused>(.CrossSite).response()
+        }
+        if answer.status >= 500 {
+            if !(after.act is .SignOut) && !after.everywhere { return answer }
+            after.act = Act.SignOut
+        }
+
+        let outcome = try { commit(c, after, config)? } catch {
+            hyper.store.Unavailable { why } => return hyper.Failure.one<hyper.store.Unavailable>(hyper.store.Unavailable { why }).response(),
+            Refused.Conflict => return hyper.Failure.one<Refused>(.Conflict).response(),
+        }
+        if after.record is .Some(_) { answer = private_by_default(c, answer) }
+        with_cookies(mut c, answer, outcome, config)
+    }
+    ..
+}
+
+priv fn csrf_off() -> Vec<u32> needs { hyper.App } { hyper.internal.csrf_off(hyper.App.spec()) }

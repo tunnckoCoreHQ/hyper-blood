@@ -1,0 +1,105 @@
+/// Callers with a name and a password in `Authorization: Basic`, for a page of the staff or a tool.
+///
+///     let ada = hyper.basic.User.of("ada", password, ["admin"])?
+///     provide { Memory(1 << 20), Todos.App, hyper.basic.Static([ada]), hyper.basic.Auth(Config {}) } { .. }
+///
+/// A request without a password goes on with no caller, so a public operation stays public.
+namespace hyper.basic
+
+/// The shortest password that [[User.of]] takes, in bytes.
+pub const MIN_PASSWORD: u64 = 12
+
+/// A user that the app knows when it starts. It holds the hash of the password.
+pub struct User { pub name: str, hash: str, pub scopes: Vec<str> }
+
+pub fn User.of(name: str, password: str, scopes: Vec<str> = []) -> User fails { hyper.auth.WeakSecret } {
+    if name.is_empty() || name.contains(":") { fail hyper.auth.WeakSecret { of: "a user", why: "a name is not empty and has no colon" } }
+    if password.trim().len() < MIN_PASSWORD {
+        fail hyper.auth.WeakSecret { of: name.clone(), why: "a password has at least $MIN_PASSWORD bytes" }
+    }
+    User { name: name.clone(), hash: hyper.auth.digest(password), scopes: scopes.clone() }
+}
+
+/// Who may enter. Write a layer for users in a database, and compare with `std.crypto.argon2id` there.
+pub shareable service Users {
+    /// The scopes of the user, or `.None` when the name or the password is wrong.
+    fn check(name: str, password: str) -> Option<Vec<str>> fails { hyper.store.Unavailable }
+}
+
+pub layer Static(users: Vec<User>): Users {
+    fn check(name: str, password: str) -> Option<Vec<str>> {
+        let hash = hyper.auth.digest(password)
+        let found: Option<Vec<str>> = .None
+        for u in users {
+            let named = hyper.auth.same(u.name, name)
+            let matches = hyper.auth.same(u.hash, hash)
+            if named && matches { found = .Some(u.scopes.clone()) }
+        }
+        found
+    }
+}
+
+pub struct Config {
+    /// What the browser shows in its dialog.
+    pub realm: str = "Restricted",
+    /// How many wrong passwords one name may have in a window. After that, also the right one gets `429` until the window ends.
+    pub max_failures: u64 = 10,
+    pub window_ms: u64 = 60_000,
+    /// Other origins that may send unsafe requests. A browser sends the password by itself, like a cookie.
+    pub trusted_origins: Vec<str> = [],
+}
+
+/// Finds the caller by its name and password.
+pub layer Auth(config: Config): hyper.App needs { hyper.App, Users, hyper.store.Store } {
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        let challenge = "Basic realm=${hyper.auth.quoted(config.realm)}, charset=\"UTF-8\""
+        if c.principal is .None {
+            if hyper.auth.credential(c, "Basic") is .Some(given) {
+                let who = try { caller(c, given, config)? } catch {
+                    http.Answered { answer } => return hyper.auth.challenged(answer, challenge),
+                }
+                c.principal = .Some(who)
+            }
+        }
+        hyper.auth.challenged(hyper.App.handle(mut c), challenge)
+    }
+    ..
+}
+
+priv fn split(given: str) -> Option<(str, str)> {
+    let raw: Vec<u8> = std.enc.base64_decode_vec(given, .Standard) ?? return .None
+    let text: str = std.bytes.to_str(raw) ?? return .None
+    let colon = text.find(":") ?? return .None
+    let name: str = text[0..colon].clone()
+    let password: str = text[colon + 1..].clone()
+    .Some((name, password))
+}
+
+priv fn caller(c: hyper.Ctx, given: str, config: Config) -> hyper.Principal needs { Users, hyper.store.Store } fails { http.Answered } {
+    let .Some((name, password)) = split(given) else { fail http.Answered { answer: hyper.auth.refused("password") } }
+    if hyper.csrf.is_unsafe(c) && hyper.csrf.crosses(c, config.trusted_origins) {
+        fail http.Answered { answer: hyper.Failure.one<hyper.csrf.Refused>(.CrossSite).response() }
+    }
+
+    let counter = "basic:${hyper.auth.digest(name)}"
+    let scopes: Option<Vec<str>> = try {
+        let failures = std.num.parse_u64(hyper.store.Store.get(counter)? ?? "0") ?? 0
+        if failures >= config.max_failures { fail http.Answered { answer: too_many(config.window_ms) } }
+        let found = Users.check(name, password)?
+        if found is .None {
+            let (_, left) = hyper.store.Store.incr(counter, 1, config.window_ms)?
+            if failures + 1 >= config.max_failures { fail http.Answered { answer: too_many(left) } }
+        }
+        found
+    } catch {
+        hyper.store.Unavailable { why } => fail http.Answered { answer: hyper.Failure.one<hyper.store.Unavailable>(hyper.store.Unavailable { why }).response() },
+        http.Answered { answer } => fail http.Answered { answer },
+    }
+    let .Some(s) = scopes else { fail http.Answered { answer: hyper.auth.refused("password") } }
+    hyper.Principal { subject: name, scopes: s, scheme: "basic" }
+}
+
+priv fn too_many(left_ms: u64) -> http.Response {
+    hyper.problem(429, "too_many_attempts", "There were too many wrong passwords.", "Wait, then try again.")
+        .with_header("Retry-After", "${left_ms / 1000 + 1}")
+}

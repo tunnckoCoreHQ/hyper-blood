@@ -1,0 +1,50 @@
+/// What the sign-in plugins share: credentials from a header, hashes, and refusals.
+namespace hyper.auth
+
+/// A secret that is too short to guard anything. The app does not start with it.
+@derive(Eq, Show)
+pub struct WeakSecret {
+    /// Whose secret it is. Never the secret itself.
+    pub of: str,
+    pub why: str,
+}
+
+/// The credential after `scheme` in the header `Authorization`, or `.None` when the header has another scheme.
+pub fn credential(c: hyper.Ctx, scheme: str) -> Option<str> {
+    let .Some(given) = c.header("Authorization") else { return .None }
+    let space = given.find(" ") ?? given.len()
+    if !given[0..space].eq_ignore_ascii_case(scheme) { return .None }
+    let rest = given[space..].trim()
+    if rest.is_empty() { .None } else { .Some(rest) }
+}
+
+/// The SHA-256 of `text` as 64 hex digits: how a key is stored. Only for a random secret, never for a password that a person chose.
+pub fn digest(text: str) -> str { std.enc.hex_32(std.crypto.sha256(text)) }
+
+/// Whether two texts are equal, in a time that depends on their lengths only.
+pub fn same(a: str, b: str) -> bool { std.crypto.ct_eq(a, b) }
+
+/// Adds the challenge that a `401` needs. The app may answer `401` with no plugin involved.
+pub fn challenged(move answer: http.Response, challenge: str) -> http.Response {
+    if answer.status != 401 { return answer }
+    answer.with_added_header("WWW-Authenticate", challenge)
+}
+
+/// `realm` as a quoted string: nothing in it can end the string or the header.
+pub fn quoted(realm: str) -> str {
+    let out: str = "\""
+    for c in realm.chars() {
+        if c >= 32 && c < 127 && c != 34 && c != 92 { std.text.push_byte(mut out, c.to_u8()) }
+    }
+    out.push("\"")
+    out
+}
+
+/// `401` for a credential that is present and wrong.
+pub fn refused(what: str) -> http.Response { hyper.problem(401, "invalid_credentials", "The $what is not valid.", "Send a valid $what.") }
+
+/// Milliseconds since 1970.
+pub fn now_ms() -> u64 needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    if ns <= 0 { 0 } else { ns.to_u64() / 1_000_000 }
+}

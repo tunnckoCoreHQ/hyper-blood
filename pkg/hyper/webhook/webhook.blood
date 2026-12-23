@@ -1,0 +1,258 @@
+/// Signed requests from another service, checked over the exact bytes of the body before the operation reads them.
+///
+///     @hyper.post(path: "/hooks/stripe", auth: true)
+///     @hyper.meta(webhook: "stripe")
+///     fn paid(event: Event)
+///
+///     let stripe = hyper.webhook.Source { name: "stripe", scheme: .Stripe, secrets: [secret] }
+///     provide { Memory(1 << 20), Hooks.App, hyper.webhook.Webhooks([stripe]) } { .. }
+namespace hyper.webhook
+
+/// How a service signs. [[Scheme.Standard]] is https://www.standardwebhooks.com, which Svix uses too.
+@derive(Eq, Show)
+pub enum Scheme {
+    Standard,
+    Stripe,
+    GitHub,
+    Slack,
+    /// An HMAC of the body alone, after `prefix` in `header`. SHA-256 in hex, unless a flag says otherwise.
+    Hmac { header: str, prefix: str, sha512: bool, base64: bool },
+}
+
+pub struct Source {
+    /// What `@hyper.meta(webhook: "..")` names, and the subject of the caller.
+    pub name: str,
+    pub scheme: Scheme,
+    /// Any of them may have signed, so that a secret can be replaced without a gap.
+    pub secrets: Vec<str>,
+    /// How far the time of the signature may be off, both ways. GitHub and `Hmac` sign no time.
+    pub tolerance_s: u64 = 300,
+    /// Whether the same delivery is handled once.
+    pub once: bool = true,
+    /// How long a delivery is remembered when its scheme signs an id or no time.
+    pub remember_ms: u64 = 86_400_000,
+}
+
+/// Why the app does not start.
+@derive(Eq, Show)
+pub struct BadSource { pub source: str, pub why: str }
+
+@derive(hyper.Failure, Copy, Eq, Show)
+pub enum Refused {
+    /// The signature is missing.
+    @hyper.Failure(status: 401) MissingSignature,
+    /// The signature does not match the body.
+    @hyper.Failure(status: 401) InvalidSignature,
+    /// The time of the signature is not a number of seconds.
+    @hyper.Failure(status: 401) InvalidTimestamp,
+    /// The signature is too old or from the future.
+    @hyper.Failure(status: 401) TimestampExpired,
+}
+
+/// What a good signature says.
+@derive(Eq, Show)
+pub struct Verified {
+    /// The id of the delivery, when the scheme signs one.
+    pub id: str = "",
+    /// Seconds since 1970, when the scheme signs a time.
+    pub timestamp: Option<u64> = .None,
+    /// The same for the same delivery, and only signed data is in it.
+    pub delivery: str,
+}
+
+priv const BUSY_MS: u64 = 300_000
+
+/// The key bytes of a secret. The secrets of Standard Webhooks are Base64 after `whsec_`.
+priv fn key_of(scheme: Scheme, secret: str) -> Vec<u8> {
+    if scheme is .Standard {
+        let from: u64 = if secret.starts_with("whsec_") { 6 } else { 0 }
+        return std.enc.base64_decode_vec(secret[from..], .Standard) ?? []
+    }
+    std.bytes.of_str(secret)
+}
+
+priv fn mac(key: [u8], signed_prefix: str, body: [u8], sha512: bool) -> Vec<u8> {
+    if sha512 {
+        let m = std.crypto.HmacSha512.new(key)
+        m.update(signed_prefix)
+        m.update(body)
+        return m.finish().to_vec()
+    }
+    let m = std.crypto.HmacSha256.new(key)
+    m.update(signed_prefix)
+    m.update(body)
+    m.finish().to_vec()
+}
+
+priv fn encoded(tag: [u8], base64: bool) -> str { if base64 { std.enc.base64_str(tag, .Standard) } else { std.enc.hex_str(tag) } }
+
+/// Whether one of `given` is the signature under one of the secrets.
+priv fn matches(source: Source, signed_prefix: str, body: [u8], given: Vec<str>, sha512: bool, base64: bool) -> bool {
+    for secret in source.secrets {
+        let key = key_of(source.scheme, secret)
+        if key.is_empty() { continue }
+        let want = mac(key, signed_prefix, body, sha512)
+        for g in given {
+            let raw: Vec<u8> = if base64 { std.enc.base64_decode_vec(g, .Standard) ?? [] } else { std.enc.hex_decode_vec(g) ?? [] }
+            if std.crypto.ct_eq(want, raw) { return true }
+        }
+    }
+    false
+}
+
+/// `text` as seconds, when it is near `now_s`. Only digits count, so `1e9`, `+5` and `NaN` do not.
+priv fn time_of(text: str, now_s: u64, tolerance_s: u64) -> u64 fails { Refused } {
+    for b in std.bytes.of_str(text) {
+        if b < '0' || b > '9' { fail .InvalidTimestamp }
+    }
+    let at: u64 = std.num.parse_u64(text) ?? 0
+    if at == 0 { fail .InvalidTimestamp }
+    let off = if at > now_s { at - now_s } else { now_s - at }
+    if off > tolerance_s { fail .TimestampExpired }
+    at
+}
+
+priv fn without(text: str, prefix: str) -> str { if text.starts_with(prefix) { text[prefix.len()..].clone() } else { text.clone() } }
+
+/// Checks a signature over `body`. `header` gives the value of a header, so this also works outside a server.
+pub fn verify(source: Source, body: [u8], now_s: u64, header: |str| -> Option<str>) -> Verified fails { Refused } {
+    match source.scheme {
+        .Standard => {
+            let id = header("webhook-id") ?? header("svix-id") ?? ""
+            let time = header("webhook-timestamp") ?? header("svix-timestamp") ?? ""
+            let list = header("webhook-signature") ?? header("svix-signature") ?? ""
+            if id.is_empty() || time.is_empty() || list.is_empty() { fail .MissingSignature }
+            let at = time_of(time, now_s, source.tolerance_s)?
+            let given: Vec<str> = [s[3..].clone() for s in list.split(" ") if s.starts_with("v1,")]
+            if given.is_empty() { fail .MissingSignature }
+            if !matches(source, "$id.$time.", body, given, false, true) { fail .InvalidSignature }
+            Verified { id: id.clone(), timestamp: .Some(at), delivery: hyper.auth.digest("id $id") }
+        },
+        .Stripe => {
+            let time: str = ""
+            let given: Vec<str> = []
+            for part in (header("Stripe-Signature") ?? fail Refused.MissingSignature).split(",") {
+                let p = part.trim()
+                if p.starts_with("t=") { time = p[2..].clone() }
+                if p.starts_with("v1=") { given.push(p[3..].clone()) }
+            }
+            let at = time_of(time, now_s, source.tolerance_s)?
+            if given.is_empty() { fail .MissingSignature }
+            if !matches(source, "$time.", body, given, false, false) { fail .InvalidSignature }
+            Verified { timestamp: .Some(at), delivery: hyper.auth.digest("$time.${std.enc.hex_32(std.crypto.sha256(body))}") }
+        },
+        .GitHub => {
+            let given = without(header("X-Hub-Signature-256") ?? fail Refused.MissingSignature, "sha256=")
+            if !matches(source, "", body, [given], false, false) { fail .InvalidSignature }
+            Verified { delivery: std.enc.hex_32(std.crypto.sha256(body)) }
+        },
+        .Slack => {
+            let given = without(header("X-Slack-Signature") ?? fail Refused.MissingSignature, "v0=")
+            let time = header("X-Slack-Request-Timestamp") ?? fail Refused.MissingSignature
+            let at = time_of(time, now_s, source.tolerance_s)?
+            if !matches(source, "v0:$time:", body, [given], false, false) { fail .InvalidSignature }
+            Verified { timestamp: .Some(at), delivery: hyper.auth.digest("$time.${std.enc.hex_32(std.crypto.sha256(body))}") }
+        },
+        .Hmac { header: name, prefix, sha512, base64 } => {
+            let given = header(name) ?? fail Refused.MissingSignature
+            if !given.starts_with(prefix) { fail .InvalidSignature }
+            if !matches(source, "", body, [without(given, prefix)], sha512, base64) { fail .InvalidSignature }
+            Verified { delivery: std.enc.hex_32(std.crypto.sha256(body)) }
+        },
+    }
+}
+
+/// The headers that sign `body`, for a service that sends webhooks. It signs with every secret when the scheme can hold more than one signature, else with the first.
+/// `id` is only for [[Scheme.Standard]]: the same for each try of one event.
+pub fn sign(source: Source, id: str, now_s: u64, body: [u8]) -> Vec<(str, str)> {
+    let keys: Vec<Vec<u8>> = [key_of(source.scheme, s) for s in source.secrets]
+    match source.scheme {
+        .Standard => {
+            let tags: Vec<str> = ["v1,${encoded(mac(k, "$id.$now_s.", body, false), true)}" for k in keys]
+            [("webhook-id", id.clone()), ("webhook-timestamp", "$now_s"), ("webhook-signature", std.text.join(tags, " "))]
+        },
+        .Stripe => {
+            let tags: Vec<str> = ["v1=${encoded(mac(k, "$now_s.", body, false), false)}" for k in keys]
+            [("Stripe-Signature", "t=$now_s,${std.text.join(tags, ",")}")]
+        },
+        .GitHub => [("X-Hub-Signature-256", "sha256=${encoded(mac(first(keys), "", body, false), false)}")],
+        .Slack => [
+            ("X-Slack-Request-Timestamp", "$now_s"),
+            ("X-Slack-Signature", "v0=${encoded(mac(first(keys), "v0:$now_s:", body, false), false)}"),
+        ],
+        .Hmac { header, prefix, sha512, base64 } => [(header.clone(), "$prefix${encoded(mac(first(keys), "", body, sha512), base64)}")],
+    }
+}
+
+priv fn first(keys: Vec<Vec<u8>>) -> Vec<u8> { keys.get_cloned(0) ?? [] }
+
+/// Why a source cannot guard anything, or nothing.
+pub fn Source.check(s: Source) fails { BadSource } {
+    if s.name.is_empty() { fail BadSource { source: "?", why: "a source needs a name" } }
+    if s.secrets.is_empty() { fail BadSource { source: s.name.clone(), why: "it has no secret" } }
+    let least: u64 = if s.scheme is .Standard { 24 } else { 16 }
+    for secret in s.secrets {
+        if key_of(s.scheme, secret).len() < least { fail BadSource { source: s.name.clone(), why: "a secret is not valid, or shorter than $least bytes" } }
+    }
+    if s.scheme is .Hmac { header, .. } {
+        if header.is_empty() { fail BadSource { source: s.name.clone(), why: "the header has no name" } }
+    }
+}
+
+/// The source of each operation that has one.
+priv fn bind(sources: Vec<Source>) -> Vec<(u32, u64)> needs { hyper.App } fails { BadSource } {
+    for s in sources { s.check()? }
+    let out: Vec<(u32, u64)> = []
+    for e in hyper.App.spec().endpoints {
+        let .Some(name) = e.meta_of("webhook") else { continue }
+        let at = sources.find_index({ s => s.name == name }) ?? fail BadSource { source: name, why: "the operation ${e.id()} names it, and no source has this name" }
+        if e.body.media.is_empty() { fail BadSource { source: name, why: "the operation ${e.id()} takes no body, so there is nothing to check" } }
+        out.push((e.route, at))
+    }
+    out
+}
+
+/// Checks each operation with `@hyper.meta(webhook: "name")`, and makes its source the caller.
+///
+/// The same delivery is handled once: a second one gets `200` with no body when the first went well,
+/// and `409` while it still runs. After an answer that is not `2xx`, the sender may try again.
+/// The id and the time are in `ctx` as `webhook.id` and `webhook.timestamp`.
+pub layer Webhooks(sources: Vec<Source>): hyper.App needs { hyper.App, hyper.store.Store, std.sys.Clock } fails { BadSource } {
+    let bound: Vec<(u32, u64)> = bind(sources)?
+
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        for (route, at) in bound {
+            if route == c.route() { return receive(mut c, sources[at]) }
+        }
+        hyper.App.handle(mut c)
+    }
+    ..
+}
+
+priv fn receive(mut c: hyper.Ctx, source: Source) -> http.Response needs { hyper.App, hyper.store.Store, std.sys.Clock } {
+    let now_s = hyper.auth.now_ms() / 1000
+    let got = try { verify(source, c.req.body_bytes(), now_s, { name => c.header(name) })? } catch { e => return hyper.Failure.one<Refused>(e).response() }
+    c.principal = .Some(hyper.Principal { subject: source.name.clone(), scheme: "webhook" })
+    c.set("webhook.id", got.id)
+    if got.timestamp is .Some(t) { c.set("webhook.timestamp", "$t") }
+    if !source.once { return hyper.App.handle(mut c) }
+
+    try {
+        let key = "webhook:${source.name}:${got.delivery}"
+        if !hyper.store.Store.add(key, "busy", BUSY_MS)? {
+            if hyper.store.Store.get(key)? == .Some("done") { return http.Response.empty(200) }
+            return hyper.problem(409, "webhook_in_progress", "This delivery is being handled.", "Send it again later.").with_header("Retry-After", "5")
+        }
+
+        let answer = hyper.App.handle(mut c)
+        if answer.status >= 200 && answer.status < 300 {
+            // A signature with a time is refused after the window, so its entry can go then.
+            let window = (source.tolerance_s.checked_mul(2000) ?? source.remember_ms) + 1000
+            let timed = got.timestamp is .Some(_) && got.id.is_empty()
+            hyper.store.Store.set(key, "done", if timed { window } else { source.remember_ms })?
+        } else {
+            let _ = hyper.store.Store.delete(key)?
+        }
+        answer
+    } catch { hyper.store.Unavailable { why } => hyper.Failure.one<hyper.store.Unavailable>(hyper.store.Unavailable { why }).response() }
+}

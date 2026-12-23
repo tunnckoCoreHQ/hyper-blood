@@ -1,0 +1,73 @@
+/// Protection against requests that another site makes a browser send with its cookies.
+///
+/// [[hyper.session.Sessions]] uses it by default, so an app does not add a plugin for it.
+/// The token is an HMAC with the id of the session as the key. So it needs no secret of the app, it
+/// says nothing about the id, and it is a new one as soon as the id is.
+namespace hyper.csrf
+
+pub struct Config {
+    /// Other origins that may send unsafe requests, such as `https://admin.example.com`.
+    pub trusted_origins: Vec<str> = [],
+    /// Whether the token is needed too. Without it, only the origin is checked.
+    pub token: bool = true,
+    pub header: str = "X-CSRF-Token",
+    /// The field of a form that may hold the token instead of the header.
+    pub field: str = "csrf_token",
+}
+
+@derive(hyper.Failure, Copy, Eq, Show)
+pub enum Refused {
+    /// Another site sent this request.
+    @hyper.Failure(status: 403, code: "cross_site_request", fix: "Send it from the site itself, or add the origin to trusted_origins.") CrossSite,
+    /// The CSRF token is missing or not the one of this session.
+    @hyper.Failure(status: 403, code: "csrf_token_mismatch", fix: "Send the value of the CSRF cookie in the header X-CSRF-Token.") BadToken,
+}
+
+/// The token of the session with this id.
+pub fn token(session_id: str) -> str {
+    std.enc.base64_str(std.crypto.hmac_sha256(session_id, "hyper csrf v1"), .UrlNoPad)
+}
+
+/// Whether the request may change something.
+pub fn is_unsafe(c: hyper.Ctx) -> bool {
+    match c.method() { .Get | .Head | .Options | .Query => false, _ => true }
+}
+
+/// Whether the browser says that another site sent the request. A program that is no browser sends
+/// neither header, and it has no cookies of a victim either.
+pub fn crosses(c: hyper.Ctx, trusted_origins: Vec<str>) -> bool {
+    let origin = c.header("Origin")
+    if origin is .Some(o) {
+        if trusted_origins.contains(o) { return false }
+    }
+    if c.header("Sec-Fetch-Site") is .Some(site) { return site != "same-origin" && site != "none" }
+    let .Some(o) = origin else { return false }
+    let at = o.find("://") ?? return true
+    let host = c.header("Host") ?? ""
+    host.is_empty() || !o[at + 3..].eq_ignore_ascii_case(host)
+}
+
+/// Refuses an unsafe request of a session that another site sent, or that has no token.
+pub fn check(c: hyper.Ctx, session_id: str, config: Config) fails { Refused } {
+    if !is_unsafe(c) { return }
+    if crosses(c, config.trusted_origins) { fail .CrossSite }
+    if !config.token { return }
+    let given = c.header(config.header) ?? form_field(c, config.field) ?? ""
+    if !hyper.auth.same(given, token(session_id)) { fail .BadToken }
+}
+
+priv fn form_field(c: hyper.Ctx, name: str) -> Option<str> {
+    let media = std.text.ascii_lower_str(c.header("Content-Type") ?? "")
+    if !media.starts_with("application/x-www-form-urlencoded") { return .None }
+    let text: str = std.bytes.to_str(c.req.body_bytes()) ?? ""
+    let pairs: Vec<(str, str)> = http.parse_query_pairs(text) ?? []
+    for (k, v) in pairs {
+        if k == name { return .Some(v.clone()) }
+    }
+    .None
+}
+
+/// The operations that say `@hyper.meta(csrf: "off")`.
+pub fn hyper.internal.csrf_off(spec: hyper.Spec) -> Vec<u32> {
+    [e.route for e in spec.endpoints if e.meta_of("csrf") == .Some("off")]
+}
