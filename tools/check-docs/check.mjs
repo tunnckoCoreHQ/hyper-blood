@@ -128,10 +128,12 @@ const besideGrants = beside.code.slice(cut + 1, -1).join("\n")
 rmSync(lib, { recursive: true, force: true })
 mkdirSync(join(app, "blocks"), { recursive: true })
 for (const x of ["pkg", "examples", "workspace.blood", "package.lock"]) cpSync(join(root, x), join(lib, x), { recursive: true })
-const git = (...args) => execFileSync("git", ["-C", lib, "-c", "user.name=docs", "-c", "user.email=docs@localhost", "-c", "commit.gpgsign=false", ...args], { stdio: "pipe" })
+const git = (...args) => execFileSync("git", ["-C", lib, "-c", "user.name=docs", "-c", "user.email=docs@localhost", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", ...args], { stdio: "pipe" })
 git("init", "-q", "-b", "master")
 git("add", "-A")
 git("commit", "-qm", "docs")
+// The pages install the release of this version, so a page with another tag fails here.
+git("tag", `v${/^ *version: "(.+)"/m.exec(readFileSync(join(root, "pkg/hyper/package.blood"), "utf8"))[1]}`)
 
 const local = (text) => text.replaceAll("https://github.com/tunnckoCoreHQ/hyper-blood.git", `file://${lib}`)
 writeFileSync(

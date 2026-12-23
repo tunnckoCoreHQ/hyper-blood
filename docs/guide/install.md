@@ -22,7 +22,7 @@ Package {
     deps: [
         Dep {
             name: "hyper"
-            source: .Git { url: "https://github.com/tunnckoCoreHQ/hyper-blood.git", branch: "master", path: "pkg/hyper" }
+            source: .Git { url: "https://github.com/tunnckoCoreHQ/hyper-blood.git", tag: "v0.2.0", path: "pkg/hyper" }
             caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
         }
     ]
@@ -41,7 +41,7 @@ Then pin the exact versions in `package.lock`:
 blood pkg lock
 ```
 
-`blood pkg add github:tunnckoCoreHQ/hyper-blood --path pkg/hyper --branch master` prints the same lines for a project that you already have. It changes no file, because each access needs your approval. Put the line after `manifest:` into `deps`, and the lines after `grants:` into `grants`.
+`blood pkg add github:tunnckoCoreHQ/hyper-blood --path pkg/hyper --tag v0.2.0` prints the same lines for a project that you already have. It changes no file, because each access needs your approval. Put the line after `manifest:` into `deps`, and the lines after `grants:` into `grants`.
 
 Blood checks the whole package, so every app allows all that `hyper` can do. `.Env` is for [the configuration](config.md) and [the command line](cli.md), `.Stdio` for the command line, `.Process` for the signals that stop the server, and `.Scheduler` for the [workers](server.md#slow-operations). The package has no C code.
 
@@ -75,23 +75,23 @@ Add the lines of the packages that you use to `deps` and `grants`, then run `blo
 deps: [
     Dep {
         name: "hyper_peers"
-        source: .Git { url: "https://github.com/tunnckoCoreHQ/hyper-blood.git", branch: "master", path: "pkg/hyper_peers" }
+        source: .Git { url: "https://github.com/tunnckoCoreHQ/hyper-blood.git", tag: "v0.2.0", path: "pkg/hyper_peers" }
         caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
         allow_ffi: true
     }
     Dep {
         name: "hyper_sqlite"
-        source: .Git { url: "https://github.com/tunnckoCoreHQ/hyper-blood.git", branch: "master", path: "pkg/hyper_sqlite" }
+        source: .Git { url: "https://github.com/tunnckoCoreHQ/hyper-blood.git", tag: "v0.2.0", path: "pkg/hyper_sqlite" }
         caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     }
     Dep {
         name: "hyper_redis"
-        source: .Git { url: "https://github.com/tunnckoCoreHQ/hyper-blood.git", branch: "master", path: "pkg/hyper_redis" }
+        source: .Git { url: "https://github.com/tunnckoCoreHQ/hyper-blood.git", tag: "v0.2.0", path: "pkg/hyper_redis" }
         caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     }
     Dep {
         name: "hyper_cron"
-        source: .Git { url: "https://github.com/tunnckoCoreHQ/hyper-blood.git", branch: "master", path: "pkg/hyper_cron" }
+        source: .Git { url: "https://github.com/tunnckoCoreHQ/hyper-blood.git", tag: "v0.2.0", path: "pkg/hyper_cron" }
         caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     }
 ]
@@ -103,12 +103,14 @@ grants: [
 ```
 
 - An app with `hyper_peers` also has the line `ffi: Ffi {}` beside its `name`, because its `main` provides `std.os.Libc`.
-- All of them have to be at the same commit as `hyper`. When you add one later, run `blood pkg update` first.
+- All of them have to name the same tag as `hyper`.
 - The list in `caps` is the one of `hyper`. Blood wants it there, because each of these packages passes it on to `hyper`.
 
 ## Updates
 
-`blood pkg update` takes the newest commit of the branch, for `hyper` and the packages beside it together. Blood refuses two commits of one repo. Nothing else moves the version in `package.lock`.
+Each release is a tag, and the [releases on GitHub](https://github.com/tunnckoCoreHQ/hyper-blood/releases) list them. To update, write the new tag into the line of `hyper` and into the lines of the packages beside it, then run `blood pkg lock`. Blood refuses two commits of one repo.
+
+For the newest commit and not a release, write `branch: "master"` in place of the tag in all of these lines. `blood pkg update` then takes the newest commit of the branch, for all of them together.
 
 ## NixOS
 

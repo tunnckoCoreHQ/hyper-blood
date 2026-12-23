@@ -1,7 +1,7 @@
 /// `hyper`: one API definition that gives a server, OpenAPI, MCP tools, a CLI and typed clients.
 Package {
     name: "hyper"
-    version: "0.1.0"
+    version: "0.2.0"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     test_deps: [
         Dep { name: "hyper_sqlite", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }

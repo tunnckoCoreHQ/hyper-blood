@@ -5,6 +5,7 @@ import data from "blume:data";
 import GuideList from "../components/GuideList.astro";
 import benchmarks from "../../docs/guide/benchmarks.md?raw";
 import example from "../../examples/shelf/main.blood?raw";
+import manifest from "../../pkg/hyper/package.blood?raw";
 
 const { config } = data;
 const theme = "gruvbox-dark-hard";
@@ -223,8 +224,10 @@ const notes: Record<string, string> = {
   "`hyper.run`, `quick`": "no worker for this route",
 };
 
+const version = /^ *version: "(.+)"/m.exec(manifest)?.[1];
+if (!version) throw new Error("pkg/hyper/package.blood has no version.");
 const install = `blood new shelf && cd shelf
-blood pkg add github:tunnckoCoreHQ/hyper-blood --path pkg/hyper --branch master
+blood pkg add github:tunnckoCoreHQ/hyper-blood --path pkg/hyper --tag v${version}
 # put the lines that it prints into package.blood, then:
 blood pkg lock`;
 ---
