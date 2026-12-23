@@ -1,0 +1,123 @@
+/// A circuit breaker: after too many failures of something that an operation needs, calls fail at once for a while, so that it can recover.
+namespace hyper.circuit
+
+pub struct Config {
+    /// This many failures in `window` open the breaker.
+    pub failures: u64 = 5,
+    pub window: str = "1m",
+    /// How long it stays open before one call may try again.
+    pub cooldown: str = "30s",
+    /// How many tries in a row must work before it closes.
+    pub successes: u64 = 1,
+}
+
+/// The breaker is open.
+@derive(hyper.Failure, Eq, Show)
+@hyper.Failure(status: 503, code: "circuit_open", message: "A service that this needs is not available.", fix: "Try again later.")
+pub struct Open { pub retry_ms: u64 }
+
+pub struct Times { priv window_ms: u64, priv cooldown_ms: u64, priv failures: u64, priv successes: u64 }
+
+/// Whether a call may run, and whether it is the one that tries.
+@derive(Copy)
+pub struct Permit { priv trial: bool }
+
+pub fn Config.check(config: Config) -> Times fails { hyper.BadConfig } {
+    let window_ms = hyper.store.duration_ms(config.window) ?? 0
+    let cooldown_ms = hyper.store.duration_ms(config.cooldown) ?? 0
+    let max = hyper.store.MAX_TTL_MS
+    if window_ms == 0 || cooldown_ms == 0 || window_ms > max || cooldown_ms > max { fail hyper.BadConfig { plugin: "circuit", reason: "`window` and `cooldown` are times such as `30s`" } }
+    if config.failures == 0 || config.successes == 0 { fail hyper.BadConfig { plugin: "circuit", reason: "`failures` and `successes` are at least 1" } }
+    Times { window_ms, cooldown_ms, failures: config.failures, successes: config.successes }
+}
+
+priv fn now_ms() -> u64 needs { std.sys.Clock } { std.num.max<i64>(0, std.sys.Clock.wall().ns / 1_000_000).to_u64() }
+priv fn part(name: str, what: str) -> str { hyper.store.key("circuit", [name.clone(), what.clone()]) }
+
+/// Asks for a call. The store holds the time at which an open breaker lets one call try, and nothing for a closed one.
+/// When the store is down, the call may run: a breaker protects what is behind it and refuses nobody for a reason of its own.
+pub fn allow(t: Times, name: str) -> Permit needs { hyper.store.Store, std.sys.Clock } fails { Open } {
+    let state = hyper.store.Store.get(part(name, "open")) ?? .None
+    let .Some(text) = state else { return Permit { trial: false } }
+
+    let until = std.num.parse_u64(text) ?? 0
+    let now = now_ms()
+    if now < until { fail Open { retry_ms: until - now } }
+    // One call tries. When it never comes back, the next one may try after the cooldown.
+    let mine = hyper.store.Store.add(part(name, "trial"), "1", t.cooldown_ms) ?? true
+    if !mine { fail Open { retry_ms: 1000 } }
+    Permit { trial: true }
+}
+
+priv fn note(t: Times, name: str, p: Permit, ok: bool) needs { hyper.store.Store, std.sys.Clock } fails { hyper.store.Unavailable } {
+    if ok && !p.trial { return }
+    if ok {
+        let (worked, _) = hyper.store.Store.incr(part(name, "worked"), 1, t.cooldown_ms.saturating_add(t.window_ms))?
+        if worked >= t.successes { reset(name)? } else { let _ = hyper.store.Store.delete(part(name, "trial"))? }
+        return
+    }
+    if !p.trial {
+        let (count, _) = hyper.store.Store.incr(part(name, "failed"), 1, t.window_ms)?
+        if count < t.failures { return }
+    }
+    trip(t, name)?
+}
+
+/// Says how the call of `p` ended.
+pub fn settle(t: Times, name: str, p: Permit, ok: bool) needs { hyper.store.Store, std.sys.Clock } {
+    let _ = (try note(t, name, p, ok)).ok()
+}
+
+/// Runs `work` under the breaker `name`, for a call from inside an operation. Every failure of `work` counts.
+@inline
+pub fn run<T>(t: Times, name: str, work: () -> T from { work } fails E) -> T needs { hyper.store.Store, std.sys.Clock } fails { Open, E } {
+    let permit = allow(t, name)?
+    let ok: bool = false
+    defer { settle(t, name, permit, ok) }
+    let out = work()?
+    ok = true
+    out
+}
+
+/// Opens the breaker now.
+pub fn trip(t: Times, name: str) needs { hyper.store.Store, std.sys.Clock } fails { hyper.store.Unavailable } {
+    hyper.store.Store.set(part(name, "open"), "${now_ms().saturating_add(t.cooldown_ms)}", 0)?
+    let _ = hyper.store.Store.delete(part(name, "failed"))?
+    let _ = hyper.store.Store.delete(part(name, "worked"))?
+    let _ = hyper.store.Store.delete(part(name, "trial"))?
+}
+
+/// Closes the breaker now.
+pub fn reset(name: str) needs { hyper.store.Store } fails { hyper.store.Unavailable } {
+    for what in ["open", "failed", "worked", "trial"] { let _ = hyper.store.Store.delete(part(name, what))? }
+}
+
+priv fn read_spec() -> hyper.Spec needs { hyper.App } { hyper.App.spec() }
+
+/// Guards the operations with `@hyper.meta(circuit: "payments")`. Those with the same name share a breaker. An answer of `500` or more is a failure.
+pub layer Plugin(config: Config): hyper.App needs { hyper.App, hyper.store.Store, std.sys.Clock } fails { hyper.BadConfig } {
+    let times: Times = Config.check(config)?
+    let known: hyper.Spec = read_spec()
+
+    fn spec() -> hyper.Spec {
+        let s = known.clone()
+        for e in mut s.endpoints { if e.meta_of("circuit").is_some() { e.add_failure(hyper.Failure.one(Open { retry_ms: 0 })) } }
+        s
+    }
+
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        let name = match known.by_route(c.route()) { .Some(e) => e.meta_of("circuit") ?? "", .None => "" }
+        if name.is_empty() { return hyper.App.handle(mut c) }
+
+        let permit = try { allow(times, name)? } catch {
+            Open { retry_ms } => {
+                let answer = hyper.Failure.one(Open { retry_ms }).response()
+                return answer.with_header("Retry-After", "${std.num.max<u64>(1, (retry_ms.saturating_add(999)) / 1000)}")
+            },
+        }
+        let answer = hyper.App.handle(mut c)
+        settle(times, name, permit, answer.status < 500)
+        answer
+    }
+    ..
+}

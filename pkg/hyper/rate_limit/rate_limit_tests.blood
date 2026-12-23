@@ -104,3 +104,12 @@ test "a limit that makes no sense stops the start" {
     let ok = try { provide { Down, WrongLive, Wrong.App, Plugin(Config {}) } { true } } catch { hyper.BadConfig { reason, .. } => reason.contains("wrong_w") == false }
     assert !ok
 }
+
+test "the description says which operations answer 429" {
+    provide { Down, ShopLive, Shop.App, Plugin(Config {}) } {
+        for e in hyper.App.spec().endpoints { assert e.failures.any({ f => f.code == "rate_limited" }) == (e.name != "a") }
+    }
+    provide { Down, ShopLive, Shop.App, Plugin(Config { limit: 1 }) } {
+        for e in hyper.App.spec().endpoints { assert e.failures.any({ f => f.status == 429 }) && e.failures.any({ f => f.status == 503 }) }
+    }
+}

@@ -1,0 +1,84 @@
+namespace hyper.circuit
+
+@derive(hyper.Api)
+service Bank {
+    @hyper.get(path: "/pay/{status}")
+    @hyper.meta(circuit: "bank")
+    fn pay(status: u16) -> http.Response
+    @hyper.get(path: "/balance")
+    @hyper.meta(circuit: "bank")
+    fn balance() -> str
+    @hyper.get(path: "/hi")
+    fn hi() -> str
+}
+layer BankLive: Bank {
+    fn pay(status: u16) -> http.Response { http.Response.text(status, "x") }
+    fn balance() -> str { "1" }
+    fn hi() -> str { "hi" }
+}
+
+fn get(path: str) -> u16 needs { hyper.App } { hyper.call(.Get, path).status }
+
+test "failures open the breaker for every operation of its name, and one good try closes it" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), BankLive, Bank.App, Plugin(Config { failures: 3, cooldown: "10s" }) } {
+        for _ in 0..10 { assert get("/pay/404") == 404 }
+        assert get("/pay/500") == 500 && get("/pay/502") == 502 && get("/balance") == 200 && get("/pay/500") == 500
+        let r = hyper.call(.Get, "/balance")
+        assert r.status == 503 && r.header("Retry-After") == .Some("10") && std.text.from_utf8_lossy(r.body.as_bytes()).contains("circuit_open") && get("/hi") == 200
+        std.sys.Clock.TestControl.advance(std.time.seconds(10))
+        assert get("/pay/500") == 500 && get("/balance") == 503
+        std.sys.Clock.TestControl.advance(std.time.seconds(10))
+        assert get("/balance") == 200 && get("/pay/500") == 500 && get("/balance") == 200
+    }
+}
+
+test "failures that are far apart do not open it" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), BankLive, Bank.App, Plugin(Config { failures: 2, window: "10s" }) } {
+        for _ in 0..5 {
+            assert get("/pay/500") == 500
+            std.sys.Clock.TestControl.advance(std.time.seconds(11))
+        }
+        assert get("/balance") == 200
+    }
+}
+
+test "one call tries at a time, several must work, and a try that never ends does not block" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000) } {
+        let t = Config { failures: 1, cooldown: "10s", successes: 2 }.check()?
+        settle(t, "x", allow(t, "x")?, false)
+        assert (try allow(t, "x")).is_err() && (try allow(t, "y")).is_ok()
+        std.sys.Clock.TestControl.advance(std.time.seconds(10))
+        let one = allow(t, "x")?
+        assert (try allow(t, "x")).is_err()
+        settle(t, "x", one, true)
+        let _ = allow(t, "x")?
+        assert (try allow(t, "x")).is_err()
+        std.sys.Clock.TestControl.advance(std.time.seconds(11))
+        settle(t, "x", allow(t, "x")?, true)
+        assert (try allow(t, "x")).is_ok() && (try allow(t, "x")).is_ok()
+        trip(t, "x")?
+        assert (try allow(t, "x")).is_err()
+        reset("x")?
+        assert (try allow(t, "x")).is_ok()
+    }
+}
+
+struct Lost { n: u64 }
+fn fetch(ok: bool) -> u64 fails { Lost } { if ok { 7 } else { fail Lost { n: 1 } } }
+
+fn guarded(t: Times, ok: bool) -> u64 needs { hyper.store.Store, std.sys.Clock } {
+    try { run(t, "z") { fetch(ok)? }? } catch { Lost { n } => n, Open { .. } => 0 }
+}
+
+test "run guards a call inside an operation, and passes its value and its failure on" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000) } {
+        let t = Config.check(Config { failures: 1 })?
+        assert guarded(t, true) == 7 && guarded(t, false) == 1 && guarded(t, true) == 0
+    }
+}
+
+test "the description says which operations answer 503" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), BankLive, Bank.App, Plugin(Config {}) } {
+        for e in hyper.App.spec().endpoints { assert e.failures.any({ f => f.code == "circuit_open" }) == (e.name != "hi") }
+    }
+}

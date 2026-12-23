@@ -10,6 +10,8 @@ pub struct Config {
     pub open_when_down: bool = false,
 }
 
+const LIMITED: hyper.FailureSpec = hyper.FailureSpec { status: 429, code: "rate_limited", message: "Too many requests." }
+
 struct Rule { limit: u64, window_ms: u64, name: str }
 
 /// `10/1m`: ten requests in a minute.
@@ -73,6 +75,16 @@ priv fn note(mut c: hyper.Ctx, t: Taken) {
 pub layer Plugin(move config: Config): hyper.App needs { hyper.App, hyper.store.Store } fails { hyper.BadConfig } {
     let rules: Map<u32, Rule> = compile(config)?
 
+    fn spec() -> hyper.Spec {
+        let s = hyper.App.spec()
+        for e in mut s.endpoints {
+            if config.limit == 0 && !rules.contains(e.route) { continue }
+            e.add_failure(LIMITED)
+            if !config.open_when_down { e.add_failure(hyper.store.DOWN) }
+        }
+        s
+    }
+
     fn handle(mut c: hyper.Ctx) -> http.Response {
         let caller = who(c)
         let tight: Option<Taken> = .None
@@ -82,13 +94,13 @@ pub layer Plugin(move config: Config): hyper.App needs { hyper.App, hyper.store.
             let t = try { take(rule, caller)? } catch {
                 hyper.store.Unavailable { .. } => {
                     if config.open_when_down { continue }
-                    return hyper.problem(503, "store_unavailable", "The service is not ready. Try again.").with_header("Retry-After", "1")
+                    return hyper.store.down()
                 },
             }
             if t.over {
                 let wait = "${t.reset_s}"
                 note(mut c, t)
-                return hyper.problem(429, "rate_limited", "Too many requests.", "Wait $wait seconds and try again.").with_header("Retry-After", wait)
+                return hyper.problem(429, LIMITED.code, LIMITED.message, "Wait $wait seconds and try again.").with_header("Retry-After", wait)
             }
             if tight is .Some(best) && best.left <= t.left { continue }
             tight = .Some(t)
