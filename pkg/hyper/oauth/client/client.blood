@@ -28,6 +28,10 @@ pub struct Client {
     /// For Apple, whose client secret is a JWT: the id of the team. `key_jwk` signs it.
     pub secret_issuer: str = "",
 
+    /// The private JWK of the app for DPoP. The access token then belongs to this key, and each request with
+    /// it needs a proof from [[hyper.oauth.proof]].
+    pub dpop_jwk: str = "",
+
     /// With `openid`, the provider must send an ID token.
     pub scopes: Vec<str> = ["openid", "profile", "email"],
     /// The algorithm that the client is registered with. An ID token with another one is refused.
@@ -192,9 +196,9 @@ priv fn bad(reason: str) -> hyper.BadConfig { hyper.BadConfig { plugin: "oauth.c
 /// The routes of one client.
 struct Paths { login: str, callback: str, logout: str, backchannel: str }
 
-priv const RESERVED: [str; 12] = [
+priv const RESERVED: [str; 13] = [
     "response_type", "response_mode", "client_id", "redirect_uri", "scope", "state", "nonce", "code_challenge", "code_challenge_method", "max_age",
-    "acr_values", "request",
+    "acr_values", "request", "dpop_jkt",
 ]
 
 /// Refuses what cannot work or is not safe, when the program starts.
@@ -236,6 +240,17 @@ priv fn paths_of(c: Client) -> Paths fails { hyper.BadConfig } {
 priv fn is_openid(c: Client) -> bool { c.scopes.contains("openid") }
 
 priv fn credentials_ok(c: Client) fails { hyper.BadConfig } {
+    if !c.dpop_jwk.is_empty() {
+        let made = try hyper.jose.Signer.from_jwk(c.dpop_jwk)
+        match move made {
+            .Ok(s) => {
+                let alg = s.alg().name()
+                s.wipe()
+                if !hyper.oauth.DPOP_ALGS.any({ a => a == alg }) { fail bad("DPoP does not take $alg") }
+            },
+            .Err(e) => fail bad("the dpop_jwk is refused: ${e.message()}"),
+        }
+    }
     let signs: bool = c.auth is .PrivateKeyJwt || !c.secret_issuer.is_empty()
     if signs {
         let made = try hyper.jose.Signer.from_jwk(c.key_jwk)

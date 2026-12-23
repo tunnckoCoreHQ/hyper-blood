@@ -48,7 +48,7 @@ pub layer Tokens.Jwt(issuer: str, audience: str, any_type: bool): Tokens needs {
             hyper.jose.Error.Unavailable => fail .Unavailable,
             e => fail invalid(e.message()),
         }
-        caller(claims.json, claims.sub, claims.scopes())?
+        caller(claims.json, claims.sub, claims.scopes())
     }
 }
 
@@ -123,15 +123,24 @@ priv fn judge(c: Introspection, json: str, now: i64) -> hyper.Principal fails { 
     let claims = answer.claims(want, now) catch { e => fail invalid(e.message()) }
     let subject = if claims.sub.is_empty() { claims.text("client_id") ?? "" } else { claims.sub.clone() }
     if subject.is_empty() { fail invalid("The token names no caller.") }
-    caller(json, subject, claims.scopes())?
+    caller(json, subject, claims.scopes())
 }
 
-/// A token with `cnf` belongs to a key, and whoever sends it must prove that key. This API reads
-/// bearer tokens only, so it refuses the token and does not ignore the key (RFC 9449 §7.2).
-priv fn caller(json: str, subject: str, scopes: Vec<str>) -> hyper.Principal fails { Refused } {
-    let ms = hyper.jose.members(json, 256) catch { _ => fail invalid("The token is malformed.") }
-    if ms.any({ m => m.name == "cnf" }) { fail invalid("The token is bound to a key, and only bearer tokens work here.") }
+priv fn caller(json: str, subject: str, scopes: Vec<str>) -> hyper.Principal {
     hyper.Principal { subject: subject.clone(), scopes: scopes.clone(), scheme: "oauth", claims: json.clone() }
+}
+
+/// Whether the request may use this token. A token with `cnf` belongs to a key, and as a bearer token it
+/// would work for a thief too, so it needs the proof that [[Dpop]] checked (RFC 9449 §7.2).
+priv fn fits_key(who: hyper.Principal, proven: Option<str>) fails { Refused } {
+    let ms = hyper.jose.members(who.claims, 256) catch { _ => fail invalid("The token is malformed.") }
+    let bound = ms.find({ m => m.name == "cnf" })
+    if bound is .None && proven is .None { return }
+    let .Some(cnf) = bound else { fail invalid("The token does not belong to a key, so send it as a bearer token.") }
+    let .Some(jkt) = proven else { fail invalid("The token belongs to a key, and the request does not prove that key.") }
+    let keys = hyper.jose.members(cnf.raw, 8) catch { _ => fail invalid("The token is malformed.") }
+    let named = match keys.find({ m => m.name == "jkt" }) { .Some(m) => m.text() ?? "", .None => "" }
+    if named.is_empty() || !hyper.oauth.same(named, jkt) { fail invalid("The token belongs to another key.") }
 }
 
 /// Sets the caller from `Authorization: Bearer`, serves the metadata of the API, and names that
@@ -159,8 +168,8 @@ pub layer Guard(move config: Config): hyper.App needs { hyper.App, Tokens } fail
     fn handle(mut c: hyper.Ctx) -> http.Response {
         if c.route() == metadata_route() { return described(ready) }
         if c.principal is .None {
-            if c.req.bearer() is .Some(token) {
-                match (try Tokens.check(token)) {
+            if presented(c) is .Some((token, proven)) {
+                match (try admit(token, proven)) {
                     .Ok(who) => c.principal = .Some(who.clone()),
                     .Err(.Unavailable) => return hyper.problem(503, "auth_unavailable", "Sign-in cannot be checked right now.", "Try again shortly.").with_header("Retry-After", "5"),
                     .Err(.Invalid { why }) =>
@@ -180,6 +189,21 @@ pub layer Guard(move config: Config): hyper.App needs { hyper.App, Tokens } fail
         answer
     }
     ..
+}
+
+const PROVEN: str = "hyper.oauth.dpop"
+
+/// The token of the request, and the key that the request proved. A token with the scheme `DPoP` and
+/// without a checked proof has the key `""`, which fits no token.
+priv fn presented(c: hyper.Ctx) -> Option<(str, Option<str>)> {
+    if hyper.auth.credential(c, "DPoP") is .Some(token) { return .Some((token, .Some(c.get(PROVEN) ?? ""))) }
+    match c.req.bearer() { .Some(token) => .Some((token, .None)), .None => .None }
+}
+
+priv fn admit(token: str, proven: Option<str>) -> hyper.Principal needs { Tokens } fails { Refused } {
+    let who = Tokens.check(token)?
+    fits_key(who, proven)?
+    who
 }
 
 struct Ready { url: str, path: str, json: str }

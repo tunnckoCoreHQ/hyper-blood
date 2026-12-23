@@ -76,6 +76,7 @@ priv fn begin(c: Client, m: hyper.oauth.Metadata, ctx: hyper.Ctx) -> http.Respon
     p.add("code_challenge_method", "S256")
     if is_openid(c) { p.add("nonce", nonce) }
     if c.form_post { p.add("response_mode", "form_post") }
+    if !c.dpop_jwk.is_empty() { p.add("dpop_jkt", dpop_jkt(c)?) }
     if c.max_age is .Some(n) { p.add("max_age", "$n") }
     p.add("acr_values", std.text.join(c.acr, " "))
     for (k, v) in c.params { p.add(k, v) }
@@ -86,6 +87,11 @@ priv fn begin(c: Client, m: hyper.oauth.Metadata, ctx: hyper.Ctx) -> http.Respon
     answer.with_added_header("Set-Cookie", cookie)
 }
 
+/// The thumbprint of the DPoP key. With it, the code works only for this key too (RFC 9449 §10).
+priv fn dpop_jkt(c: Client) -> str fails { Error } {
+    try { hyper.jose.Key.from_jwk(c.dpop_jwk)?.thumbprint() } catch { _ => fail Error.Misconfigured { why: "the dpop_jwk is refused" } }
+}
+
 priv fn secret() -> str needs { std.sys.Random } fails { Error } { hyper.oauth.random_text() catch { _ => fail unavailable("no random bytes") } }
 
 /// The address of the page of the provider. A provider that wants it gets the parameters directly
@@ -94,7 +100,7 @@ priv fn authorize_url(c: Client, m: hyper.oauth.Metadata, move p: hyper.oauth.Pa
     if m.require_pushed_authorization_requests {
         let full = p.clone()
         if c.auth is .SecretBasic { full.add("client_id", c.client_id) }
-        let (status, body) = post_form(c, m.pushed_authorization_request_endpoint, move full)?
+        let Reply { status, body, .. } = post_form(c, m.pushed_authorization_request_endpoint, full)?
         let uri = text_in(body, "request_uri")
         if status != 201 || uri.is_empty() { fail unavailable("the pushed request answered $status") }
         p = hyper.oauth.Params.new()
@@ -307,8 +313,8 @@ priv fn sign_out(c: Client, found: std.sync.Shared<std.sync.Mutex<Found>>, mut c
         let form = hyper.oauth.Params.new()
         form.add("token", token)
         form.add("token_type_hint", if k.refresh.is_empty() { "access_token" } else { "refresh_token" })
-        match (try post_form(c, m.revocation_endpoint, move form)) {
-            .Ok((status, _)) => if status != 200 { note(c, unavailable("the revocation answered $status")) },
+        match (try post_form(c, m.revocation_endpoint, form)) {
+            .Ok(r) => if r.status != 200 { note(c, unavailable("the revocation answered ${r.status}")) },
             .Err(e) => note(c, e),
         }
     }

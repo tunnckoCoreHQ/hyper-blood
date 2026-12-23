@@ -113,3 +113,36 @@ test "a bad configuration does not start" {
     assert (try introspection_ok(Introspection { endpoint: "http://id.example/i", ..asking() })) is .Err(_)
     assert (try introspection_ok(Introspection { client_secret: "", ..asking() })) is .Err(_)
 }
+
+test "a token of a key opens the API only with the proof of that key" {
+    provide { std.sys.Random.Live, std.sys.Clock.Live, hyper.store.Memory(100_000) } {
+        let (s, k, thief) = (key()?, key()?, key()?)
+        defer hyper.jose.Signer.wipe(move s)
+        defer hyper.jose.Signer.wipe(move k)
+        defer hyper.jose.Signer.wipe(move thief)
+        let keys = hyper.jose.KeySet.new()
+        keys.add(s.verifier())
+        let bound = hyper.jose.sign(s, claims("\"scope\":", "\"cnf\":{\"jkt\":\"${k.verifier().thumbprint()}\"},\"scope\":"), "at+jwt")?
+        let plain = hyper.jose.sign(s, claims(), "at+jwt")?
+        let me = "https://api.example/me"
+        provide { FilesLive, Files.App, hyper.jose.Keys.Fixed(keys.clone()), Tokens.Jwt(ISS, API, false), Guard(config()), Dpop(API) } {
+            let good = hyper.oauth.proof(k, "GET", me, bound)?
+            assert text(proved(bound, good)) == "ada"
+            assert proved(bound, good).status == 401
+            for (token, proof) in [
+                (bound.clone(), hyper.oauth.proof(thief, "GET", me, bound)?), (bound.clone(), hyper.oauth.proof(k, "POST", me, bound)?), (bound.clone(), hyper.oauth.proof(k, "GET", "https://api.example/files", bound)?),
+                (bound.clone(), hyper.oauth.proof(k, "GET", me, plain)?), (bound.clone(), hyper.oauth.proof(k, "GET", me)?), (plain.clone(), hyper.oauth.proof(k, "GET", me, plain)?), (bound.clone(), "junk"),
+            ] { assert proved(token, proof).status == 401 }
+            assert get("/me", bound).status == 401 && text(get("/me", plain)) == "ada"
+            let r = get("/me")
+            assert challenge_of(r).starts_with("Bearer resource_metadata=") && challenge_of(r).ends_with("DPoP algs=\"ES256 EdDSA ES384 PS256\"")
+            assert hyper.call(.Get, "/me", "Authorization: DPoP $bound\r\n").status == 401
+        }
+        provide { FilesLive, Files.App, hyper.jose.Keys.Fixed(keys), Tokens.Jwt(ISS, API, false), Guard(config()) } {
+            assert proved(bound, hyper.oauth.proof(k, "GET", me, bound)?).status == 401
+        }
+    }
+}
+
+priv fn key() -> hyper.jose.Signer needs { std.sys.Random } fails { hyper.jose.Error, std.os.Errno } { hyper.jose.Signer.from_jwk(hyper.jose.generate_jwk(.ES256)?)? }
+priv fn proved(token: str, proof: str) -> http.Response needs { hyper.App } { hyper.call(.Get, "/me", "Authorization: DPoP $token\r\nDPoP: $proof\r\n") }
