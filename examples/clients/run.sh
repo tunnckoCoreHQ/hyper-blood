@@ -68,6 +68,42 @@ case $language in
     with mypy python3 -- mypy --strict check.py shop.py
     with python3 -- python3 -W error check.py
     ;;
+  go)
+    mkdir shop && mv shop.go shop/ && cp "$here/checks/check.go" main.go
+    printf 'module check\n\ngo 1.24\n' > go.mod
+    export GOFLAGS=-p=4 GOTOOLCHAIN=local
+    with go -- go vet ./...
+    with go -- go run .
+    ;;
+  rust)
+    mkdir examples && cp "$here/checks/check.rs" examples/check.rs
+    export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$root/.blood/clients-rust} CARGO_BUILD_JOBS=4
+    with cargo rustc clippy gcc -- cargo clippy --quiet --all-targets -- -D warnings
+    with cargo rustc gcc -- cargo run --quiet --example check
+    ;;
+  blood)
+    mkdir -p shop check && mv shop.blood shop/ && cp "$here/checks/check.blood.txt" check/main.blood
+    http='Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }'
+    echo "Package { name: \"shop\", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], deps: [$http] }" > shop/package.blood
+    echo "Package { name: \"check\", entry: \"check.main\", deps: [$http, Dep { name: \"shop\", source: .Path { path: \"../shop\" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }] }" > check/package.blood
+    toolchain=$(sed -n 's/^ *toolchain: "\(.*\)".*/\1/p' "$root/workspace.blood")
+    cat > workspace.blood <<WORKSPACE
+Workspace {
+    members: ["shop", "check"]
+    toolchain: "$toolchain"
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}
+WORKSPACE
+    blood pkg lock
+    blood pkg fetch
+    blood check --all-errors
+    blood build --dev check.main -o check.bin
+    ./check.bin
+    ;;
   *)
     echo "no check for $language" >&2
     exit 2

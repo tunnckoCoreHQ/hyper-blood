@@ -1,6 +1,6 @@
 ---
 title: Typed clients
-description: A client for your API in TypeScript and Python, from the same definition as the server
+description: A client for your API in TypeScript, Python, Go, Rust and Blood, from the same definition as the server
 ---
 
 # Typed clients
@@ -19,14 +19,17 @@ The third argument is `hyper.client.Options { package: "todos", base_url: "https
 | --- | --- | --- |
 | TypeScript | `typescript` | `fetch`: a browser, Node, Bun or Deno |
 | Python | `python` | Python 3.12 and its standard library |
+| Go | `go` | Go 1.24 and its standard library |
+| Rust | `rust` | The crates `serde`, `serde_json`, `http` and `ureq` |
+| Blood | `blood` | The package `http` of Blood |
 
 ## What every client has
 
 - **Types.** There is a type for each struct and enum. An integer of 64 bits keeps every digit.
 - **Operations.** There is one method for each operation, grouped by API, with your doc comments.
 - **Optional values.** A field or an argument with a default can be left out, and then the server fills it in.
-- **Failures.** Each failure is an error of its own type, with its `status`, `code`, `message`, `fix` and `issues`. A failure that the client does not know is an `ApiError` with the code `unknown`.
-- **Credentials.** A client sends a bearer token, a name and password, an API key or cookies. Give it a function when they change.
+- **Failures.** Each failure has a type or a value of its own, with its `status`, `code`, `message`, `fix` and `issues`. A failure that the spec does not name still has its status and its code.
+- **Credentials.** A client sends a bearer token, a name and password, an API key or cookies. In TypeScript, Python and Go you can give it a function when they change.
 - **Your own transport.** You can replace the function that sends the request, for tests or for retries.
 
 Operations with `hidden: true` stay out of every client, with the types that only they use.
@@ -65,3 +68,45 @@ except todos.TodoMissingError as error:
 ```
 
 The types pass `mypy --strict`. The client blocks while it waits. An answer that does not match the spec is an `ApiError` with the code `invalid_response`.
+
+## Go
+
+```go
+api := todos.New(todos.Options{BaseURL: "http://localhost:8080", Auth: todos.Auth{Bearer: token}})
+
+todo, err := api.Todos.Get(ctx, 7)
+if errors.Is(err, todos.ErrTodoMissing) {
+	fmt.Println(err)
+}
+```
+
+An optional field is a pointer, and `todos.Ptr(5)` makes one. An enum with fields is a struct with one pointer for each variant, and exactly one of them is set. Options that can be left out are one struct, which may be `nil`.
+
+The context ends a request early. `Options.HTTP` takes an `*http.Client` of your own, and then its rule for redirects holds.
+
+## Rust
+
+```rust
+let api = Client::new("http://localhost:8080", Auth { bearer: Some(token), ..Auth::default() });
+
+match api.todos().get(7) {
+    Ok(todo) => println!("{}", todo.title),
+    Err(error) if error.code() == Some(&Code::TodoMissing) => println!("{error}"),
+    Err(error) => return Err(error),
+}
+```
+
+The client blocks while it waits. Implement `Transport` to send the requests with another library, or `Ureq::new(timeout)` to change the time limit.
+
+## Blood
+
+```rust
+let api = todos.Client { base_url: "http://localhost:8080", auth: todos.Auth { bearer: .Some(token) } }
+
+match try api.todos_get(7) {
+    .Ok(todo) => std.sys.Stdio.eprintln(todo.title),
+    .Err(error) => if error is .TodoMissing { problem } { std.sys.Stdio.eprintln(problem.message) },
+}
+```
+
+The requests go through the `http.Client` that your program provides, so a test provides `http.Client.Stub`. That layer refuses `http://` and private addresses until you allow them. Your workspace has to grant what `http` needs, and `blood pkg lock` names each grant.

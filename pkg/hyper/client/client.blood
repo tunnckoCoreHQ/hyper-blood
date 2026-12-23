@@ -24,13 +24,16 @@ pub struct Options {
 pub struct UnknownLanguage { pub name: str }
 
 /// The names that [[generate]] takes.
-pub fn languages() -> Vec<str> { ["typescript", "python"] }
+pub fn languages() -> Vec<str> { ["typescript", "python", "go", "rust", "blood"] }
 
 /// The client for `language`, which is one of [[languages]].
 pub fn generate(spec: hyper.Spec, language: str, options: Options = Options {}) -> Vec<File> fails { UnknownLanguage } {
     match language {
         "typescript" => typescript(spec, options),
         "python" => python(spec, options),
+        "go" => go(spec, options),
+        "rust" => rust(spec, options),
+        "blood" => blood(spec, options),
         _ => fail UnknownLanguage { name: language.clone() },
     }
 }

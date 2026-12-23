@@ -1,0 +1,353 @@
+/// The Blood client: one file over `http.Client`, which a program provides as a layer.
+namespace hyper.client
+
+priv const BLOOD_RESERVED: str = "break const continue else ensures enum false fn for if let loop match move mut namespace priv provide pub recur region requires return self Self struct test true try while in is view linear"
+priv const BLOOD_TYPES: str = "Auth Call Client Error Issue Problem Option Vec Map Set Box Result Ordering Eq Ord Show Hash NotFound Malformed Overflow Wire"
+
+priv const BLOOD_RUNTIME: str = r#"
+/// One broken rule in the input.
+@derive(std.Json, Eq, Show)
+pub struct Issue { pub path: str, pub code: str, pub message: str }
+
+/// What the server says about a failure.
+@derive(Eq, Show)
+pub struct Problem {
+    pub status: u16,
+    /// The stable name of the failure, or `unknown`.
+    pub code: str,
+    pub message: str,
+    /// What the caller can do about it, or `""`.
+    pub fix: str = "",
+    pub issues: Vec<Issue> = [],
+}
+
+/// The credentials of the caller. Those that are set go with every request.
+pub struct Auth {
+    pub bearer: Option<str> = .None,
+    /// The name and the password.
+    pub basic: Option<(str, str)> = .None,
+    /// The header and the key, such as `X-API-Key`.
+    pub api_key: Option<(str, str)> = .None,
+    pub cookies: Vec<(str, str)> = [],
+}
+
+/// Where the API is, and who calls it. The requests go through the layer of `http.Client` that
+/// the program provides, so a test provides `http.Client.Stub`.
+pub struct Client {
+    pub base_url: str = DEFAULT_BASE_URL,
+    pub auth: Auth = Auth {},
+    pub headers: Vec<(str, str)> = [],
+    pub timeout: http.ClientTimeout = http.ClientTimeout.default(),
+}
+
+@derive(std.Json)
+priv struct Wire {
+    @std.Json(omit_empty: true) title: str = "",
+    @std.Json(omit_empty: true) detail: str = "",
+    @std.Json(omit_empty: true) code: str = "",
+    @std.Json(omit_empty: true) fix: str = "",
+    @std.Json(omit_empty: true) issues: Vec<Issue> = [],
+}
+
+priv struct Call {
+    method: http.Method,
+    path: str = "",
+    query: Vec<(str, str)> = [],
+    headers: Vec<(str, str)> = [],
+    cookies: Vec<(str, str)> = [],
+    media: str = "",
+    body: Vec<u8> = [],
+}
+
+/// A value outside JSON: a string stays as it is, and `null` is nothing.
+priv fn text_of<T: std.Json>(x: T) -> Option<str> {
+    let raw = std.json.encode(x)
+    if raw == "null" { return .None }
+    if !raw.starts_with("\"") { return .Some(raw) }
+    (try std.json.decode<str>(raw)).ok()
+}
+
+priv fn add<T: std.Json>(mut to: Vec<(str, str)>, name: str, x: T) {
+    if text_of(x) is .Some(text) { to.push((name.clone(), text.clone())) }
+}
+
+/// Adds one segment of the path. A URL drops `.` and `..`, so they would reach another operation.
+priv fn segment<T: std.Json>(mut path: str, x: T) fails { Error } {
+    let text = text_of(x) ?? ""
+    if text.is_empty() || text == "." || text == ".." { fail .Refused { reason: "a path parameter can't be `$text`" } }
+    std.url.encode_component(mut path, text)
+}
+
+/// Adds the rest of the path, which keeps its slashes.
+priv fn rest(mut path: str, x: str) fails { Error } {
+    let first: bool = true
+    for part in x.split("/") {
+        if !first { path.push("/") }
+        segment(mut path, part.clone())?
+        first = false
+    }
+}
+
+priv fn pairs(list: Vec<(str, str)>) -> str {
+    let out: str = ""
+    for (name, value) in list {
+        if !out.is_empty() { out.push("&") }
+        std.url.encode_component(mut out, name)
+        out.push("=")
+        std.url.encode_component(mut out, value)
+    }
+    out
+}
+
+priv fn cookie_header(c: Client, call: Call) -> str fails { Error } {
+    let all: Map<str, str> = Map.new()
+    for (name, value) in c.auth.cookies { all.insert(name.clone(), value.clone()) }
+    for (name, value) in call.cookies { all.insert(name.clone(), value.clone()) }
+    let out: str = ""
+    for name in all.keys_view() {
+        let value = all.lookup(name) ?? ""
+        for b in std.bytes.of_str(value) {
+            if b <= ' ' || b == ';' || b == ',' || b == '"' || b == '\\' || b == 127 {
+                fail .Refused { reason: "the cookie $name has a character that a cookie can't hold" }
+            }
+        }
+        out.push(if out.is_empty() { "$name=$value" } else { "; $name=$value" })
+    }
+    out
+}
+
+priv fn send(c: Client, move call: Call) -> http.ClientResponse needs { http.Client } fails { Error } {
+    let url: str = c.base_url.clone()
+    while url.ends_with("/") { url = url[0..url.len() - 1].clone() }
+    url.push(call.path)
+    if call.query.len() > 0 {
+        url.push("?")
+        url.push(pairs(call.query))
+    }
+    let headers: Vec<(str, str)> = c.headers.clone()
+    if c.auth.basic is .Some(pair) {
+        headers.push(("Authorization", "Basic ${std.enc.base64_str("${pair.0}:${pair.1}", std.enc.Base64.Standard)}"))
+    }
+    if c.auth.bearer is .Some(token) { headers.push(("Authorization", "Bearer $token")) }
+    if c.auth.api_key is .Some(key) { headers.push((key.0.clone(), key.1.clone())) }
+    if !call.media.is_empty() { headers.push(("Content-Type", call.media.clone())) }
+    for (name, value) in call.headers { headers.push((name.clone(), value.clone())) }
+    let cookies = cookie_header(c, call)?
+    if !cookies.is_empty() { headers.push(("Cookie", cookies)) }
+
+    let request = http.ClientRequest.new(call.method, url).with_timeout(c.timeout)
+    for (name, value) in headers {
+        request = try { (move request).with_header(name, value)? } catch {
+            _ => fail .Refused { reason: "the header $name has a value that a header can't hold" },
+        }
+    }
+    if !call.media.is_empty() { request = (move request).with_bytes_body(call.body.clone()) }
+    let answer = try { http.Client.execute(request)? } catch { cause => fail .Request { cause } }
+    if answer.status < 200 || answer.status >= 400 { fail failure(answer) }
+    answer
+}
+
+priv fn failure(answer: http.ClientResponse) -> Error {
+    // The body of an error page is not JSON. The status still says what happened.
+    let wire: Wire = (try std.json.decode_bytes<Wire>(answer.body)).unwrap_or(Wire {})
+    let message: str = if !wire.detail.is_empty() { wire.detail.clone() } else if !wire.title.is_empty() { wire.title.clone() } else { "HTTP ${answer.status}" }
+    let code: str = if wire.code.is_empty() { "unknown" } else { wire.code.clone() }
+    error_of(Problem { status: answer.status, code, message, fix: wire.fix.clone(), issues: wire.issues.clone() })
+}
+
+priv fn read<T: std.Json>(answer: http.ClientResponse) -> T from {} fails { Error } {
+    try { std.json.decode_bytes<T>(answer.body)? } catch {
+        e => fail .Unexpected { status: answer.status, reason: "expected ${e.expected} in ${e.field ?? "the body"}" },
+    }
+}
+
+priv fn read_text(answer: http.ClientResponse) -> str fails { Error } {
+    try { std.text.from_utf8_slice(answer.body)? } catch {
+        _ => fail .Unexpected { status: answer.status, reason: "expected UTF-8" },
+    }
+}
+"#
+
+priv fn blood_type(p: Plan, ty: hyper.Type) -> str {
+    match ty {
+        .Any => "std.json.Value",
+        .Nothing => "()",
+        .Bool => "bool",
+        .Int { bits, signed } => "${if signed { "i" } else { "u" }}$bits",
+        .Float { bits } => "f$bits",
+        .Text => "str",
+        .Bytes => "Vec<u8>",
+        .List { item } => "Vec<${blood_type(p, std.Box.get(item))}>",
+        .Dict { value } => "Map<str, ${blood_type(p, std.Box.get(value))}>",
+        .Maybe { inner } => "Option<${blood_type(p, std.Box.get(inner))}>",
+        .Ref { name } => p.type_id(name),
+    }
+}
+
+/// `text` as a Blood literal, where a `$` starts a value.
+priv fn blood_lit(text: str) -> str { lit(text).replace("$$", "$$$$") }
+
+priv fn blood_doc(mut c: Code, text: str) { if !text.trim().is_empty() { c.lines("/// ", "/// ", text) } }
+
+priv fn blood_fields(p: Plan, mut c: Code, fields: Vec<PlanField>, vis: str) {
+    for f in fields {
+        blood_doc(mut c, f.doc)
+        let attrs: Vec<str> = []
+        if f.id != f.wire { attrs.push("rename: ${blood_lit(f.wire)}") }
+        if f.optional { attrs.push("omit_empty: true") }
+        let head = if attrs.len() > 0 { "@std.Json(${std.text.join(attrs, ", ")}) " } else { "" }
+        c.line("$head$vis${f.id}: ${if f.optional { "Option<${blood_type(p, f.ty)}> = .None" } else { blood_type(p, f.ty) }},")
+    }
+}
+
+priv fn blood_declare(p: Plan, mut c: Code, t: PlanType) {
+    c.line("")
+    blood_doc(mut c, t.doc)
+    match t.shape {
+        .Object { fields } => {
+            c.line("@derive(std.Json, Eq)")
+            c.open("pub struct ${t.id} {")
+            blood_fields(p, mut c, fields, "pub ")
+        },
+        .Choice { values } => {
+            c.line("@derive(std.Json, Eq, Show, Copy)")
+            c.open("pub enum ${t.id} {")
+            for v in values {
+                blood_doc(mut c, v.doc)
+                c.line("${if v.id != v.wire { "@std.Json(rename: ${blood_lit(v.wire)}) " } else { "" }}${v.id},")
+            }
+        },
+        .Union { tag, variants } => {
+            c.line("@derive(std.Json, Eq)")
+            if !tag.is_empty() { c.line("@std.Json(tag: ${blood_lit(tag)})") }
+            c.open("pub enum ${t.id} {")
+            for v in variants {
+                blood_doc(mut c, v.doc)
+                let head = if v.id != v.wire { "@std.Json(rename: ${blood_lit(v.wire)}) " } else { "" }
+                if v.fields.len() == 0 { c.line("$head${v.id},") } else {
+                    c.open("$head${v.id} {")
+                    blood_fields(p, mut c, v.fields, "")
+                    c.close("},")
+                }
+            }
+        },
+    }
+    c.close("}")
+}
+
+priv fn blood_add(mut c: Code, to: str, a: PlanArg, at: str) {
+    let list: bool = a.ty is .List { .. }
+    if a.optional && list { c.line("for x in $at ?? [] { add(mut $to, ${blood_lit(a.wire)}, x) }") }
+    else if list { c.line("for x in $at { add(mut $to, ${blood_lit(a.wire)}, x) }") }
+    else { c.line("add(mut $to, ${blood_lit(a.wire)}, $at)") }
+}
+
+priv fn blood_method(p: Plan, mut c: Code, op: PlanOp) {
+    let need = [a.clone() for a in op.args if !a.optional]
+    let may = [a.clone() for a in op.args if a.optional]
+    if may.len() > 0 {
+        c.line("")
+        c.line("/// What [[Client.${op.id}]] takes and can be left out.")
+        c.open("pub struct ${op.type_id} {")
+        for a in may {
+            blood_doc(mut c, a.doc)
+            c.line("pub ${a.field}: Option<${blood_type(p, a.ty)}> = .None,")
+        }
+        c.close("}")
+    }
+    let docs: Vec<str> = [op.doc.clone()]
+    let args = ["`${a.id}`: ${a.doc.replace("\n", " ")}" for a in need if !a.doc.is_empty()]
+    if args.len() > 0 { docs.push(std.text.join(args, "\n")) }
+    if op.failures.len() > 0 { docs.push("Fails with ${std.text.join(["`Error.${f.id}`" for f in op.failures], ", ")}.") }
+    if op.deprecated { docs.push("Deprecated.") }
+    c.line("")
+    blood_doc(mut c, std.text.join(docs, "\n\n"))
+
+    let params: Vec<str> = ["c: Client"]
+    for a in need { params.push("${a.id}: ${blood_type(p, a.ty)}") }
+    if may.len() > 0 { params.push("options: ${op.type_id} = ${op.type_id} {}") }
+    let result = match op.reply { "" => "", "*/*" => " -> http.ClientResponse", _ => " -> ${blood_type(p, op.reply_ty)}" }
+    c.open("pub fn Client.${op.id}(${std.text.join(params, ", ")})$result needs { http.Client } fails { Error } {")
+    c.line("let call = Call { method: .${hyper.internal.apply_case(std.text.ascii_lower_str(op.method), "PascalCase")} }")
+    for part in op.parts {
+        match part {
+            .Text { text } => c.line("call.path.push(${blood_lit(text)})"),
+            .Arg { id, rest } => c.line("${if rest { "rest" } else { "segment" }}(mut call.path, $id)?"),
+        }
+    }
+    for a in op.args {
+        let at = if a.optional { "options.${a.field}" } else { a.id.clone() }
+        match a.place {
+            .Query => blood_add(mut c, "call.query", a, at),
+            .Header => blood_add(mut c, "call.headers", a, at),
+            .Cookie => blood_add(mut c, "call.cookies", a, at),
+            .Path => (),
+            .Body => {
+                match op.body {
+                    "application/json" => c.line("call.body = std.bytes.of_str(std.json.encode(${a.id}))"),
+                    "application/x-www-form-urlencoded" => {
+                        c.line("let form: Vec<(str, str)> = []")
+                        if a.ty is .Ref { name } && p.shape_of(name) is .Some(s) && s is .Object { fields } {
+                            for f in fields {
+                                let field = PlanArg { id: f.id.clone(), field: f.id.clone(), wire: f.wire.clone(), place: .Body, ty: f.ty.clone(), optional: f.optional, doc: "" }
+                                blood_add(mut c, "form", field, "${a.id}.${f.id}")
+                            }
+                        }
+                        c.line("call.body = std.bytes.of_str(pairs(form))")
+                    },
+                    _ => c.line("call.body = ${a.id}.clone()"),
+                }
+                c.line("call.media = ${blood_lit(op.body)}")
+            },
+        }
+    }
+    c.line(match op.reply {
+        "" => "let _ = send(c, move call)?",
+        "*/*" => "send(c, move call)?",
+        "text/plain" => "read_text(send(c, move call)?)?",
+        "application/octet-stream" => "send(c, move call)?.body.clone()",
+        _ => "read<${blood_type(p, op.reply_ty)}>(send(c, move call)?)?",
+    })
+    c.close("}")
+}
+
+/// One file, `<package>.blood`. The package that holds it needs `http` from Blood.
+pub fn blood(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
+    let p = plan(spec, options, Style {
+        fields: "snake_case", args: "snake_case", methods: "snake_case", reserved: BLOOD_RESERVED, types_taken: BLOOD_TYPES,
+        args_taken: "c call options form x add segment rest pairs send read read_text http std", failure: "", failures_apart: "Other Refused Request Unexpected", joined: true,
+    })
+    let c = Code {}
+    blood_doc(mut c, std.text.join([x.clone() for x in [p.banner(), p.description.clone()] if !x.is_empty()], "\n\n"))
+    c.line("namespace ${p.package}")
+    c.line("")
+    c.line("priv const DEFAULT_BASE_URL: str = ${blood_lit(p.base_url)}")
+    for t in p.types { blood_declare(p, mut c, t) }
+    c.line("")
+    c.line("/// Every way in which a call fails.")
+    c.line("@derive(Eq)")
+    c.open("pub enum Error {")
+    for f in p.failures {
+        blood_doc(mut c, "`${f.code}`: ${f.message}")
+        c.line("${f.id} { problem: Problem },")
+    }
+    c.line("/// A failure that the spec does not name.")
+    c.line("Other { problem: Problem },")
+    c.line("/// There is no answer.")
+    c.line("Request { cause: http.ClientError },")
+    c.line("/// An argument can't be sent. Nothing left the client.")
+    c.line("Refused { reason: str },")
+    c.line("/// The answer is not what the spec says.")
+    c.line("Unexpected { status: u16, reason: str },")
+    c.close("}")
+    c.line("")
+    c.open("priv fn error_of(problem: Problem) -> Error {")
+    c.open("match problem.code {")
+    for f in p.failures { c.line("${blood_lit(f.code)} => .${f.id} { problem: problem.clone() },") }
+    c.line("_ => .Other { problem: problem.clone() },")
+    c.close("}")
+    c.close("}")
+    c.block(BLOOD_RUNTIME)
+    for g in p.groups { for op in g.ops { blood_method(p, mut c, op) } }
+    [File { path: "${p.package}.blood", text: c.text }]
+}

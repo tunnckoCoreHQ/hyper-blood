@@ -13,7 +13,7 @@ Blood is a pre-alpha language and its cryptography is unaudited, so do not use t
 
 - [Install](guide/install.md): how to add it to a project
 - [Define an API](guide/api.md): operations, parameters, schemas, failures and plugins
-- [Typed clients](guide/clients.md): a client in TypeScript and Python
+- [Typed clients](guide/clients.md): a client in TypeScript, Python, Go, Rust and Blood
 - [Store](guide/store.md): what plugins keep between requests
 - [Rate limit](guide/rate-limit.md): how many requests a caller sends
 - [Idempotency](guide/idempotency.md): a retry that runs once
