@@ -18,6 +18,7 @@ Blood is a pre-alpha language and its cryptography is unaudited, so do not use t
 - [Run a server](guide/server.md): the address, the limits, a clean stop, and what every answer carries
 - [Configuration](guide/config.md): a typed configuration, checked once when the app starts
 - [Test an API](guide/testing.md): requests in memory, assertions, a check against the spec and a fuzzer
+- [Benchmarks](guide/benchmarks.md): the speed, the latency and the memory against Hyper on Bun
 - [Coming from Hyper](guide/from-hyper.md): where each package of Hyper for Bun is
 
 ## What one definition gives
