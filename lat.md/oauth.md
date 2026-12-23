@@ -58,3 +58,5 @@ A logout token names the session of the provider, and the app does not know whic
 ## Proof against a real provider
 
 The script [[pkg/hyper/oauth/testdata/oidc.ts]] runs `examples/oauth` against `oidc-provider`, which is certified by the OpenID Foundation. CI does not run it.
+
+The script [[examples/oauth/run.sh]] with the word `check` runs the same app against our own provider in `examples/id`, over real sockets. It needs Bun, so CI does not run it either.
