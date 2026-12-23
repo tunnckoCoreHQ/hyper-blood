@@ -1,0 +1,93 @@
+/// Sign-in with a session, a list of the sessions, an API key, a page for the staff and a webhook.
+///
+/// The passwords and secrets here are for the example. A real app reads them from its environment.
+namespace sign_in
+
+@derive(hyper.Schema)
+pub struct Login { pub name: str, pub password: str }
+
+@derive(hyper.Failure, Copy)
+pub enum LoginError {
+    /// The name or the password is wrong.
+    @hyper.Failure(status: 401) WrongPassword,
+}
+
+@derive(hyper.Api)
+@hyper.api(title: "Sign-in", version: "1.0.0")
+pub service Site {
+    /// A page with a form, which works without scripts.
+    @hyper.get(path: "/", hidden: true)
+    fn home(c: hyper.Ctx) -> http.Response
+
+    @hyper.post(path: "/login")
+    @hyper.form(who)
+    fn login(mut c: hyper.Ctx, who: Login) -> http.Response fails { LoginError }
+
+    @hyper.post(path: "/logout", auth: true)
+    fn logout(mut c: hyper.Ctx)
+
+    /// Ends every session of the caller.
+    @hyper.post(path: "/logout/everywhere", auth: true)
+    fn logout_everywhere(mut c: hyper.Ctx)
+
+    @hyper.get(path: "/me", auth: true)
+    fn me(who: hyper.Principal) -> str
+
+    /// The sessions of the caller.
+    @hyper.get(path: "/sessions", auth: true)
+    fn sessions(who: hyper.Principal) -> Vec<hyper.session.Info> fails { hyper.store.Unavailable }
+
+    /// Adds one to a number in the session.
+    @hyper.post(path: "/count", auth: true)
+    fn count(mut c: hyper.Ctx) -> u64
+
+    @hyper.get(path: "/staff", scopes: "staff")
+    fn staff(who: hyper.Principal) -> str
+
+    @hyper.post(path: "/hooks/payments", auth: true)
+    @hyper.meta(webhook: "payments")
+    @hyper.raw_body(event)
+    fn paid(event: Vec<u8>) -> str
+}
+
+pub layer SiteLive: Site needs { hyper.store.Store } {
+    fn home(c: hyper.Ctx) -> http.Response {
+        let page = match hyper.session.csrf_token(c) {
+            .Some(token) => "<form method=post action=/count><input type=hidden name=csrf_token value=\"$token\"><button id=count>Count</button></form>",
+            .None => "<form method=post action=/login><input name=name><input name=password type=password><button id=login>Sign in</button></form>",
+        }
+        http.Response.text(200, "<!doctype html><title>Sign-in</title>$page").with_content_type("text/html; charset=utf-8")
+    }
+    fn login(mut c: hyper.Ctx, who: Login) -> http.Response fails { LoginError } {
+        if who.name != "ada" || !hyper.auth.same(who.password, "correct horse") { fail .WrongPassword }
+        hyper.session.sign_in(mut c, who.name)
+        http.Response.empty(303).with_header("Location", "/")
+    }
+    fn logout(mut c: hyper.Ctx) { hyper.session.sign_out(mut c) }
+    fn logout_everywhere(mut c: hyper.Ctx) { hyper.session.sign_out_everywhere(mut c) }
+    fn me(who: hyper.Principal) -> str { "${who.subject} (${who.scheme})" }
+    fn sessions(who: hyper.Principal) -> Vec<hyper.session.Info> fails { hyper.store.Unavailable } { hyper.session.sessions_of(who.subject)? }
+    fn count(mut c: hyper.Ctx) -> u64 {
+        let next = (std.num.parse_u64(hyper.session.get(mut c, "count") ?? "0") ?? 0).checked_add(1) ?? 0
+        hyper.session.set(mut c, "count", "$next")
+        next
+    }
+    fn staff(who: hyper.Principal) -> str { "hello ${who.subject}" }
+    fn paid(event: Vec<u8>) -> str { "got ${event.len()} bytes" }
+}
+
+pub fn main() fails { std.sys.IoError, http.RouteConflict, hyper.store.Unavailable, hyper.BadConfig } {
+    let key = hyper.api_key.Key.of("ci", "sk_example_0123456789abcdef0123456789")?
+    let boss = hyper.basic.User.of("boss", "example password", ["staff"])?
+    let payments = hyper.webhook.Source { name: "payments", scheme: .Standard, secrets: ["whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"] }
+    provide {
+        std.sys.Host, hyper.store.Memory(64 * 1024 * 1024), SiteLive, Site.App,
+        hyper.session.Sessions(hyper.session.Config {}),
+        hyper.webhook.Webhooks([payments]),
+        hyper.api_key.Static([key]), hyper.api_key.Auth(hyper.api_key.Config { prefix: "sk_" }),
+        hyper.basic.Static([boss]), hyper.basic.Auth(hyper.basic.Config { realm: "Staff" }),
+    } {
+        std.sys.Stdio.eprintln("http://localhost:8080")
+        hyper.serve(8080)?
+    }
+}

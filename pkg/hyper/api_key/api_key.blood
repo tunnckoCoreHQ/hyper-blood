@@ -1,0 +1,117 @@
+/// Callers with an API key, in `X-API-Key` or in `Authorization: Bearer`.
+///
+///     let key = hyper.api_key.Key.of("ci", secret, ["todos:read"])?
+///     provide { Todos.App, hyper.api_key.Static([key]), hyper.api_key.Auth(Config { prefix: "sk_" }) } { .. }
+///
+/// A request without a key goes on with no caller, so a public operation stays public.
+namespace hyper.api_key
+
+/// The shortest key that [[Key.of]] takes, in bytes.
+pub const MIN_KEY: u64 = 32
+
+/// A key as the app stores it: only its hash.
+@derive(Eq, Show, std.Json)
+pub struct Key {
+    /// The subject of the caller.
+    pub id: str,
+    /// [[hyper.auth.digest]] of the key.
+    pub hash: str,
+    pub scopes: Vec<str> = [],
+}
+
+pub fn Key.of(id: str, secret: str, scopes: Vec<str> = []) -> Key fails { hyper.BadConfig } {
+    if secret.trim().len() < MIN_KEY {
+        fail hyper.BadConfig { plugin: "api_key", reason: "$id: an API key has at least $MIN_KEY bytes; make one with hyper.api_key.issue" }
+    }
+    Key { id: id.clone(), hash: hyper.auth.digest(secret), scopes: scopes.clone() }
+}
+
+/// A new key with 256 random bits. Show `.0` to its owner once, and store `.1`.
+pub fn issue(prefix: str) -> (str, str) needs { std.sys.Random } fails { std.os.Errno } {
+    let raw = std.sys.Random.bytes(32)?
+    let key = "$prefix${std.enc.base64_str(raw, .UrlNoPad)}"
+    let hash = hyper.auth.digest(key)
+    (key, hash)
+}
+
+/// Where the keys are. Write a layer for a database: it gets the hash of the key, never the key.
+pub shareable service Keys {
+    fn find(hash: str) -> Option<Key> fails { hyper.store.Unavailable }
+}
+
+/// Keys that the app knows when it starts.
+pub layer Static(keys: Vec<Key>): Keys fails { hyper.BadConfig } {
+    let known: Vec<Key> = checked(keys)?
+
+    fn find(hash: str) -> Option<Key> {
+        let found: Option<Key> = .None
+        for k in known {
+            if hyper.auth.same(k.hash, hash) { found = .Some(k.clone()) }
+        }
+        found
+    }
+}
+
+priv fn checked(keys: Vec<Key>) -> Vec<Key> fails { hyper.BadConfig } {
+    for k in keys {
+        if k.id.is_empty() { fail hyper.BadConfig { plugin: "api_key", reason: "a key needs an id" } }
+        if k.hash.len() != 64 || !std.enc.is_lower_hex(k.hash) {
+            fail hyper.BadConfig { plugin: "api_key", reason: "${k.id}: the hash is not a SHA-256 in hex; use hyper.api_key.Key.of" }
+        }
+    }
+    keys.clone()
+}
+
+pub struct Config {
+    /// What each key starts with, such as `sk_live_`. With a prefix, a bearer token without it is left to the next plugin.
+    pub prefix: str = "",
+    pub header: str = "X-API-Key",
+    /// Whether `Authorization: Bearer` may hold the key too.
+    pub bearer: bool = true,
+    pub realm: str = "api",
+}
+
+/// Finds the caller by its key. A key that is present and wrong gets `401`, also where no key is needed.
+pub layer Auth(config: Config): hyper.App needs { hyper.App, Keys } {
+    fn spec() -> hyper.Spec {
+        let s = hyper.App.spec()
+        s.add_scheme(hyper.Scheme { name: "api_key", proof: .ApiKey { at: .Header, name: config.header.clone() } })
+        if config.bearer { s.add_scheme(hyper.Scheme { name: "api_key_bearer", proof: .Bearer { format: "" } }) }
+        s.add_failure(hyper.auth.refusal("API key"))
+        s.add_failure(hyper.Failure.all<hyper.store.Unavailable>()[0])
+        s
+    }
+
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        let challenge = "Bearer realm=${hyper.auth.quoted(config.realm)}"
+        if c.principal is .None {
+            if given_key(c, config) is .Some(key) {
+                let found: Option<Key> = try { find_key(key, config.prefix)? } catch { e => return hyper.Failure.one<hyper.store.Unavailable>(e).response() }
+                let .Some(k) = found else { return hyper.auth.challenged(hyper.auth.refused("API key"), "$challenge, error=\"invalid_token\"") }
+                c.principal = .Some(hyper.Principal { subject: k.id.clone(), scopes: k.scopes.clone(), scheme: "api_key" })
+            }
+        }
+        hyper.auth.challenged(hyper.App.handle(mut c), challenge)
+    }
+    ..
+}
+
+priv fn given_key(c: hyper.Ctx, config: Config) -> Option<str> {
+    if c.header(config.header) is .Some(k) {
+        if !k.is_empty() { return .Some(k) }
+    }
+    if !config.bearer { return .None }
+    match hyper.auth.credential(c, "Bearer") {
+        .Some(k) => if k.starts_with(config.prefix) { .Some(k) } else { .None },
+        .None => .None,
+    }
+}
+
+priv fn find_key(key: str, prefix: str) -> Option<Key> needs { Keys } fails { hyper.store.Unavailable } {
+    if !key.starts_with(prefix) { return .None }
+    let hash = hyper.auth.digest(key)
+    match Keys.find(hash)? {
+        .Some(k) => if hyper.auth.same(k.hash, hash) { .Some(k) } else { .None },
+        .None => .None,
+    }
+}

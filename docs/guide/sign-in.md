@@ -1,0 +1,53 @@
+---
+title: API keys and passwords
+description: Callers with an API key or with Basic authentication
+---
+
+# API keys and passwords
+
+Each of these plugins finds the caller of a request. A request without a credential goes on with no caller, so a public operation stays public and `auth: true` answers `401`. A credential that is present and wrong gets `401` everywhere.
+
+The cryptography of Blood is unaudited, so do not use this in production.
+
+For people in a browser, use [sessions](sessions.md).
+
+## API keys
+
+```rust
+let ci = hyper.api_key.Key.of("ci", secret, ["todos:read"])?
+provide {
+    std.sys.Host, TodosInMemory, Todos.App,
+    hyper.api_key.Static([ci]), hyper.api_key.Auth(hyper.api_key.Config { prefix: "sk_" }),
+} { hyper.serve(8080)? }
+```
+
+The key comes in `X-API-Key` or in `Authorization: Bearer`. It never comes from the query, because addresses end up in logs.
+
+| Field of `Config` | Default | What it is |
+| --- | --- | --- |
+| `prefix` | none | What each key starts with. A bearer token without it is left to the next plugin |
+| `header` | `X-API-Key` | The header of the key |
+| `bearer` | `true` | Whether `Authorization: Bearer` may hold the key |
+| `realm` | `api` | The name in the challenge |
+
+- `hyper.api_key.issue("sk_")` makes a key with 256 random bits and its hash. Show the key once, and store the hash.
+- `Key.of` refuses a key shorter than 32 bytes, so the app does not start with it.
+- For keys in a database, write a layer of `hyper.api_key.Keys`. Its function `find` gets the hash of the key and never the key.
+
+There is no limit on wrong keys, because nobody can guess 256 bits.
+
+## Basic authentication
+
+```rust
+let boss = hyper.basic.User.of("boss", password, ["staff"])?
+provide {
+    std.sys.Host, hyper.store.Memory(1024 * 1024), SiteLive, Site.App,
+    hyper.basic.Static([boss]), hyper.basic.Auth(hyper.basic.Config { realm: "Staff" }),
+} { hyper.serve(8080)? }
+```
+
+- `User.of` refuses a password shorter than 12 bytes, and keeps only its hash.
+- After 10 wrong passwords in a minute for one name, that name gets `429` with `Retry-After` until the minute ends, also with the right password. So somebody who knows a name can lock it. `max_failures` and `window_ms` change this.
+- An unsafe request from another site gets `403`, because a browser sends the password on its own. `trusted_origins` lets an origin in.
+- When the store is down, a request with a password gets `503`.
+- For users in a database, write a layer of `hyper.basic.Users`, and compare with `std.crypto.argon2id` there.

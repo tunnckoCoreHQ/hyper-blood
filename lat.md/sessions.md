@@ -1,0 +1,31 @@
+# Sessions and sign-in
+
+The plugins that find out who calls: sessions, passwords, API keys and webhooks. This page gives the reasons that the code cannot say. The pages for users are [[docs/guide/sessions.md]], [[docs/guide/sign-in.md]] and [[docs/guide/webhooks.md]].
+
+## The id is the only secret
+
+A session has a random id of 256 bits and no signature, so the app has no secret to lose. The store holds only the SHA-256 of the id, so a copy of the store signs nobody in.
+
+The CSRF token is an HMAC with the id as the key. It says nothing about the id, and a new id makes a new token.
+
+## The list of the subject decides
+
+A session with a subject is live only while the list of that subject names it. This costs a second read for each request, and it gives two things.
+
+One write ends every session of a subject, also one that a slow request writes again. And when the store loses the list, the sessions end instead of staying out of reach of a sign-out.
+
+## Changes go over the newest state
+
+The operation runs on a copy, and [[pkg/hyper/session/session.blood]] writes the changed keys over what the store holds then, with a compare and set. A key that the operation read and another request changed is a conflict.
+
+A new id first closes the old one with a compare and set, so no request can write under the old id after that. The state of the session is in `ctx.vars` between the plugin and the operation, because the core knows no plugins.
+
+## The cookie is set when the id changes
+
+The server alone counts the idle time, so a normal answer has no `Set-Cookie`. An answer with one is for one person, and the plugin replaces every header that would let a cache keep it.
+
+## Order of the plugins
+
+An auth plugin does not replace a caller that is already known. Tokens and keys go after `Sessions` in `provide`, so they see the request first, and their caller needs no CSRF token.
+
+`Basic` is different: a browser sends the password on its own, as it does with a cookie. So its caller does not turn the CSRF check off.

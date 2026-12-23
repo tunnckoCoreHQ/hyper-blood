@@ -1,0 +1,81 @@
+namespace hyper.basic
+
+@derive(hyper.Api)
+service Office {
+    @hyper.get(path: "/me", auth: true)
+    fn me(who: hyper.Principal) -> str
+    @hyper.post(path: "/pay", scopes: "admin")
+    fn pay() -> str
+}
+layer OfficeLive: Office {
+    fn me(who: hyper.Principal) -> str { "${who.subject} ${who.scheme}" }
+    fn pay() -> str { "paid" }
+}
+
+const PASSWORD: str = "pässword:12"
+
+fn users() -> Vec<User> fails { hyper.BadConfig } { [User.of("ada", PASSWORD, ["admin"])?, User.of("bob", "correct horse")?] }
+fn text(r: http.Response) -> str { match r.body { .Text(t) => t.clone(), _ => "" } }
+fn login(name: str, password: str, scheme: str = "Basic") -> str { "Authorization: $scheme ${std.enc.base64_str("$name:$password", .Standard)}\r\n" }
+
+test "a name and a password make the caller, in any case of the scheme" {
+    let known = users()?
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), OfficeLive, Office.App, Static(known), Auth(Config {}) } {
+        for scheme in ["Basic", "basic", "BASIC"] { assert text(hyper.call(.Get, "/me", login("ada", PASSWORD, scheme))) == "ada basic" }
+        assert hyper.call(.Post, "/pay", login("bob", "correct horse")).status == 403
+        assert text(hyper.call(.Post, "/pay", login("ada", PASSWORD))) == "paid"
+    }
+}
+
+test "everything else is a 401 with a challenge" {
+    let known = users()?
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), OfficeLive, Office.App, Static(known), Auth(Config { realm: "a\", evil=\"1\r\nx: y", max_failures: 1000 }) } {
+        let heads = [
+            "", "Authorization: Basic\r\n", "Authorization: Basic \r\n", "Authorization: Basic !!!\r\n", login("ada", PASSWORD, "Bearer"),
+            "Authorization: Basic ${std.enc.base64_str("ada", .Standard)}\r\n", "Authorization: Basic ${std.enc.base64_str([255u8, 58, 255], .Standard)}\r\n",
+            login("ada", ""), login("", PASSWORD), login("Ada", PASSWORD), login("ada", "$PASSWORD "), login("bob", PASSWORD), login("__proto__", "x"),
+        ]
+        for h in heads {
+            let r = hyper.call(.Get, "/me", h)
+            assert r.status == 401
+            assert r.header("WWW-Authenticate") == .Some("Basic realm=\"a, evil=1x: y\", charset=\"UTF-8\"")
+        }
+    }
+}
+
+test "too many wrong passwords lock the name for a window, also for the right one" {
+    let known = users()?
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), OfficeLive, Office.App, Static(known), Auth(Config { max_failures: 3 }) } {
+        for _ in 0..2 { assert hyper.call(.Get, "/me", login("ada", "guess")).status == 401 }
+        assert hyper.call(.Get, "/me", login("ada", PASSWORD)).status == 200
+        let third = hyper.call(.Get, "/me", login("ada", "guess"))
+        assert third.status == 429 && third.header("Retry-After").is_some()
+        assert hyper.call(.Get, "/me", login("ada", PASSWORD)).status == 429
+        assert hyper.call(.Get, "/me", login("bob", "correct horse")).status == 200
+        std.sys.Clock.Test.advance(std.time.seconds(61))
+        assert hyper.call(.Get, "/me", login("ada", PASSWORD)).status == 200
+    }
+}
+
+test "another site cannot use the password that a browser remembers" {
+    let known = users()?
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), OfficeLive, Office.App, Static(known), Auth(Config { trusted_origins: ["https://admin.example"] }) } {
+        let head = login("ada", PASSWORD)
+        assert hyper.call(.Post, "/pay", "${head}Sec-Fetch-Site: cross-site\r\nOrigin: https://evil.example\r\n").status == 403
+        assert hyper.call(.Post, "/pay", "${head}Sec-Fetch-Site: same-origin\r\n").status == 200
+        assert hyper.call(.Post, "/pay", "${head}Sec-Fetch-Site: cross-site\r\nOrigin: https://admin.example\r\n").status == 200
+    }
+}
+
+test "a weak password and a bad name are refused at boot" {
+    assert (try User.of("ada", "")).is_err() && (try User.of("ada", "short")).is_err() && (try User.of("ada", "              ")).is_err()
+    assert (try User.of("a:b", PASSWORD)).is_err() && (try User.of("", PASSWORD)).is_err()
+}
+
+layer Down: Users { fn check(_name: str, _password: str) -> Option<Vec<str>> fails { hyper.store.Unavailable } { fail hyper.store.Unavailable { why: "db" } } }
+
+test "users that cannot be read let nobody in" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), OfficeLive, Office.App, Down, Auth(Config {}) } {
+        assert hyper.call(.Get, "/me", login("ada", PASSWORD)).status == 503
+    }
+}
