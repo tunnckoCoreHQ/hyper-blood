@@ -1,5 +1,5 @@
 Workspace {
-    members: ["pkg/*", "examples/*"]
+    members: ["pkg/*", "examples/*", "bench"]
     toolchain: "0.0.19"
     grants: [
         Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }

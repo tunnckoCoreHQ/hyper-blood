@@ -1,0 +1,41 @@
+/// What one request costs without a socket: it is parsed, routed and answered in memory. The kernel
+/// takes most of the time of a small request, so a load over sockets hardly shows the cost of `hyper`.
+namespace bench.in_memory
+
+const REST: str = " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n"
+const BODY: str = "Content-Type: application/json\r\nContent-Length: 29\r\n\r\n{\"name\":\"Ada\",\"role\":\"admin\"}"
+const ROUNDS: u64 = 15
+const REQUESTS: u64 = 100_000
+
+/// Prints one line of the table for each route.
+pub fn each(server: str) needs { http.App, std.sys.Stdio } fails { std.sys.IoError, http.RouteConflict } {
+    for (route, request) in [
+        ("plaintext", "GET /plaintext$REST\r\n"), ("json", "GET /json$REST\r\n"),
+        ("params", "GET /users/42?name=ada$REST\r\n"), ("post", "POST /users$REST$BODY"),
+    ] {
+        let (ns, allocations) = cost(request)?
+        std.sys.Stdio.write_out("| $server | $route | $ns ns | $allocations |\n")?
+    }
+}
+
+/// The nanoseconds of one request in the fastest round, and its heap allocations.
+priv fn cost(request: str) -> (u64, u64) needs { http.App } fails { http.RouteConflict } {
+    let router = http.compile_app()?
+    let config = http.Config {}
+    let now = http.Now { ms: 1, date: http.date_header(std.time.Timestamp { ns: 1_793_661_304_000_000_000 }) }
+    let c = http.Conn.open(config, 0)
+    let best = std.u64.MAX
+    let allocations: u64 = 0
+    for _ in 0..ROUNDS {
+        let (allocated, start) = (std.perf.heap_allocs(), std.perf.now_ns())
+        for _ in 0..REQUESTS {
+            c.rx.push_str(request)
+            http.received_service(mut c, router, config, now)
+            assert c.tx.view_of().starts_with(b"HTTP/1.1 200 ")
+            http.wrote(mut c, c.tx.len(), config, 1)
+        }
+        best = std.num.min<u64>(best, (std.perf.now_ns() - start) / REQUESTS)
+        allocations = (std.perf.heap_allocs() - allocated) / REQUESTS
+    }
+    (best, allocations)
+}

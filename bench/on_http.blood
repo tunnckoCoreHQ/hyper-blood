@@ -1,0 +1,37 @@
+/// The same API on `pkg/http` alone, so the difference to `on_hyper.blood` is the cost of `hyper`.
+namespace bench.on_http
+
+@derive(std.Json)
+pub struct Message { pub message: str }
+
+@derive(std.Json)
+pub struct User { pub id: str, pub name: str }
+
+@derive(std.Json)
+pub struct NewUser { pub name: str, pub role: str }
+
+@derive(std.Json)
+pub struct Added { pub ok: bool, pub name: str, pub role: str }
+
+@derive(http.Api)
+pub service Bench {
+    @http.get(path: "/plaintext")
+    fn plaintext() -> str
+
+    @http.get(path: "/json")
+    fn json() -> Message
+
+    @http.get(path: "/users/{id}")
+    fn user(id: str, name: str) -> User
+
+    @http.post(path: "/users")
+    @http.body(user)
+    fn add(user: NewUser) -> Added
+}
+
+pub layer BenchLive: Bench {
+    fn plaintext() -> str { "Hello, World!" }
+    fn json() -> Message { Message { message: "Hello, World!" } }
+    fn user(id: str, name: str) -> User { User { id: id.clone(), name: name.clone() } }
+    fn add(user: NewUser) -> Added { Added { ok: true, name: user.name.clone(), role: user.role.clone() } }
+}
