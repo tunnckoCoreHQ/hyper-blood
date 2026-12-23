@@ -1,0 +1,180 @@
+namespace hyper.openapi
+
+/// An API that uses every part of a definition.
+@derive(hyper.Api)
+@hyper.api(prefix: "/v1", title: "Everything", version: "2.0.0", description: "All of it.", tags: "all")
+service Everything {
+    /// One thing.
+    ///
+    /// With all of its parts.
+    @hyper.get(path: "/things/{id}", tags: "things")
+    @hyper.docs(id: "The id of the thing.")
+    fn get(id: u64) -> SampleThing fails { SampleError, SampleClosed }
+
+    @hyper.put(path: "/things/{key}", deprecated: true)
+    fn replace(key: str, thing: SampleThing) -> SampleThing
+
+    @hyper.get(path: "/things")
+    @hyper.query_params(tags: "tag")
+    @hyper.headers(tenant: "X-Tenant")
+    @hyper.cookies(sid)
+    fn list(limit: Option<SampleLimit>, kind: Option<SampleKind>, tags: Vec<str>, tenant: str, sid: Option<str>) -> Vec<SampleThing>
+
+    @hyper.get(path: "/pages")
+    @hyper.query_struct(page)
+    fn page(page: SamplePage) -> SampleTree
+
+    @hyper.post(path: "/things", status: 201, scopes: "things:write things:read")
+    fn add(thing: SampleThing) -> SampleThing fails { SampleError }
+
+    @hyper.post(path: "/login")
+    @hyper.form(page)
+    fn login(page: SamplePage) -> str
+
+    @hyper.put(path: "/raw")
+    @hyper.raw_body(data)
+    fn raw(data: Vec<u8>) -> Vec<u8>
+
+    @hyper.delete(path: "/things/{id}", auth: true)
+    fn remove(id: u64)
+
+    @hyper.get(path: "/files/*rest")
+    fn file(rest: str) -> http.With<str>
+
+    @hyper.get(path: "/whole")
+    fn whole() -> http.Response
+
+    @hyper.query(path: "/search")
+    fn search(shape: SampleShape) -> Vec<SampleWrapped>
+
+    @hyper.get(path: "/secret", hidden: true)
+    fn secret() -> SampleSecret
+}
+
+type SampleLimit = u32 where 1 <= self && self <= 100
+
+@derive(hyper.Schema)
+struct SamplePage { @hyper.Schema(min: 1, max: 50) size: u32 = 20, cursor: Option<str> = .None, tag: Vec<str> = [] }
+@derive(hyper.Schema)
+struct SampleTree { name: str, children: Vec<SampleTree> }
+@derive(hyper.Schema)
+struct SampleSecret { word: str }
+
+@derive(hyper.Failure)
+enum SampleError {
+    /// There is no such thing.
+    @hyper.Failure(status: 404) ThingMissing,
+    /// The name is taken.
+    @hyper.Failure(status: 409, code: "taken", fix: "Choose another name.") Taken,
+    /// The thing is locked.
+    @hyper.Failure(status: 409) Locked,
+}
+/// The shop is closed.
+@derive(hyper.Failure)
+@hyper.Failure(status: 503)
+struct SampleClosed { why: str }
+
+fn parsed(options: Options) -> std.json.Value fails { std.json.Bad } { std.json.Value.parse(document(Everything.spec(), options))? }
+
+/// The value at a path of keys and indexes, or `null`.
+fn under(v: std.json.Value, keys: Vec<str>) -> std.json.Value {
+    let now = v.clone()
+    for k in keys {
+        now = match now {
+            .List { .. } => now.at(std.num.parse_u64(k) ?? 0) ?? .Null,
+            _ => now.get(k) ?? .Null,
+        }
+    }
+    now
+}
+/// The JSON at a path, or `""`.
+fn at(v: std.json.Value, keys: Vec<str>) -> str {
+    let found = under(v, keys)
+    if found is .Null { "" } else { found.encode() }
+}
+
+test "the document has the info, the tags and each path once" {
+    let d = parsed(Options {})?
+    assert at(d, ["openapi"]) == r#""3.1.0""#
+    assert at(d, ["info"]) == r#"{"title":"Everything","version":"2.0.0","description":"All of it."}"#
+    assert at(d, ["paths", "/v1/things/{id}", "get", "summary"]) == r#""One thing.""#
+    assert at(d, ["paths", "/v1/things/{id}", "get", "operationId"]) == r#""everything_get""#
+    assert at(d, ["paths", "/v1/things/{key}"]) == ""
+    assert at(d, ["paths", "/v1/things/{id}", "put", "parameters", "0", "name"]) == r#""id""#
+    assert at(d, ["paths", "/v1/things/{id}", "put", "deprecated"]) == "true"
+    assert at(d, ["paths", "/v1/files/{rest}", "get", "parameters"]) == r#"[{"name":"rest","in":"path","required":true,"schema":{"type":"string"}}]"#
+}
+
+test "a parameter has its place, its rules and its default" {
+    let d = parsed(Options {})?
+    let list: Vec<str> = ["paths", "/v1/things", "get", "parameters"]
+    assert at(d, list) == r##"[{"name":"limit","in":"query","schema":{"type":"integer","format":"uint32","minimum":1,"maximum":100}},{"name":"kind","in":"query","schema":{"$ref":"#/components/schemas/SampleKind"}},{"name":"tag","in":"query","schema":{"type":"array","items":{"type":"string"}}},{"name":"X-Tenant","in":"header","required":true,"schema":{"type":"string"}},{"name":"sid","in":"cookie","schema":{"type":"string"}}]"##
+    assert at(d, ["paths", "/v1/pages", "get", "parameters", "0"]) == r#"{"name":"size","in":"query","schema":{"type":"integer","format":"uint32","minimum":1,"maximum":50,"default":20}}"#
+    assert at(d, ["paths", "/v1/pages", "get", "parameters", "1", "schema"]) == r#"{"type":"string"}"#
+}
+
+test "bodies and replies have their media type" {
+    let d = parsed(Options {})?
+    assert at(d, ["paths", "/v1/things", "post", "requestBody"]) == r##"{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/SampleThing"}}}}"##
+    assert at(d, ["paths", "/v1/login", "post", "requestBody", "content"]).starts_with(r#"{"application/x-www-form-urlencoded":"#)
+    assert at(d, ["paths", "/v1/raw", "put", "requestBody", "content"]) == r#"{"application/octet-stream":{}}"#
+    assert at(d, ["paths", "/v1/things/{id}", "delete", "responses", "204"]) == r#"{"description":"No Content"}"#
+    assert at(d, ["paths", "/v1/whole", "get", "responses"]) == r#"{"200":{"description":"OK","content":{"*/*":{}}}}"#
+}
+
+test "a failure has the problem schema with its codes" {
+    let d = parsed(Options {})?
+    let add = under(d, ["paths", "/v1/things", "post", "responses"])
+    assert at(add, ["201", "description"]) == r#""Created""#
+    assert at(add, ["409", "description"]) == r#""The name is taken. The thing is locked.""#
+    assert at(add, ["409", "content", "application/problem+json", "schema"]) == r##"{"$ref":"#/components/schemas/Problem","properties":{"code":{"enum":["taken","locked"]}},"required":["code"]}"##
+    for s in ["400", "401", "403", "404", "415"] { assert at(add, [s.clone()]) != "" }
+    assert at(d, ["paths", "/v1/things/{id}", "get", "responses", "503", "content", "application/problem+json", "examples", "sample_closed", "value", "detail"]) == r#""The shop is closed.""#
+}
+
+test "the problem schema has the keys that a problem has on the wire" {
+    let d = parsed(Options {})?
+    let full = hyper.Problem { kind: "x", title: "x", detail: "x", code: "x", fix: "x", issues: [hyper.Issue { path: "x", code: "x", message: "x" }] }
+    let wire = std.json.Value.parse(std.json.encode(full))?
+    let .Object { keys, .. } = wire else { assert false; return }
+    let props = std.json.Value.parse(at(d, ["components", "schemas", "Problem", "properties"]))?
+    let .Object { keys: described, .. } = props else { assert false; return }
+    assert keys == described
+    assert at(d, ["components", "schemas", "ProblemIssue", "required"]) == r#"["path","code","message"]"#
+}
+
+test "an operation that needs a caller names the ways to sign in" {
+    let d = parsed(Options {})?
+    assert at(d, ["paths", "/v1/things", "post", "security"]) == r#"[{"bearer":["things:write","things:read"]}]"#
+    assert at(d, ["paths", "/v1/things", "get", "security"]) == ""
+    assert at(d, ["components", "securitySchemes", "bearer"]) == r#"{"type":"http","scheme":"bearer"}"#
+    let two = parsed(Options { schemes: [
+        Scheme { name: "session", proof: .ApiKey { at: .Cookie, name: "sid" } },
+        Scheme { name: "login", proof: .Basic, description: "For people." },
+    ] })?
+    assert at(two, ["paths", "/v1/things/{id}", "delete", "security"]) == r#"[{"session":[]},{"login":[]}]"#
+    assert at(two, ["components", "securitySchemes", "session"]) == r#"{"type":"apiKey","in":"cookie","name":"sid"}"#
+}
+
+test "a hidden operation and its types stay out" {
+    let text = document(Everything.spec(), Options {})
+    assert !text.contains("secret") && !text.contains("SampleSecret")
+    assert text.contains(r#""SampleTree":{"#)
+}
+
+test "version 3.2 has the method query" {
+    let new = parsed(Options { version: .V3_2, servers: [Server { url: "https://api.example.com", description: "Live" }] })?
+    assert at(new, ["openapi"]) == r#""3.2.0""#
+    assert at(new, ["servers"]) == r#"[{"url":"https://api.example.com","description":"Live"}]"#
+    assert at(new, ["paths", "/v1/search", "query", "operationId"]) == r#""everything_search""#
+    let old = parsed(Options {})?
+    assert at(old, ["paths", "/v1/search", "query"]) == "" && at(old, ["paths", "/v1/search", "x-query", "operationId"]) != ""
+}
+
+test "names never clash" {
+    assert free_id("a", ["a", "a_2"]) == "a_3"
+    let defs = hyper.Defs { items: [hyper.Def { name: "Problem", path: "app.Problem", shape: .Alias { ty: .Text } }] }
+    assert problem_name(defs) == "HyperProblem"
+    let empty = hyper.Spec {}
+    assert document(empty, Options {}) == r#"{"openapi":"3.1.0","info":{"title":"API","version":"0.0.0"},"paths":{},"components":{"schemas":{}}}"#
+}

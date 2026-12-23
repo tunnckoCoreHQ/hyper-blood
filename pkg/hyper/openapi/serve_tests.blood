@@ -1,0 +1,116 @@
+namespace hyper.openapi
+
+@derive(hyper.Api)
+@hyper.api(title: "A <b> & c")
+service Small {
+    /// Says <script>alert(1)</script>.
+    @hyper.get(path: "/hi")
+    @hyper.docs(to: "Who \"it\" is for.")
+    fn hi(to: SampleKind) -> SamplePage
+    @hyper.get(path: "/secret", hidden: true)
+    fn secret() -> SampleSecret
+}
+layer SmallLive: Small {
+    fn hi(_to: SampleKind) -> SamplePage { SamplePage {} }
+    fn secret() -> SampleSecret { SampleSecret { word: "x" } }
+}
+
+/// A plugin that sets a policy on every response.
+layer Policy: hyper.App needs { hyper.App } {
+    fn spec() -> hyper.Spec { hyper.App.spec() }
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { hyper.App.routes(mut b)? }
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        c.set_header("Content-Security-Policy", "default-src 'self'")
+        hyper.App.handle(mut c)
+    }
+}
+
+fn text_of(r: http.Response) -> str {
+    match r.body { .Text(t) => t.clone(), .Bytes(b) => std.bytes.to_str(b) ?? "", _ => "" }
+}
+
+test "the document and the page are served beside the operations" {
+    provide { SmallLive, Small.App, Serve(Options {}) } {
+        let json = hyper.call(.Get, "/openapi.json")
+        assert json.status == 200 && json.content_type == "application/json"
+        assert text_of(json) == document(Small.spec(), Options {})
+        let page = hyper.call(.Get, "/docs")
+        assert page.status == 200 && page.content_type == "text/html; charset=utf-8"
+        assert hyper.call(.Get, "/hi?to=work").status == 200
+        assert hyper.call(.Get, "/nope").status == 404
+        assert hyper.call(.Post, "/docs").status == 405
+    }
+}
+
+test "a caller that has the document gets a 304" {
+    provide { SmallLive, Small.App, Serve(Options {}) } {
+        let etag = hyper.call(.Get, "/openapi.json").header("ETag") ?? ""
+        assert etag.len() == 34
+        let again = hyper.call(.Get, "/openapi.json", "If-None-Match: \"x\", W/$etag\r\n")
+        assert again.status == 304 && text_of(again) == ""
+        assert hyper.call(.Get, "/openapi.json", "If-None-Match: \"x\"\r\n").status == 200
+    }
+}
+
+test "the paths can move and the page can be off" {
+    provide { SmallLive, Small.App, Serve(Options { json_path: "/api/spec.json", docs_path: "" }) } {
+        assert hyper.call(.Get, "/api/spec.json").status == 200
+        assert hyper.call(.Get, "/openapi.json").status == 404
+        assert hyper.call(.Get, "/docs").status == 404
+    }
+}
+
+test "the page escapes the definition, runs no script and hides what is hidden" {
+    let page = docs_page(Small.spec(), Options {})
+    assert page.contains("A &lt;b&gt; &amp; c") && page.contains("&lt;script&gt;alert(1)") && page.contains("Who &quot;it&quot; is for.")
+    assert !page.contains("<script") && !page.contains("http://") && !page.contains("https://")
+    assert !page.contains("secret") && !page.contains("SampleSecret")
+}
+
+test "the page keeps the policy of the app and adds a strict one" {
+    provide { SmallLive, Small.App, Serve(Options {}), Policy } {
+        let page = hyper.call(.Get, "/docs")
+        assert page.headers.contains("Content-Security-Policy: default-src 'none'; style-src 'sha256-")
+        assert page.headers.contains("Content-Security-Policy: default-src 'self'")
+        assert !page.headers.contains("unsafe")
+    }
+}
+
+test "limits in words" {
+    assert value_text(.Int { bits: 8, signed: false }, false, hyper.Rules { min: .Some(1), max: .Some(5) }, "3") == "integer, optional, 1 to 5, default 3"
+    assert value_text(.List { item: Box.new(hyper.Type.Text) }, true, hyper.Rules { max_len: .Some(4) }, "") == "string[], at most 4 items"
+    assert value_text(.Maybe { inner: Box.new(hyper.Type.Text) }, true, hyper.Rules { min_len: .Some(2), format: "email" }, "") == "string or null, at least 2 characters, format email"
+}
+
+@derive(hyper.Api)
+service Locked { @hyper.post(path: "/in", scopes: "a") fn put(x: SamplePage) -> str }
+layer LockedLive: Locked { fn put(_x: SamplePage) -> str { "" } }
+layer Known: hyper.App needs { hyper.App } {
+    fn spec() -> hyper.Spec { hyper.App.spec() }
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { hyper.App.routes(mut b)? }
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        c.principal = .Some(hyper.Principal { subject: "ada", scopes: hyper.internal.words(c.header("X-Scopes") ?? "", " ") })
+        hyper.App.handle(mut c)
+    }
+}
+
+test "the document lists what the server answers with by itself" {
+    let listed = failures_of(Locked.spec().endpoints[0])
+    let head = "Content-Type: application/json\r\n"
+    let answers: Vec<http.Response> = []
+    provide { LockedLive, Locked.App } { answers.push(hyper.call(.Post, "/in", head, "{}")) }
+    provide { LockedLive, Locked.App, Known } {
+        answers.push(hyper.call(.Post, "/in", head, "{}"))
+        answers.push(hyper.call(.Post, "/in", "X-Scopes: a\r\n", "{}"))
+        answers.push(hyper.call(.Post, "/in", head.concat("X-Scopes: a\r\n"), r#"{"size":0}"#))
+        answers.push(hyper.call(.Post, "/in", head.concat("X-Scopes: a\r\n"), "{"))
+        let deep: str = ""
+        for _ in 0..200 { deep.push("[") }
+        answers.push(hyper.call(.Post, "/in", head.concat("X-Scopes: a\r\n"), deep))
+    }
+    assert answers.len() == listed.len()
+    for r in answers {
+        let problem: hyper.Problem = std.json.decode(text_of(r))?
+        assert listed.any({ f => f.status == r.status && f.code == problem.code })
+    }
+}

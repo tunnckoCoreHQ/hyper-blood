@@ -1,0 +1,77 @@
+/// Types and limits in words, for the docs page and `llms.txt`.
+namespace hyper.openapi
+
+/// The type as a person writes it: `Todo[]`, `string or null`.
+pub fn type_text(ty: hyper.Type) -> str {
+    match ty {
+        .Any => "any",
+        .Nothing => "nothing",
+        .Bool => "boolean",
+        .Int { .. } => "integer",
+        .Float { .. } => "number",
+        .Text => "string",
+        .Bytes => "bytes",
+        .List { item } => {
+            let inner = std.Box.get(item)
+            if inner is .Maybe { .. } | .Dict { .. } { "(${type_text(inner)})[]" } else { "${type_text(inner)}[]" }
+        },
+        .Dict { value } => "map of ${type_text(std.Box.get(value))}",
+        .Maybe { inner } => "${type_text(std.Box.get(inner))} or null",
+        .Ref { name } => name.clone(),
+    }
+}
+
+/// The limits: `1 to 200 characters, format email`, or `""`.
+pub fn rules_text(rules: hyper.Rules, ty: hyper.Type) -> str {
+    let parts: Vec<str> = []
+    if rules.min is .Some(a) {
+        parts.push(if rules.max is .Some(b) { "$a to $b" } else { "at least $a" })
+    } else if rules.max is .Some(b) { parts.push("at most $b") }
+
+    let unit: str = match hyper.internal.unwrap_maybe(ty) { .List { .. } => "items", .Dict { .. } => "entries", _ => "characters" }
+    if rules.min_len is .Some(a) {
+        parts.push(if rules.max_len is .Some(b) { "$a to $b $unit" } else { "at least $a $unit" })
+    } else if rules.max_len is .Some(b) { parts.push("at most $b $unit") }
+
+    if !rules.pattern.is_empty() { parts.push("matches ${rules.pattern}") }
+    if !rules.format.is_empty() { parts.push("format ${rules.format}") }
+    std.text.join(parts, ", ")
+}
+
+/// A field or a parameter after its name: `integer, optional, 1 to 5, default 3`.
+pub fn value_text(ty: hyper.Type, required: bool, rules: hyper.Rules, default_json: str) -> str {
+    let parts: Vec<str> = [type_text(ty)]
+    if !required { parts.push("optional") }
+    let limits = rules_text(rules, ty)
+    if !limits.is_empty() { parts.push(limits) }
+    if !default_json.is_empty() { parts.push("default $default_json") }
+    std.text.join(parts, ", ")
+}
+
+pub struct Group { pub name: str, pub endpoints: Vec<hyper.Endpoint> }
+
+/// The operations that are not hidden, by their first tag.
+pub fn groups_of(spec: hyper.Spec) -> Vec<Group> {
+    let out: Vec<Group> = []
+    for e in spec.endpoints {
+        if e.hidden { continue }
+        let name = e.tags.get_cloned(0) ?? "Operations"
+        let at: u64 = out.len()
+        for i in 0..out.len() { if out[i].name == name { at = i } }
+        if at == out.len() { out.push(Group { name, endpoints: [] }) }
+        out[at].endpoints.push(e.clone())
+    }
+    out
+}
+
+/// Each named type that an operation uses, without the ones that only a hidden operation uses.
+pub fn defs_of(spec: hyper.Spec) -> Vec<hyper.Def> {
+    let types: Vec<hyper.Type> = []
+    for e in spec.endpoints {
+        if e.hidden { continue }
+        for p in e.params { types.push(p.ty.clone()) }
+        types.push(e.body.ty.clone())
+        types.push(e.reply.ty.clone())
+    }
+    reached(types, spec.defs)
+}
