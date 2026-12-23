@@ -139,7 +139,7 @@ test "credentials come from the environment, and no message repeats them" {
         let tree = cli.root("jobs", "")
         let commands = grow(mut tree, cli.ROOT_CMD, spec, "jobs", "http://jobs.test")
         let m = cli.matches(move tree, ["jobs", "get", "1"])?
-        let r = build(m, commands[1], connection(m, cli.ROOT_CMD, "jobs", "http://jobs.test")?, spec.defs)?
+        let r = build(m, commands[1], connection(m, cli.ROOT_CMD, spec, "jobs", "http://jobs.test")?, spec.defs)?
         assert r.headers.get("Authorization") == .Some("Bearer hunter2") && r.url == "http://jobs.test/jobs/1"
     }
     let lines: Vec<Vec<str>> = [["--url", "http://ada:hunter2@x.test", "jobs", "get", "1"], ["--token", "hunter2\n", "jobs", "get", "1"], ["--header", "hunter2", "jobs", "get", "1"], ["--token", "hunter2", "jobs", "get", "-1"]]
@@ -197,4 +197,34 @@ test "the security check finds open tools, sign-in without a limit, cookies and 
         assert level(found, "sec-auth-rate") == .Some(.Fail) && found.any({ f => f.message.contains("POST /login") && !f.message.contains("/reset") })
         assert level(found, "sec-csrf") == .Some(.Warn) && level(found, "sec-headers") == .Some(.Pass) && level(found, "sec-mcp-auth") == .None
     }
+}
+
+test "an API key goes where the spec says, and only an API with a key has the flag" {
+    let places: Vec<(hyper.Where, str, str)> = [(.Header, "X-Api-Key", ""), (.Cookie, "key", ""), (.Query, "key", "?key=a%26b")]
+    for (place, key, query) in places {
+        let spec = Jobs.spec()
+        spec.add_scheme(hyper.Scheme { name: "key", proof: .ApiKey { at: place, name: key.clone() } })
+        provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture } {
+            std.sys.Env.Test.set("JOBS_API_KEY", "a&b")
+            let tree = cli.root("jobs", "")
+            let commands = grow(mut tree, cli.ROOT_CMD, spec, "jobs", "")
+            let m = cli.matches(move tree, ["--url", "http://jobs.test", "jobs", "get", "1"])?
+            let r = build(m, commands[1], connection(m, cli.ROOT_CMD, spec, "jobs", "")?, spec.defs)?
+            assert r.url == "http://jobs.test/jobs/1$query"
+            assert r.headers.get("X-Api-Key") == (if place is .Header { .Some("a&b") } else { .None })
+            assert r.headers.get("Cookie") == (if place is .Cookie { .Some("key=a&b") } else { .None })
+        }
+    }
+    assert ran(["--api-key", "x", "jobs", "get", "1"]).code == EXIT_USAGE
+}
+
+fn is_even(x: u8) -> bool { x % 2 == 0 }
+
+@derive(hyper.Schema)
+struct Pair { @hyper.Schema(valid: is_even, message: "must be even") n: u8 }
+
+test "a rule that is a function is in the help" {
+    let (_, defs) = hyper.describe<Pair>()
+    let .Object { fields, .. } = defs.items[0].shape else { assert false; return }
+    assert describe("", fields[0].ty, fields[0].rules, true, defs) == "(required, must be even)"
 }

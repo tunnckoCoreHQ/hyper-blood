@@ -9,6 +9,8 @@ priv struct Connection {
     url: str,
     token: str = "",
     user: str = "",
+    /// The API key, with its place and its name.
+    key: Option<(hyper.Where, str, str)> = .None,
     headers: Vec<str> = [],
     timeout_ms: u64 = 60_000,
 }
@@ -21,7 +23,7 @@ priv fn one(m: cli.Matches, at: cli.CmdId, key: str, variable: str, fallback: st
     std.sys.Env.var(variable) ?? fallback.clone()
 }
 
-priv fn connection(m: cli.Matches, at: cli.CmdId, name: str, url: str) -> Connection needs { std.sys.Env } fails { Refused } {
+priv fn connection(m: cli.Matches, at: cli.CmdId, spec: hyper.Spec, name: str, url: str) -> Connection needs { std.sys.Env } fails { Refused } {
     let env = env_name(name)
     let to = one(m, at, "url", "${env}_URL", url)
     if to.is_empty() { fail refuse("say where the API is, with --url or ${env}_URL") }
@@ -33,12 +35,18 @@ priv fn connection(m: cli.Matches, at: cli.CmdId, name: str, url: str) -> Connec
         seconds = std.num.parse_u64(x) ?? 0
         if seconds == 0 || seconds > 86_400 { fail refuse("--timeout must be 1 to 86400 seconds") }
     }
+    let key: Option<(hyper.Where, str, str)> = .None
+    if key_place(spec) is .Some(place) {
+        let secret = one(m, at, "api-key", "${env}_API_KEY", "")
+        if !secret.is_empty() { key = .Some((place.0, place.1.clone(), secret)) }
+    }
     let end = to.len()
     while end > 0 && to.byte(end - 1) == '/' { end -= 1 }
     Connection {
         url: to[0..end].clone(),
         token: one(m, at, "token", "${env}_TOKEN", ""),
         user: one(m, at, "user", "${env}_USER", ""),
+        key,
         headers: cli.texts(m, at, "header"),
         timeout_ms: seconds * 1000,
     }
@@ -78,6 +86,20 @@ priv fn build(m: cli.Matches, c: Command, to: Connection, defs: hyper.Defs) -> h
                     cookies.push("${p.wire}=$text")
                 },
             }
+        }
+    }
+    if to.key is .Some(k) {
+        match k.0 {
+            .Query => {
+                query.push(if query.is_empty() { "?" } else { "&" })
+                std.url.push_query(mut query, k.1, k.2)
+            },
+            .Cookie => {
+                if !cookie_ok(k.2) { fail refuse("the API key has a character that a cookie cannot hold") }
+                if !cookies.is_empty() { cookies.push("; ") }
+                cookies.push("${k.1}=${k.2}")
+            },
+            _ => headers.push((k.1.clone(), k.2.clone())),
         }
     }
     if !cookies.is_empty() { headers.push(("Cookie", cookies)) }

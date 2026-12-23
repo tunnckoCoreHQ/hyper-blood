@@ -23,7 +23,7 @@ priv struct Command {
 }
 
 /// The flags that every operation has, so no parameter may take their names.
-priv const TAKEN: [str; 10] = ["url", "token", "user", "header", "json", "timeout", "body", "help", "help-all", "completions"]
+priv const TAKEN: [str; 11] = ["url", "token", "api-key", "user", "header", "json", "timeout", "body", "help", "help-all", "completions"]
 
 priv fn option(name: str, short: str, value: str) -> cli.ArgRole {
     .Option { short: short.clone(), long: name.clone(), value_name: value.clone() }
@@ -39,6 +39,9 @@ priv fn grow(mut out: cli.Spec, parent: cli.CmdId, s: hyper.Spec, name: str, url
         ("header", "H", "NAME: VALUE", .Many, "A header for the request, many times if needed."),
         ("timeout", "", "SECONDS", .Maybe, "How long to wait for the reply, 60 without it."),
     ]
+    if key_place(s) is .Some(place) {
+        add.push(("api-key", "", "KEY", .Maybe, "The API key, sent as ${place.1}. ${env}_API_KEY keeps it out of the list of processes."))
+    }
     for (key, short, value, kind, help) in add {
         let _ = cli.arg(mut out, parent, key.clone(), kind, cli.Attrs { role: option(key, short, value), help: help.clone(), section: "Connection" })
     }
@@ -160,6 +163,7 @@ priv fn describe(doc: str, ty: hyper.Type, r: hyper.Rules, required: bool, defs:
     if range(r.min_len.map({ move x => "$x" }), r.max_len.map({ move x => "$x" })) is .Some(x) { notes.push("$x $unit") }
     if !r.format.is_empty() { notes.push(r.format.clone()) }
     if !r.pattern.is_empty() { notes.push("matches ${r.pattern}") }
+    if !r.own.is_empty() && r.own != "is not valid" { notes.push(r.own.clone()) }
     if ty is .List { .. } { notes.push("many times") }
     let tail = if notes.is_empty() { "" } else { "(${std.text.join(notes, ", ")})" }
     if doc.is_empty() || tail.is_empty() { "$doc$tail" } else { "$doc $tail" }
@@ -176,3 +180,11 @@ priv fn range(lo: Option<str>, hi: Option<str>) -> Option<str> {
 
 /// `my-api` as `MY_API`, the start of its variables in the environment.
 priv fn env_name(name: str) -> str { std.text.upper(hyper.internal.safe_name(name)) }
+
+/// Where the API takes its key and under which name, when an auth plugin says so in the spec.
+priv fn key_place(s: hyper.Spec) -> Option<(hyper.Where, str)> {
+    for x in s.schemes {
+        if x.proof is .ApiKey { at, name } { return .Some((at, name.clone())) }
+    }
+    .None
+}

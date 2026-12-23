@@ -61,8 +61,11 @@ A flag wins over its variable. The name of a variable starts with the name of th
 | `--url` | `TODOS_URL` | Where the API is |
 | `--token` | `TODOS_TOKEN` | A bearer token |
 | `--user` | `TODOS_USER` | `name:password` for basic auth |
-| `--header`, `-H` | | Any header, such as an API key |
+| `--api-key` | `TODOS_API_KEY` | The API key. The flag is there when the spec says that callers sign in with a key. |
+| `--header`, `-H` | | Any other header |
 | `--timeout` | | Seconds to wait for the reply, 60 without it |
+
+An auth plugin adds its way to sign in to the spec of the app, so `todos call` knows it. `Todos.spec()` does not have the plugins, so a program with `hyper.cli.client` adds the way itself, with `spec.add_scheme(..)`.
 
 Prefer the variable for a secret, because other users of the machine can see the arguments of a process. No message of the program repeats a credential or the URL. The program sends a credential over plain `http://` when you give such a URL, and it does not follow a redirect.
 
