@@ -1,0 +1,129 @@
+namespace hyper.cron
+
+shareable service Runs { fn note(name: str); fn seen() -> Vec<str> }
+layer RunsLive: Runs {
+    let all: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex<Vec<str>>([])
+    fn note(name: str) { std.sync.Shared.with_mutex(all, { mut v => v.push(name.clone()) }) }
+    fn seen() -> Vec<str> { std.sync.Shared.with_mutex(all, { mut v => v.clone() }) }
+}
+
+layer Work: Jobs needs { Runs, std.sys.Clock } {
+    fn list() -> Vec<Job> { [] }
+    fn run(name: str) fails { Failed } {
+        Runs.note(name)
+        if name == "bad" { fail Failed { why: "no disk" } }
+        if name.starts_with("slow") { std.sys.Clock.sleep(std.time.millis(300)) }
+    }
+}
+
+layer Down: hyper.store.Store {
+    fn get(key: str) -> Option<str> fails { hyper.store.Unavailable } { fail hyper.store.Unavailable { why: "down" } }
+    fn set(key: str, value: str, ttl_ms: u64) fails { hyper.store.Unavailable } { fail hyper.store.Unavailable { why: "down" } }
+    fn add(key: str, value: str, ttl_ms: u64) -> bool fails { hyper.store.Unavailable } { fail hyper.store.Unavailable { why: "down" } }
+    fn swap(key: str, old: Option<str>, new: str, ttl_ms: u64) -> bool fails { hyper.store.Unavailable } { fail hyper.store.Unavailable { why: "down" } }
+    fn incr(key: str, by: u64, ttl_ms: u64) -> (u64, u64) fails { hyper.store.Unavailable } { fail hyper.store.Unavailable { why: "down" } }
+    fn delete(key: str) -> bool fails { hyper.store.Unavailable } { fail hyper.store.Unavailable { why: "down" } }
+}
+
+const S: i64 = 1_000_000_000
+
+fn one(schedule: str) -> Plan needs { std.sys.Fs } fails { hyper.BadConfig } { plans([Job { name: "j", schedule: schedule.clone() }])?[0].clone() }
+
+fn at(text: str) -> i64 { match (try std.time.parse_rfc3339(text)).ok() { .Some(t) => t.ns, .None => -1 } }
+
+test "the next tick of each kind of schedule" {
+    provide { std.sys.Fs.Empty } {
+        assert one("*/15 * * * *")?.next(at("2026-01-01T00:07:30Z")) == .Some(at("2026-01-01T00:15:00Z"))
+        assert one("0 9 * * MON-FRI")?.next(at("2026-01-02T09:00:00Z")) == .Some(at("2026-01-05T09:00:00Z"))
+        assert one("@daily")?.next(at("2026-01-01T00:00:00Z")) == .Some(at("2026-01-02T00:00:00Z"))
+        assert one("0 0 29 2 *")?.next(at("2026-01-01T00:00:00Z")) == .Some(at("2028-02-29T00:00:00Z"))
+        assert one("@every 30s")?.next(45 * S) == .Some(60 * S) && one("@every 30s")?.next(60 * S) == .Some(90 * S) && one("@every 500ms")?.next(0) == .Some(S / 2)
+    }
+}
+
+test "a wrong job stops the start" {
+    provide { std.sys.Fs.Empty } {
+        for s in ["", "* * *", "61 * * * *", "@every", "@every 0s", "@every soon", "0 0 30 2 *"] { assert (try one(s)).is_err() }
+        assert (try plans([Job { name: "a", schedule: "@daily" }, Job { name: "a", schedule: "@daily" }])).is_err()
+        assert (try plans([Job { name: "", schedule: "@daily" }])).is_err() && (try plans([Job { name: "a", schedule: "@daily", max_run: "x" }])).is_err()
+        assert (try plans([Job { name: "a", schedule: "@daily", zone: "Mars/Base" }])).is_err() && (try plans([Job { name: "a", schedule: "@daily", zone: "../../etc/passwd" }])).is_err()
+    }
+}
+
+test "a tick runs once, a run never overlaps, and a failure frees the job" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Fs.Empty, std.Log.Null, hyper.store.Memory(100000), RunsLive, Work } {
+        let p = one("@daily")?
+        assert tick(p, 1) is .Ran && tick(p, 1) is .Elsewhere
+        std.sys.Clock.sleep(std.time.millis(5))
+        assert tick(p, 2) is .Ran
+        std.sys.Clock.sleep(std.time.millis(5))
+        assert trigger(p) is .Ran
+        std.sys.Clock.sleep(std.time.millis(5))
+        hyper.store.Store.set(hyper.store.key("cron", ["run", "j"]), "other", 60000)?
+        assert trigger(p) is .Busy
+        let bad = plans([Job { name: "bad", schedule: "@daily" }])?[0].clone()
+        assert trigger(bad) is .Broke
+        std.sys.Clock.sleep(std.time.millis(5))
+        assert trigger(bad) is .Broke && Runs.seen() == ["j", "j", "j", "bad", "bad"]
+    }
+}
+
+test "without the store no job runs" {
+    provide { Down, std.sys.Random.Live, std.sys.Fs.Empty, std.Log.Null, std.sys.Clock.Live, RunsLive, Work } {
+        assert tick(one("@daily")?, 1) is .NoStore && trigger(one("@daily")?) is .NoStore && Runs.seen().is_empty()
+    }
+}
+
+/// The file of New York as it is after its last fixed change: only the rule at the end.
+fn new_york() -> Vec<u8> {
+    let w = std.bytes.Writer.new()
+    for chars in ["E\0", "EST\0"] {
+        w.push_bytes("TZif2")
+        for _ in 0..15 { w.push_u8(0) }
+        for n in [0u32, 0, 0, 0, 1, chars.len().to_u32()] { w.push_u32_be(n) }
+        w.push_u32_be(0xffff_b9b0)
+        w.push_u8(0)
+        w.push_u8(0)
+        w.push_bytes(chars)
+    }
+    w.push_bytes("\nEST5EDT,M3.2.0,M11.1.0\n")
+    w.into_vec()
+}
+
+test "a time zone follows its clock, also on the days when the clock changes" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/z/America")?
+        std.sys.Fs.write("/z/America/New_York", new_york())?
+        let made = plans([
+            Job { name: "nine", schedule: "0 9 * * *", zone: "America/New_York" },
+            Job { name: "gap", schedule: "30 2 * * *", zone: "America/New_York" },
+            Job { name: "twice", schedule: "30 1 * * *", zone: "America/New_York" },
+            Job { name: "often", schedule: "*/30 * * * *", zone: "America/New_York" },
+        ], "/z")?
+        assert made[0].next(at("2026-01-10T00:00:00Z")) == .Some(at("2026-01-10T14:00:00Z")) && made[0].next(at("2026-07-10T00:00:00Z")) == .Some(at("2026-07-10T13:00:00Z"))
+        // 2:30 does not exist on March 8, so the job runs at 3:00, and the next day at 2:30.
+        assert made[1].next(at("2026-03-08T06:00:00Z")) == .Some(at("2026-03-08T07:00:00Z")) && made[1].next(at("2026-03-08T07:00:00Z")) == .Some(at("2026-03-09T06:30:00Z"))
+        // 1:30 comes twice on November 1.
+        assert made[2].next(at("2026-11-01T04:00:00Z")) == .Some(at("2026-11-01T05:30:00Z")) && made[2].next(at("2026-11-01T05:30:00Z")) == .Some(at("2026-11-02T06:30:00Z"))
+        assert made[3].next(at("2026-11-01T05:30:00Z")) == .Some(at("2026-11-01T06:00:00Z")) && made[3].next(at("2026-11-01T06:00:00Z")) == .Some(at("2026-11-01T06:30:00Z"))
+        assert made[3].next(at("2026-03-08T06:30:00Z")) == .Some(at("2026-03-08T07:00:00Z"))
+    }
+}
+
+test "every job runs at its times, twenty at once, until the task is cancelled" {
+    provide { std.sys.Host, std.Log.Null, std.tasks.PoolTasks, hyper.store.Memory(1_000_000), RunsLive, Work } {
+        let jobs: Vec<Job> = [Job { name: "fast", schedule: "@every 200ms" }]
+        for i in 0..20 { jobs.push(Job { name: "slow$i", schedule: "@every 200ms" }) }
+        let all = plans(jobs)?
+        scope {
+            let t = fork { run(all) }
+            std.sys.Clock.sleep(std.time.millis(1500))
+            std.tasks.Task.cancel(move t)
+        }
+        let seen = Runs.seen()
+        let fast: u64 = 0
+        for s in seen { if s == "fast" { fast += 1 } }
+        assert fast >= 4 && fast <= 8
+        for i in 0..20 { assert seen.contains("slow$i") }
+    }
+}

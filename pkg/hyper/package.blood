@@ -10,6 +10,8 @@ Package {
         Dep { name: "cache", source: .Blood }
         Dep { name: "redis", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
         Dep { name: "regex", source: .Blood }
+        Dep { name: "schedule", source: .Blood, caps: [.Clock] }
+        Dep { name: "time", source: .Blood, caps: [.Fs] }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
         Dep { name: "msgpack", source: .Blood }
     ]
