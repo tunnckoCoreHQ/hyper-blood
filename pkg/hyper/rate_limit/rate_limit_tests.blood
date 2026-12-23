@@ -150,16 +150,15 @@ test "a full bucket says when the next request fits" {
 
 test "no text traps the limit parser" (seed: u64) {
     let t = std.tape.fresh(seed)
-    let read: u64 = 0
     let pieces = ["1", "0", "9", "10", "/", "//", "m", "s", "ms", "h", "d", " ", "-", ".", "é", "\0", "18446744073709551615", "99999999999999999999", "1m"]
     for _ in 0..2000 {
+        let (n, ms) = (t.pick(100_000) + 1, t.pick(86_400_000) + 1)
+        assert parse("$n/${ms}ms") == .Some((n, ms))
         let text: str = ""
         for _ in 0..t.pick(7) { text.push(pieces[t.pick(pieces.len())]) }
         if parse(text) is .Some((limit, window)) {
-            read += 1
             assert limit > 0 && window > 0 && limit <= hyper.store.MAX_COUNT / window
             assert text.split("/").len() == 2
         }
     }
-    assert read > 0
 }
