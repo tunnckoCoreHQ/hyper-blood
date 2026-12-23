@@ -37,7 +37,7 @@ priv fn chosen_one(m: cli.Matches, at: cli.CmdId, commands: Vec<Command>, spec: 
 }
 
 priv fn perform(m: cli.Matches, at: cli.CmdId, c: Command, spec: hyper.Spec, name: str, url: str) -> u8 needs { http.Call, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
-    let request = try { build(m, c, connection(m, at, name, url)?, spec.defs)? } catch {
+    let request = try { build(m, c, connection(m, at, spec, name, url)?, spec.defs)? } catch {
         Refused { lines } => {
             for line in lines { std.sys.Stdio.eprintln("error: ${harmless(line, false)}") }
             return EXIT_USAGE
