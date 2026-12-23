@@ -1,0 +1,182 @@
+/// The parts of an answer that no route has to think about: the safe headers, the methods that an
+/// app gets for free, redirects, files and what the caller accepts.
+namespace hyper
+
+/// What every answer carries, unless the answer or a plugin sets the same header.
+const SAFE_HEADERS: str = "X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: strict-origin-when-cross-origin\r\nCross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Resource-Policy: same-origin\r\nPermissions-Policy: camera=(), microphone=(), geolocation=(), interest-cohort=()\r\n"
+
+/// Turns the safe headers off, for an app behind a proxy that sets them.
+pub layer PlainHeaders: App needs { App } {
+    fn handle(mut c: Ctx) -> http.Response { c.safe_headers = false; App.handle(mut c) }
+    ..
+}
+
+/// One request through the app, with what holds for every answer.
+pub fn hyper.internal.answer(mut c: Ctx) -> http.Response needs { App } {
+    let answer = match rp_override(c) {
+        .Some(name) => problem(400, "method_override_rejected", "$name does not change the method of a request.", "Send the request with the method itself."),
+        .None => App.handle(mut c),
+    }
+    for (name, value) in c.reply_headers { answer = answer.with_added_header(name, value) }
+    if c.safe_headers { rp_safe(mut answer) }
+    answer
+}
+
+/// Adds the safe headers that `answer` does not have. The usual answer has no header yet and
+/// takes the constant as it is, without an allocation.
+priv fn rp_safe(mut answer: http.Response) {
+    if answer.headers.is_empty() { answer.headers = SAFE_HEADERS; return }
+    let own = std.mem.replace(mut answer.headers, "")
+    let out = std.text.with_capacity(own.len() + SAFE_HEADERS.len())
+    out.push(own)
+    let start: u64 = 0
+    while start < SAFE_HEADERS.len() {
+        let end: u64 = (SAFE_HEADERS.find_from("\n", start) ?? (SAFE_HEADERS.len() - 1)) + 1
+        let line: view str = SAFE_HEADERS[start..end]
+        if !rp_has(own, line[0..line.find(":") ?? 0]) { out.push(line) }
+        start = end
+    }
+    answer.headers = move out
+}
+
+priv fn rp_has(lines: str, name: str) -> bool {
+    for line in lines.split("\r\n") {
+        if line.len() > name.len() && line.byte(name.len()) == ':' && line[0..name.len()].eq_ignore_ascii_case(name) { return true }
+    }
+    false
+}
+
+/// The name of a header or a query key that asks for another method. This server never obeys one,
+/// but a proxy or a library behind it may, and then the two disagree about the request.
+priv fn rp_override(c: Ctx) -> Option<str> {
+    let rx: [u8] = c.req.rx.view_of()
+    let span = c.req.head.headers
+    let to: u64 = std.num.min<u64>(span.off.to_u64() + span.len.to_u64(), rx.len())
+    let at: u64 = span.off.to_u64()
+    while at < to {
+        if rx[at] == 'x' || rx[at] == 'X' {
+            for name in ["X-HTTP-Method-Override", "X-Method-Override", "X-HTTP-Method"] {
+                if at + name.len() < to && rx[at + name.len()] == ':' && rp_same(rx[at..at + name.len()], name) { return .Some(name.clone()) }
+            }
+        }
+        at = std.bytes.find_byte(rx, at, to, '\n') + 1
+    }
+    let query: [u8] = c.req.query()
+    let q: u64 = 0
+    while q < query.len() {
+        if query.len() - q >= 8 && rp_same(query[q..q + 8], "_method=") { return .Some("_method") }
+        q = std.bytes.find_byte(query, q, query.len(), '&') + 1
+    }
+    .None
+}
+
+priv fn rp_same(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        let (x, y): (u8, u8) = (a[i], b[i])
+        if x != y && ((x | 32) != (y | 32) || (x | 32) < 'a' || (x | 32) > 'z') { return false }
+    }
+    true
+}
+
+/// Sends the caller to `to`. A `to` with a control character is a `400`, so a value from the request
+/// cannot add a header. It does not check where `to` leads: compare a target that the caller sent
+/// with a list of your own.
+pub fn redirect(to: str, status: u16 = 302) -> http.Response {
+    let bytes: [u8] = to
+    if bytes.len() == 0 || bytes.any({ b => b < ' ' || b == 127 }) {
+        return problem(400, "invalid_redirect", "The target of the redirect is not a valid address.")
+    }
+    http.Response.empty(if status == 301 || status == 302 || status == 303 || status == 307 || status == 308 { status } else { 302 }).with_header("Location", to)
+}
+
+/// Whether the header `Accept-Encoding` allows `encoding`. `q=0` means "do not send this".
+pub fn accepts_encoding(header: str, encoding: str) -> bool {
+    let any: bool = false
+    for part in header.split(",") {
+        let name = rp_token(part)
+        if name == encoding { return rp_quality(part) > 0 }
+        if name == "*" { any = rp_quality(part) > 0 }
+    }
+    any
+}
+
+/// The first of `offers` with the highest quality in the header `Accept`, or `None` when the caller
+/// takes none of them. Without the header, that is the first one.
+pub fn accepts(c: Ctx, offers: Vec<str>) -> Option<str> {
+    let given = c.header("Accept") ?? "*/*"
+    let best: Option<str> = .None
+    let best_quality: u64 = 0
+    for offer in offers {
+        let quality = rp_media_quality(given, offer)
+        if quality > best_quality { best = .Some(offer.clone()); best_quality = quality }
+    }
+    best
+}
+
+/// The quality of the most exact range that names `offer`, in thousandths.
+priv fn rp_media_quality(given: str, offer: str) -> u64 {
+    let kind = offer[0..offer.find("/") ?? offer.len()].clone()
+    let quality: u64 = 0
+    let exact: u64 = 0
+    for part in given.split(",") {
+        let name = rp_token(part)
+        let rank: u64 = if name == offer { 3 } else if name == "$kind/*" { 2 } else if name == "*/*" { 1 } else { 0 }
+        if rank > exact { exact = rank; quality = rp_quality(part) }
+    }
+    quality
+}
+
+priv fn rp_token(part: str) -> str { std.text.ascii_lower_str(part[0..part.find(";") ?? part.len()].trim()) }
+
+/// The `q` of one part in thousandths: 1000 without one, and 0 for one that is no number.
+priv fn rp_quality(part: str) -> u64 {
+    for p in part.split(";") {
+        let low = std.text.ascii_lower_str(p.trim())
+        if !low.starts_with("q=") { continue }
+        let q: f64 = std.num.parse_f64(low[2..]) ?? 0.0
+        return if q >= 1.0 { 1000 } else if q > 0.0 { std.num.max<u64>((q * 1000.0).to_u64(), 1) } else { 0 }
+    }
+    1000
+}
+
+/// The file at `path`, whole and in memory, or `404`. It refuses `..`, a backslash and a NUL, so a
+/// name from the request stays below the folder that `path` starts with. A symlink is followed.
+pub fn file(path: str, content_type: str = "") -> http.Response needs { std.sys.Fs } {
+    if path.contains("\0") || path.contains("\\") || path.split("/").any({ s => s == ".." }) {
+        return problem(400, "path_traversal", "The path leaves its folder.")
+    }
+    let missing = problem(404, "not_found", "There is no such file.")
+    match (try std.sys.Fs.stat(path)) { .Ok(s) if s.kind is .File => (), _ => return missing }
+    match move (try std.sys.Fs.read(path)) {
+        .Ok(bytes) => http.Response.bytes(200, move bytes).with_content_type(if content_type.is_empty() { media_type(path) } else { content_type }),
+        .Err(_) => missing,
+    }
+}
+
+/// The media type for the extension of `path`.
+pub fn media_type(path: str) -> str {
+    let parts = path.split(".")
+    match std.text.ascii_lower_str(parts[parts.len() - 1]) {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "txt" | "md" => "text/plain; charset=utf-8",
+        "json" | "map" => "application/json",
+        "xml" => "application/xml",
+        "pdf" => "application/pdf",
+        "wasm" => "application/wasm",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "ico" => "image/x-icon",
+        "woff2" => "font/woff2",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mp3" => "audio/mpeg",
+        _ => "application/octet-stream",
+    }
+}

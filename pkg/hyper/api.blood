@@ -161,10 +161,12 @@ pub fn hyper.internal.index_of(c: Ctx, api_path: str, count: u32) -> u32 {
     if id != http.NO_ROUTE && id >= first && id - first < count { id - first } else { count }
 }
 
-/// `404`, or `405` with `Allow`.
+/// `404`, `405` with `Allow`, or the methods of the path for an `OPTIONS` that no route answers.
 pub fn hyper.internal.unmatched(c: Ctx) -> http.Response {
     if c.req.match_status == 405 {
-        return problem(405, "method_not_allowed", "This path has no such method.").with_header("Allow", c.req.allow)
+        let allow = "${c.req.allow}, OPTIONS"
+        if c.method() is .Options { return http.Response.empty(204).with_header("Allow", allow) }
+        return problem(405, "method_not_allowed", "This path has no such method.").with_header("Allow", allow)
     }
     problem(404, "not_found", "There is nothing at this path.")
 }

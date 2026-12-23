@@ -1,0 +1,64 @@
+/// How an app listens: the port or the Unix socket, the limits, and a stop that finishes the
+/// requests that are open.
+namespace hyper
+
+pub struct Serve {
+    pub port: u16 = 8080,
+    /// Listens on every IPv4 address of the machine, not on `127.0.0.1` alone. A container needs it.
+    pub public: bool = false,
+    /// The path of a Unix socket, used in place of the port.
+    pub unix: str = "",
+    /// The largest body in bytes. `max_body` on a route replaces it for that route.
+    pub max_body: u64 = 1_048_576,
+    /// How long a whole request may take to arrive, and how long an idle connection stays open.
+    pub request_ms: u64 = 60_000,
+    /// The longest pause between two parts of one request.
+    pub progress_ms: u64 = 10_000,
+    /// How long a caller may take to read an answer.
+    pub write_ms: u64 = 30_000,
+    pub max_conns: u64 = 10_000,
+    /// How long the open requests may take after a signal to stop.
+    pub drain_ms: u64 = 5_000,
+}
+
+/// How often the server looks for a signal, in milliseconds.
+priv const SV_TICK_MS: u64 = 100
+
+priv fn sv_config(o: Serve) -> http.Config {
+    http.Config { max_body: o.max_body, idle_ms: o.request_ms, read_progress_ms: o.progress_ms, write_ms: o.write_ms }
+}
+
+/// Serves the app until `SIGINT` or `SIGTERM`, then closes the port and gives the open requests
+/// `drain_ms` to finish.
+///
+///     hyper.run(hyper.Serve { port: 3000, public: true })?
+pub fn run(options: Serve) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Unix, std.sys.Fs } fails { std.sys.IoError, http.RouteConflict } {
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer signals.close() ?? ()
+    if !options.unix.is_empty() {
+        sv_unix(options, signals)?
+        return
+    }
+    let serve = http.ServeOptions {
+        addr: if options.public { http.ANY_ADDR } else { http.LOOPBACK },
+        config: sv_config(options), max_conns: options.max_conns, tick_ms: .Some(SV_TICK_MS), drain_ms: options.drain_ms,
+    }
+    provide { Http } {
+        http.serve_with(options.port, serve, { _ => if sv_stopped(signals) { http.TickAction.Stop } else { http.TickAction.Continue } })?
+    }
+}
+
+priv fn sv_stopped(signals: std.sys.SignalWatcher) -> bool needs { std.sys.Signals } {
+    match (try std.sys.Signals.try_recv(signals)) { .Ok(got) => got.is_some(), .Err(_) => false }
+}
+
+priv fn sv_unix(options: Serve, signals: std.sys.SignalWatcher) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Unix, std.sys.Fs } fails { std.sys.IoError, http.RouteConflict } {
+    let (server, handle) = http.BoundServer.bind_unix(options.unix, http.ServerConfig {
+        config: sv_config(options), max_conns: options.max_conns, drain_ms: options.drain_ms,
+    })?
+    handle.release()
+    defer std.sys.Fs.remove(options.unix) ?? ()
+    provide { Http, http.Exchange.FromApp, http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
+        server.run_unix_on_signals(signals)?
+    }
+}

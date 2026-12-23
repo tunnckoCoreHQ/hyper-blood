@@ -26,6 +26,8 @@ pub struct Ctx {
     /// What [[TrustedProxies]] and [[TrustedHeader]] say.
     pub proxies: u64 = 0,
     pub ip_header: str = "",
+    /// Whether the answer gets the safe headers. [[PlainHeaders]] turns them off.
+    pub safe_headers: bool = true,
 }
 
 pub fn Ctx.new(move req: http.Request) -> Ctx { Ctx { req } }
@@ -56,15 +58,14 @@ pub layer Http: http.App needs { App } {
         let wire = req.wire()
         let owned = std.mem.replace(mut req, http.Request.from_wire(wire, std.bytes.Bytes.new()))
         let c = Ctx.new(move owned)
-        let answer = App.handle(mut c)
-        let Ctx { req: back, reply_headers, .. } = move c
+        let answer = hyper.internal.answer(mut c)
+        let Ctx { req: back, .. } = move c
         req = move back
-        for (name, value) in reply_headers { answer = answer.with_added_header(name, value) }
         answer
     }
 }
 
-/// Serves the app on `127.0.0.1`. `http.serve_with` inside `provide { hyper.Http }` has every option.
+/// Serves the app on `127.0.0.1` until the process ends. [[run]] has the options and a clean stop.
 pub fn serve(port: u16) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError, http.RouteConflict } {
     provide { Http } { http.serve(port)? }
 }

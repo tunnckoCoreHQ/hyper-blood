@@ -1,0 +1,116 @@
+namespace hyper
+
+@derive(Api)
+service Replies {
+    @hyper.get(path: "/items") fn list() -> str
+    @hyper.post(path: "/items") fn add() -> str
+    @hyper.put(path: "/items/{id}") fn change(id: u64) -> str
+    @hyper.get(path: "/framed") fn framed() -> http.Response
+    @hyper.get(path: "/go") fn go(to: str) -> http.Response
+    @hyper.get(path: "/kind") fn kind(c: Ctx) -> str
+    @hyper.post(path: "/small", max_body: 10) @hyper.raw_body(data) fn small(data: Vec<u8>) -> str
+    @hyper.post(path: "/large", max_body: 5000) @hyper.raw_body(data) fn large(data: Vec<u8>) -> str
+    @hyper.post(path: "/usual") @hyper.raw_body(data) fn usual(data: Vec<u8>) -> str
+}
+layer RepliesLive: Replies {
+    fn list() -> str { "list" }
+    fn add() -> str { "add" }
+    fn change(id: u64) -> str { "$id" }
+    fn framed() -> http.Response { http.Response.text(200, "x").with_header("x-frame-options", "SAMEORIGIN") }
+    fn go(to: str) -> http.Response { redirect(to) }
+    fn kind(c: Ctx) -> str { accepts(c, ["application/json", "text/html"]) ?? "none" }
+    fn small(data: Vec<u8>) -> str { "${data.len()}" }
+    fn large(data: Vec<u8>) -> str { "${data.len()}" }
+    fn usual(data: Vec<u8>) -> str { "${data.len()}" }
+}
+
+const SAFE: [str; 6] = ["X-Content-Type-Options", "X-Frame-Options", "Referrer-Policy", "Cross-Origin-Opener-Policy", "Cross-Origin-Resource-Policy", "Permissions-Policy"]
+
+test "every answer has the safe headers, and an answer can set its own" {
+    provide { RepliesLive, Replies.App } {
+        for path in ["/items", "/framed", "/missing", "/items/x", "/go?to=/a", "/go"] {
+            let r = call(.Get, path)
+            for name in SAFE { assert r.header(name).is_some() }
+            assert r.header("Server").is_none()
+        }
+        let framed = call(.Get, "/framed")
+        assert framed.header("X-Frame-Options") == .Some("SAMEORIGIN") && !framed.headers.contains("DENY")
+    }
+    provide { RepliesLive, Replies.App, PlainHeaders } { assert call(.Get, "/items").headers.is_empty() }
+}
+
+test "a request that asks for another method is refused" {
+    provide { RepliesLive, Replies.App } {
+        for head in ["X-HTTP-Method-Override: DELETE\r\n", "x-method-override: DELETE\r\n", "Accept: a\r\nX-Http-Method: PUT\r\n"] {
+            let r = call(.Get, "/items", head)
+            assert r.status == 400 && body_of(r).contains("method_override_rejected")
+        }
+        assert call(.Get, "/items?_method=DELETE").status == 400
+        assert call(.Get, "/items?a=1&_method=DELETE").status == 400
+        assert call(.Get, "/items?a=_method", "X-Http-Methods: a\r\nX-Other: X-Method-Override: b\r\n").status == 200
+    }
+}
+
+test "a path answers OPTIONS, HEAD and 405 by its routes" {
+    provide { RepliesLive, Replies.App } {
+        let options = call(.Options, "/items")
+        assert options.status == 204
+        assert (options.header("Allow") ?? "") == "GET, HEAD, POST, OPTIONS"
+        assert call(.Head, "/items").status == 200
+        let refused = call(.Delete, "/items")
+        assert refused.status == 405 && refused.header("Allow") == options.header("Allow") && body_of(refused).contains("method_not_allowed")
+        assert call(.Head, "/items/1").status == 405
+        assert call(.Options, "/missing").status == 404
+    }
+}
+
+test "a redirect takes no control character" {
+    provide { RepliesLive, Replies.App } {
+        assert call(.Get, "/go?to=/safe").header("Location") == .Some("/safe") && call(.Get, "/go?to=/safe").status == 302
+        for bad in ["https://a.test%0d%0aX-Injected:1", "/a%0aB:c", "%00", ""] {
+            let r = call(.Get, "/go?to=".concat(bad))
+            assert r.status == 400 && !r.headers.contains("Injected")
+        }
+    }
+}
+
+test "the quality decides what the caller gets" {
+    for (header, encoding, want) in [
+        ("gzip, br", "br", true), ("gzip", "br", false), ("gzip;q=0, br", "gzip", false), ("gzip;q=0.0", "gzip", false), ("gzip; q=0.001", "gzip", true),
+        ("GZIP;Q=1", "gzip", true), ("*", "zstd", true), ("*;q=0", "gzip", false), ("*;q=0, gzip", "gzip", true), ("gzip;q=0, *", "gzip", false),
+        ("x-gzip", "gzip", false), ("gzip;q=junk", "gzip", false), ("", "gzip", false),
+    ] {
+        assert accepts_encoding(header, encoding) == want
+    }
+    provide { RepliesLive, Replies.App } {
+        assert body_of(call(.Get, "/kind")) == "application/json"
+        assert body_of(call(.Get, "/kind", "Accept: text/html,application/json;q=0.9\r\n")) == "text/html"
+        assert body_of(call(.Get, "/kind", "Accept: text/*;q=0.5, */*;q=0.1\r\n")) == "text/html"
+        assert body_of(call(.Get, "/kind", "Accept: image/png\r\n")) == "none"
+    }
+}
+
+test "the limit of a route replaces the limit of the app, on the wire" {
+    provide { RepliesLive, Replies.App, Http, http.Exchange.FromApp, http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
+        let app: http.TestServer = http.TestServer.new(http.Config { max_body: 1000 })?
+        let cases: Vec<(str, u64, u16)> = [("/large", 4000, 200), ("/large", 5001, 413), ("/usual", 1000, 200), ("/usual", 4000, 413), ("/small", 10, 200), ("/small", 11, 413), ("/items", 1001, 413)]
+        for (path, size, want) in cases {
+            let body: str = ""
+            for _ in 0..size { body.push("x") }
+            assert app.call(http.TestReq.post(path).body_text(body)).status == want
+        }
+    }
+}
+
+test "a file stays below its folder" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/pub")?
+        std.sys.Fs.write("/pub/a.HTML", b"<p>")?
+        std.sys.Fs.write("/secret", b"no")?
+        let r = file("/pub/a.HTML")
+        assert r.status == 200 && r.content_type == "text/html; charset=utf-8"
+        assert file("/pub/../secret").status == 400 && file("/pub/a.HTML\0.png").status == 400 && file("/pub\\..\\secret").status == 400
+        assert file("/pub").status == 404 && file("/pub/none").status == 404
+        assert file("/pub/..a").status == 404
+    }
+}
