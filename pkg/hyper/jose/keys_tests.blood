@@ -1,0 +1,92 @@
+namespace hyper.jose
+
+priv const JWKS_URL: str = "https://id.example/jwks"
+
+priv fn seconds(n: i64) -> std.time.Duration { std.time.Duration { ns: n * 1_000_000_000 } }
+
+/// What the issuer answers from now on.
+priv fn answers(status: u16, body: str) needs { http.ClientStubCtrl } {
+    http.ClientStubCtrl.clear_routes()
+    http.ClientStubCtrl.on_get("/jwks", status, body)
+}
+
+priv fn pair(kid: str) -> (str, str) needs { std.sys.Random } fails { Error, std.os.Errno, std.NotFound } {
+    let jwk = generate_jwk(.EdDSA)?
+    let at = jwk.find("\"kid\":")?
+    let named = "${jwk[0..at]}\"kid\":\"$kid\"}"
+    let s = Signer.from_jwk(named)?
+    defer Signer.wipe(move s)
+    (sign(s, "{}")?, s.verifier().to_jwk()?)
+}
+
+priv fn key_set(jwks: Vec<str>) -> str { "{\"keys\":[${std.text.join(jwks, ",")}]}" }
+
+test "remote keys are fetched once, and again for a rotated key, but not for made-up ones" {
+    provide { std.sys.Random.Live, std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let ((ta, ja), (tb, jb), (tc, _)) = (pair("a")?, pair("b")?, pair("c")?)
+        provide { Keys.Remote(RemoteKeys { url: JWKS_URL }) } {
+            answers(200, key_set([ja]))
+            for _ in 0..5 { assert (try Keys.verify(ta)).is_ok() }
+            assert http.ClientStubCtrl.request_count() == 1
+
+            // A made-up key id inside the cooldown, then after it.
+            for _ in 0..5 { assert (try Keys.verify(tc)) is .Err(.UnknownKey) }
+            assert http.ClientStubCtrl.request_count() == 1
+            std.sys.Clock.Test.advance(seconds(30))
+            for _ in 0..5 { assert (try Keys.verify(tc)) is .Err(.UnknownKey) }
+            assert http.ClientStubCtrl.request_count() == 2
+
+            // The issuer replaces its key: the new one works, and the old one stops.
+            answers(200, key_set([jb]))
+            std.sys.Clock.Test.advance(seconds(30))
+            assert (try Keys.verify(tb)).is_ok()
+            assert (try Keys.verify(ta)) is .Err(.UnknownKey)
+            assert http.ClientStubCtrl.request_count() == 3
+        }
+    }
+}
+
+test "the old keys stay while the issuer is down, and not forever" {
+    provide { std.sys.Random.Live, std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let (ta, ja) = pair("a")?
+        provide { Keys.Remote(RemoteKeys { url: JWKS_URL, max_stale: 3600 }) } {
+            answers(200, key_set([ja.clone()]))
+            assert (try Keys.verify(ta)).is_ok()
+            for (status, body) in [(500u16, ""), (200u16, "{\"keys\":[]}"), (200u16, "<html>"), (302u16, "")] {
+                answers(status, body)
+                std.sys.Clock.Test.advance(seconds(700))
+                let before = http.ClientStubCtrl.request_count()
+                for _ in 0..3 { assert (try Keys.verify(ta)).is_ok() }
+                assert http.ClientStubCtrl.request_count() == before + 1
+            }
+            std.sys.Clock.Test.advance(seconds(1400))
+            assert (try Keys.verify(ta)) is .Err(.Unavailable)
+            answers(200, key_set([ja]))
+            std.sys.Clock.Test.advance(seconds(30))
+            assert (try Keys.verify(ta)).is_ok()
+        }
+    }
+}
+
+test "without any key a token cannot be judged, and hopeless tokens cause no fetch" {
+    provide { std.sys.Random.Live, std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let (ta, ja) = pair("a")?
+        provide { Keys.Remote(RemoteKeys { url: JWKS_URL }) } {
+            for bad in ["", "a.b.c", "eyJhbGciOiJub25lIn0.e30.AA", "eyJhbGciOiJIUzI1NiJ9.e30.AA"] { assert (try Keys.verify(bad)) is .Err(_) }
+            assert http.ClientStubCtrl.request_count() == 0
+            answers(503, "")
+            for _ in 0..3 { assert (try Keys.verify(ta)) is .Err(.Unavailable) }
+            assert http.ClientStubCtrl.request_count() == 1
+            answers(200, key_set([ja]))
+            std.sys.Clock.Test.advance(seconds(5))
+            assert (try Keys.verify(ta)).is_ok()
+        }
+    }
+}
+
+test "remote keys need https, except on this machine" {
+    for url in ["https://id.example/jwks", "http://localhost:9000/jwks", "http://127.0.0.1/jwks"] { assert is_safe_url(url) }
+    for url in ["http://id.example/jwks", "http://localhost.evil.example/jwks", "http://127.0.0.1.evil.example/", "http://localhost@evil.example/", "ftp://id.example/", "id.example", ""] {
+        assert !is_safe_url(url)
+    }
+}

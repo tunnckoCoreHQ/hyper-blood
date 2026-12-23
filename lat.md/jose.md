@@ -24,6 +24,18 @@ The other way is a second private RSA in this repo, with its own blinding and co
 
 JOSE writes `r || s`, and `pkg/tls` reads and writes DER. The conversion is in [[pkg/hyper/jose/key.blood]], and `pkg/tls` still checks the range of both numbers.
 
+## Remote keys
+
+The layer `Keys.Remote` in [[pkg/hyper/jose/keys.blood]] fetches on demand, because a layer has no task of its own. A token with an algorithm for shared secrets never causes a fetch.
+
+Old keys outlive a failed fetch, so an outage of the issuer does not sign everybody out. The time is limited, because a withdrawn key would else work for as long as somebody blocks the fetch.
+
+## The JWT plugin
+
+The layer in [[pkg/hyper/jwt/jwt.blood]] only finds the caller. The core decides which route needs one, as [[0001-one-derived-definition]] says, so a forgotten plugin opens nothing.
+
+It refuses a wrong token also on a public route, because the client believes that it is signed in. It leaves the header alone when a plugin outside of it has found the caller, so a bearer token of another kind can work beside it.
+
 ## Vectors
 
 The folder `pkg/hyper/jose/testdata` holds the examples of the RFCs, the JWS and JWK sets of Project Wycheproof, and tokens of `jose` for JavaScript.

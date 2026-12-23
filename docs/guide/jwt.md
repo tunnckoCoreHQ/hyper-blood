@@ -1,0 +1,77 @@
+---
+title: Sign-in with JWT
+description: Find the caller from a bearer token, with a shared secret or the keys of an issuer
+---
+
+# Sign-in with JWT
+
+The plugin `hyper.jwt.Bearer` reads the token in `Authorization: Bearer`, verifies it, and sets the caller. Your operations then get a `hyper.Principal`.
+
+> **Warning.** The cryptography of Blood is unaudited, and so is this package. Do not protect real accounts with it.
+
+## With the keys of an issuer
+
+```rust
+pub fn main() fails { std.sys.IoError, http.RouteConflict, hyper.jose.Error } {
+    let want = hyper.jose.Expect { issuer: .Some("https://id.example"), audience: .Some("todos") }
+    provide {
+        std.sys.Host
+        http.DnsLookup
+        http.ClientFetch(http.ClientFetchConfig {})
+        hyper.jose.Keys.Remote(hyper.jose.RemoteKeys { url: "https://id.example/jwks" })
+        TodosInMemory
+        Todos.App
+        hyper.jwt.Bearer(hyper.jwt.Options { expect: want })
+    } { hyper.serve(8080)? }
+}
+```
+
+The page [Sign and verify tokens](jose.md) has every field of `Expect`.
+
+The keys are fetched when the first token needs them. The fields of `RemoteKeys` are:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `max_age` | `600` | The seconds until the keys are fetched again |
+| `cooldown` | `30` | The least seconds between two fetches |
+| `retry` | `5` | The seconds to the next try while no fetch has worked yet |
+| `max_stale` | `86400` | The seconds that old keys stay in use after `max_age`, when the issuer cannot be reached |
+| `timeout_ms` | `3000` | The most milliseconds of one fetch |
+| `rsa` | `RS256` | The algorithm of an RSA key that names none |
+
+A token with an unknown `kid` causes a fetch, so a new key of the issuer works at once. The `cooldown` limits this. The URL must use `https`, except on this machine.
+
+Do not add `http.Client.Redirects` to this client. Whoever answers the request for the keys can sign in as anyone.
+
+## With a shared secret
+
+```rust
+let keys = hyper.jose.KeySet.new()
+keys.add(hyper.jose.Key.secret(.HS256, secret)?)
+```
+
+Provide `hyper.jose.Keys.Fixed(keys)` in place of the client and `Keys.Remote`. The secret needs 32 bytes or more for `HS256`.
+
+## Which routes need a token
+
+A route with `auth: true` or `scopes: ".."` needs a caller. The other routes work without a token. A wrong token is refused on every route.
+
+| Request | Status | `WWW-Authenticate` |
+| --- | --- | --- |
+| No token, and the route needs a caller | `401` | `Bearer realm="api"` |
+| A wrong token | `401` | `error="invalid_token"` and a description |
+| A scope is missing | `403` | `error="insufficient_scope"` and the scopes of the route |
+| The keys cannot be fetched | `503` | |
+
+The option `realm` sets the name in the header.
+
+## The caller
+
+The principal has the `sub` of the token as `subject`, and `jwt` as `scheme`. Its `claims` is the JSON that was signed. A token without a `sub` is refused.
+
+The scopes come from the claim `scope`, and from `scp`, which some issuers use. To refuse a caller who is gone from your database, write a layer of `hyper.App` inside of `Bearer` that looks at `c.principal`.
+
+## Limits
+
+- The server answers one request at a time, so the other requests wait during a fetch of the keys.
+- The token comes from the header only, and not from a cookie or the query.
