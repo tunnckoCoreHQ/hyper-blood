@@ -75,12 +75,12 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict, hyper.BadConfig, otel
         hyper.timing.Plugin(hyper.timing.Config {})
         hyper.ip_filter.Plugin(hyper.ip_filter.Config { deny: ["192.0.2.0/24"] })
         hyper.log.Plugin(hyper.log.Config {})
-        hyper.otel.Metrics(hyper.otel.MetricsConfig { open: true })
-        hyper.otel.Spans.Live("notes")
-        hyper.otel.Plugin(hyper.otel.Config {})
+        hyper_otel.Metrics(hyper_otel.MetricsConfig { open: true })
+        hyper_otel.Spans.Live("notes")
+        hyper_otel.Plugin(hyper_otel.Config {})
         hyper.SocketPeers
     } {
         std.sys.Stdio.eprintln("http://localhost:8080/notes")
-        hyper.otel.sending(otel.OtlpHttpConfig.from_env()?) { hyper.serve(8080)? }
+        hyper_otel.sending(otel.OtlpHttpConfig.from_env()?) { hyper.serve(8080)? }
     }
 }

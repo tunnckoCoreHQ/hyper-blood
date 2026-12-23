@@ -31,11 +31,11 @@ provide {
     hyper.timing.Plugin(hyper.timing.Config {})
     hyper.ip_filter.Plugin(hyper.ip_filter.Config { deny: ["192.0.2.0/24"] })
     hyper.log.Plugin(hyper.log.Config {})
-    hyper.otel.Metrics(hyper.otel.MetricsConfig { token })
-    hyper.otel.Spans.Live("todos")
-    hyper.otel.Plugin(hyper.otel.Config {})
+    hyper_otel.Metrics(hyper_otel.MetricsConfig { token })
+    hyper_otel.Spans.Live("todos")
+    hyper_otel.Plugin(hyper_otel.Config {})
     hyper.SocketPeers
-} { hyper.otel.sending(otel.OtlpHttpConfig.from_env()?) { hyper.serve(8080)? } }
+} { hyper_otel.sending(otel.OtlpHttpConfig.from_env()?) { hyper.serve(8080)? } }
 ```
 
 Take out what you do not need, and keep the order of the rest:
@@ -222,11 +222,11 @@ deps: [
 
 `hyper` and `hyper_otel` have to be at the same commit. When you add `hyper_otel` later, run `blood pkg update hyper` first.
 
-`hyper.otel.Plugin` makes one span for each request, with the name `GET /todos/{id}`. `hyper.otel.sending(config) { .. }` sends the spans to an OTLP collector from a second thread. `otel.OtlpHttpConfig.from_env()` reads the `OTEL_EXPORTER_OTLP_*` variables, and the default is `http://localhost:4318`.
+`hyper_otel.Plugin` makes one span for each request, with the name `GET /todos/{id}`. `hyper_otel.sending(config) { .. }` sends the spans to an OTLP collector from a second thread. `otel.OtlpHttpConfig.from_env()` reads the `OTEL_EXPORTER_OTLP_*` variables, and the default is `http://localhost:4318`.
 
 - It continues the trace in `traceparent`. Set `accept_traceparent: false` for a public API, because any caller could choose the id.
 - `ratio` is the part of the new traces that is recorded.
-- `hyper.otel.traceparent(c)` is the header for a request to another service. The proxy sends it by itself.
+- `hyper_otel.traceparent(c)` is the header for a request to another service. The proxy sends it by itself.
 - When the collector is away, a batch is tried again three times and then lost, with a warning in the log. A full queue drops new spans. A request never waits for the collector.
 
-`hyper.otel.Metrics` answers `/metrics` for Prometheus with the histogram `http_server_request_duration_seconds`, by method, route and status. It needs a `token` of 16 characters or more, or `open: true` when the network already keeps strangers out.
+`hyper_otel.Metrics` answers `/metrics` for Prometheus with the histogram `http_server_request_duration_seconds`, by method, route and status. It needs a `token` of 16 characters or more, or `open: true` when the network already keeps strangers out.

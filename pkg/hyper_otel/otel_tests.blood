@@ -1,4 +1,4 @@
-namespace hyper.otel
+namespace hyper_otel
 
 @derive(hyper.Api)
 priv service Shop {

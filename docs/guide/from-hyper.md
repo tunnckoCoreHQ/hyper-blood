@@ -22,7 +22,7 @@ description: Where each package of Hyper for Bun is in hyper-blood
 | `ip-filter` | [`hyper.ip_filter`](http-plugins.md#ip-filter) |
 | `proxy` | [`hyper.proxy`](http-plugins.md#proxy) |
 | `log` | [`hyper.log`](http-plugins.md#log) |
-| `otel` | [`hyper.otel`](http-plugins.md#traces-and-metrics), in the package `hyper_otel` |
+| `otel` | [`hyper_otel`](http-plugins.md#traces-and-metrics), a package of its own |
 | `openapi`, `openapi-zod`, `openapi-valibot`, `openapi-arktype` | [`hyper.openapi`](openapi.md). The schemas come from your types, so there is one package |
 | `llms-txt` | [`hyper.llms`](llms.md) |
 | `client` | [`hyper.client`](clients.md) |

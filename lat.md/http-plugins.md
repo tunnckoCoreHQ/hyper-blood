@@ -44,6 +44,6 @@ The plugin refuses `%2f` and `%25` in a path. The server behind it can decode on
 
 Blood fetches every package that `pkg/hyper` names, and each app approves what it may do. So an app without traces does not get `pkg/otel` and `pkg/metrics`.
 
-`hyper_otel` names `hyper` without a source. Blood refuses a path in a package that it fetched, and finds a member of the same repo by its name.
+`hyper_otel` names `hyper` without a source. Blood refuses a path in a package that it fetched, and finds a member of the same repo by its name. Its namespace is `hyper_otel` and not `hyper.otel`, because a fetched package may only use its own name.
 
 The spans leave on a second thread, because the server answers one request at a time and a slow collector would stop it. The metrics are in the same package and not in `health`: both plugins measure the same request, and a probe has to stay open while the metrics do not.
