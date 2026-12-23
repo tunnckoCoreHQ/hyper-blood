@@ -16,10 +16,18 @@ struct Config {
     sentry_dsn: Option<str>,
 }
 
-pub fn main() fails { hyper.BadEnv, std.sys.IoError, http.RouteConflict } {
+pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict } {
     provide { std.sys.Host } {
-        let config = hyper.env<Config>()?
-        provide { TodosInMemory, Todos.App } { hyper.run(hyper.Serve { port: config.port })? }
+        match move (try hyper.env<Config>()) {
+            .Ok(config) => {
+                provide { TodosInMemory, Todos.App } { hyper.run(hyper.Serve { port: config.port })? }
+                0
+            },
+            .Err(wrong) => {
+                std.sys.Stdio.eprintln("$wrong")
+                1
+            },
+        }
     }
 }
 ```

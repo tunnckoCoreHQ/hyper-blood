@@ -23,7 +23,7 @@ Load it when the program starts, and sign the JSON of your claims:
 let signer = hyper.jose.Signer.from_jwk(jwk)?
 defer hyper.jose.Signer.wipe(move signer)
 
-let token = hyper.jose.sign(signer, r#"{"iss":"https://id.example","aud":"api","sub":"ada","exp":1900000000}"#, typ: "at+jwt")?
+let token = hyper.jose.sign(signer, r#"{"iss":"https://id.example","aud":"api","sub":"ada","exp":1900000000}"#, "at+jwt")?
 ```
 
 A `Signer` is linear. A program that does not wipe it does not compile. Keep one signer for as long as the program signs, because an RSA key proves its primes when it loads, and that is slow.

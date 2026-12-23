@@ -20,6 +20,7 @@ blood pkg fetch        # once in a new checkout
 blood check
 blood lint
 blood test
+node tools/check-docs/check.mjs   # compiles the examples of the docs
 ```
 
 A change to `lat.md`, `docs`, or `site` also runs these commands in the folder `site`:

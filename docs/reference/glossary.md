@@ -17,6 +17,10 @@ _Avoid_: Router, controller
 One function of an API, with its route.
 _Avoid_: Handler, endpoint function
 
+**Tool**:
+An operation that models can call over MCP, with `tool: true`.
+_Avoid_: Function, action
+
 **Spec**:
 The value `hyper.Spec` that describes the APIs of an app. Every output reads it.
 _Avoid_: Contract, manifest
@@ -64,6 +68,7 @@ _Avoid_: Key ring, key store
 **Claim**:
 One member of the JSON that a token signs.
 _Avoid_: Field, attribute
+
 **Session**:
 What the store knows about one signed-in browser or visitor, under the hash of the id in its cookie.
 _Avoid_: Login, token

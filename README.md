@@ -8,6 +8,10 @@
 > **Do not use this in production.** Blood is a pre-alpha language, and its cryptography and TLS are unaudited. The sign-in parts of this library build on them. A runtime trap in a handler ends the whole server process.
 
 ```rust
+/// One thing to do.
+@derive(hyper.Schema)
+pub struct Todo { pub id: u64, pub title: str }
+
 @derive(hyper.Schema)
 pub struct NewTodo {
     /// What to do.
@@ -22,24 +26,59 @@ pub service Todos {
     fn add(todo: NewTodo) -> Todo
 }
 
-pub fn main() fails { std.sys.IoError, http.RouteConflict } {
-    provide { std.sys.Host, TodosInMemory, Todos.App } { hyper.serve(8080)? }
+pub layer TodosLive: Todos {
+    fn add(todo: NewTodo) -> Todo { Todo { id: 1, title: todo.title.clone() } }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { TodosLive, Todos.App, hyper.openapi.Serve(hyper.openapi.Options {}) } { hyper.cli.run("todos") }
 }
 ```
+This one definition gives all of these, and none of them needs more code:
 
-The whole app is in [`examples/todos`](examples/todos/main.blood).
-
-**Thank you, [Depot CI](https://depot.dev/products/ci), for powering our builds and publishing.**
-
-[Site](https://hyper-blood.wgw.lol) - [Docs](https://hyper-blood.wgw.lol/docs) - [Glossary](docs/reference/glossary.md) - [Knowledge base](lat.md/lat.md)
+| Command | What you get |
+| --- | --- |
+| `todos serve` | The server. It checks the input, and it has `/openapi.json` and a page at `/docs` |
+| `todos call todos add --title milk` | A CLI for the API |
+| `todos mcp` | The operations with `tool: true` as MCP tools, over standard input and output |
+| `todos client typescript` | A typed client, in one of 15 languages |
+| `todos openapi` | The OpenAPI 3.1 document |
+| `todos routes`, `todos security` | Every operation with its access, and a check for unsafe settings |
 
 ## Install
 
-The page [Install](docs/guide/install.md) has the `package.blood` for a new project.
+You need Blood 0.0.19 and Clang 16 or newer. It is tested on Linux only. On NixOS, `nix develop github:tunnckoCoreHQ/hyper-blood` has both.
+
+1. Make a project with `blood new todos`.
+2. Copy the `package.blood` from the page [Install](docs/guide/install.md). It names each access that the library gets, because Blood gives a package from outside nothing by default.
+3. Run `blood pkg lock`.
+4. Put the example above into `main.blood`, below the line `namespace todos`.
+5. Run `blood run todos.main -- serve`.
+
+[`examples/todos`](examples/todos/main.blood) is a larger version with tests. On a laptop with 12 threads, its first build took 13 seconds with `--dev`, and a build after one change took 2 seconds. The release binary has 4.9 MB and uses 6.5 MB of memory while it serves.
+
+## What is there
+
+| Part | What it has |
+| --- | --- |
+| [Server](docs/guide/server.md) | HTTP and HTTPS, limits, a clean stop, safe headers, [a typed configuration](docs/guide/config.md) |
+| [Schemas](docs/guide/api.md) | Checks on every input, with all problems in one answer |
+| [Live answers](docs/guide/live.md) | Server-sent events, streams and [WebSockets](docs/guide/sockets.md) |
+| Outputs | [OpenAPI and JSON Schema](docs/guide/openapi.md), [MCP](docs/guide/mcp.md), [clients](docs/guide/clients.md), [a CLI](docs/guide/cli.md), [llms.txt](docs/guide/llms.md) |
+| Sign-in | [Sessions](docs/guide/sessions.md), [Google, GitHub and other providers](docs/guide/oauth-sign-in.md), [JWT](docs/guide/jwt.md), [API keys and passwords](docs/guide/sign-in.md), [webhooks](docs/guide/webhooks.md), [an OAuth provider of your own](docs/guide/oauth-provider.md) |
+| State | [A store](docs/guide/store.md) in memory, SQLite or Redis, for [rate limits](docs/guide/rate-limit.md), [idempotency](docs/guide/idempotency.md), [a cache](docs/guide/cache.md), [a circuit breaker](docs/guide/circuit.md) and [cron jobs](docs/guide/cron.md) |
+| [HTTP plugins](docs/guide/http-plugins.md) | CORS, CSP, ETag, compression, static files, a proxy, health probes, logs, traces and metrics |
+| [Tests](docs/guide/testing.md) | Requests in memory, a check against the spec, and a fuzzer for every operation |
+
+[Coming from Hyper](docs/guide/from-hyper.md) names the package here for each one there, and what has no counterpart.
 
 ## Credit
 
 [Hyper](https://github.com/pontusab/hyper) by Pontus Abrahamsson and Midday Labs is the framework that this one follows: its features, its safe defaults and the behavior in its tests. This is an independent rebuild for another language, and it shares no code with it.
+
+**Thank you, [Depot CI](https://depot.dev/products/ci), for powering our builds and publishing.**
+
+[Site](https://hyper-blood.wgw.lol) - [Docs](https://hyper-blood.wgw.lol/docs) - [Glossary](docs/reference/glossary.md) - [Knowledge base](lat.md/lat.md)
 
 ## License
 

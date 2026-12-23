@@ -101,7 +101,9 @@ The plugin refreshes the token 30 seconds before it ends. When requests come at 
 With `dpop_jwk`, the token belongs to that key. Each request with it then needs a proof, for the same method and address:
 
 ```rust
-let proof = hyper.oauth.proof(key, "GET", url, token)?
+let signer = hyper.jose.Signer.from_jwk(dpop_jwk)?
+defer hyper.jose.Signer.wipe(move signer)
+let proof = hyper.oauth.proof(signer, "GET", url, token)?
 let req = http.ClientRequest.get(url).with_header("Authorization", "DPoP $token")?.with_header("DPoP", proof)?
 ```
 

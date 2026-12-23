@@ -38,7 +38,7 @@ description: Where each package of Hyper for Bun is in hyper-blood
 | `webhook` | [`hyper.webhook`](webhooks.md) |
 | `mcp`, `dev-mcp` | [`hyper.mcp` and `hyper.dev_mcp`](mcp.md) |
 | `cli` | [`hyper.cli`](cli.md). It has no `add`, `diff` or `update`, because you copy nothing |
-| `subscribe` | Not here yet |
+| `subscribe` | [`hyper.events` and `hyper.publish`](live.md), and [`hyper.Sockets`](sockets.md) for WebSockets. An operation that stays open is not an MCP tool or resource |
 | `create-hyper` | None. `blood new` makes a project |
 | `trpc` | None. tRPC shares TypeScript types between a server and a client, and Blood has none |
 | `effect` | None. Effect brings typed errors and services to TypeScript, and Blood has both |

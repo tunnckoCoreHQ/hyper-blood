@@ -64,7 +64,9 @@ provide { TodosInMemory, Todos.App, hyper.testing.Callers } {
 `hyper.testing.SpecCheck` reads every reply of the API. A reply with a status, a body or a failure that the spec does not have becomes `500` with the code `spec_broken`, and the detail names what is wrong. Put it right after the API, because a plugin may add statuses of its own.
 
 ```rust
-provide { TodosInMemory, Todos.App, hyper.testing.SpecCheck } { .. }
+provide { TodosInMemory, Todos.App, hyper.testing.SpecCheck } {
+    hyper.testing.get("/todos/1").send().expect_status(200)
+}
 ```
 
 ## Fuzz it
