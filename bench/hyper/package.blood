@@ -1,0 +1,10 @@
+/// The benchmark against Hyper. `docs/guide/benchmarks.md` has the numbers.
+Package {
+    name: "bench_hyper"
+    entry: "bench_hyper.main"
+    deps: [
+        Dep { name: "hyper", source: .Path { path: "../../pkg/hyper" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "bench_http", source: .Path { path: "../http" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

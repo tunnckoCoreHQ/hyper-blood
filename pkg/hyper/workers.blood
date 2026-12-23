@@ -2,7 +2,8 @@
 ///
 /// One thread, the reactor, reads and writes every socket. It gives each request to a worker, and
 /// the workers call the app at the same time. That is why [[App]] is a `shareable service`. A route
-/// with `stream: true` stays on the reactor, because only the reactor can keep an answer open.
+/// with `stream: true` stays on the reactor, because only the reactor can keep an answer open. One with
+/// `quick: true` stays there too, because the way to a worker and back takes longer than the operation.
 namespace hyper
 
 /// The first of the routes that take every path that no other route has, one for each method. A
@@ -45,6 +46,7 @@ priv layer WkPeersLive: WkPeers needs { App } {
 /// The side of the reactor. It gives the paths without a route to the workers too, and it notes who connected.
 priv layer WkFront: http.Exchange needs { http.Exchange, App, WkPeers } fails { http.RouteConflict } {
     let own: http.Router = wk_router()?
+    let quick: Vec<u32> = wk_quick()
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.Exchange.routes(mut b)?
@@ -63,13 +65,16 @@ priv layer WkFront: http.Exchange needs { http.Exchange, App, WkPeers } fails { 
     }
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
-        if wk_forgot(own, meta.route_id) {
+        if wk_forgot(own, meta.route_id) && !quick.contains(meta.route_id) {
             return .Reply(problem(500, "route_not_on_worker", "This path runs on the thread of the sockets, where a slow answer holds up everybody.", "Add the route with the policy `hyper.worker_route()`."))
         }
         http.Exchange.handle(meta, mut req, body)
     }
     ..
 }
+
+/// The routes with `quick: true`, which stay on the reactor on purpose.
+priv fn wk_quick() -> Vec<u32> needs { App } { [e.route for e in App.spec().endpoints if e.quick] }
 
 /// Whether a plugin added the route without [[worker_route]]. A route for a stream has to stay on the reactor.
 priv fn wk_forgot(own: http.Router, id: u32) -> bool {
@@ -93,7 +98,7 @@ priv layer WkHandler: http.WorkerHandler needs { App, WkPeers } fails { http.Rou
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         if meta.route_id >= WK_REST && meta.route_id != http.NO_ROUTE { wk_unmatch(own, mut req) }
-        let c = Ctx.new(std.mem.replace(mut req, http.Request.from_wire(req.wire(), std.bytes.Bytes.new())))
+        let c = Ctx.new(move req)
         c.peer = WkPeers.of(meta.conn_id)
         let answer = hyper.internal.answer(mut c)
 

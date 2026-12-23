@@ -364,6 +364,7 @@ priv fn ds_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
         _ => false,
     }
     let is_text = std.meta.bool_lit(mut b, plain)
+    let from_text = quote { std.Option.None }
     let check = ds_check_body(s, mut b, u, info.shape, case)?
 
     let valid = std.meta.bool_lit(mut b, true)
@@ -374,6 +375,7 @@ priv fn ds_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
         .Impl { trait_def: s.trait_def, self_type, fns: [
             std.meta.ImplFn { name: "describe", overflow: .Default, body: describe },
             std.meta.ImplFn { name: "is_text", overflow: .Default, body: is_text },
+            std.meta.ImplFn { name: "from_text", overflow: .Default, body: from_text },
             std.meta.ImplFn { name: "check", overflow: .Default, body: check },
             std.meta.ImplFn { name: "valid", overflow: .Default, body: valid },
         ] },

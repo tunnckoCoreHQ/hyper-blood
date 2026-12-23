@@ -134,6 +134,7 @@ priv fn put_fields(mut out: str, fields: Vec<hyper.Field>) {
 }
 
 priv const OWNER: str = "hyper.llms.Serve"
+priv const FIRST_ID: u32 = hyper.route_id(OWNER, 0)
 priv const MARKDOWN: str = "text/markdown; charset=utf-8"
 
 priv fn index_of_app(options: Options) -> hyper.openapi.Fixed needs { hyper.App } { hyper.openapi.Fixed.new(index(hyper.App.spec(), options), MARKDOWN) }
@@ -152,7 +153,7 @@ pub layer Serve(options: Options): hyper.App needs { hyper.App } {
         if !options.full_path.is_empty() { hyper.internal.register(mut b, "", OWNER, 1, .Get, options.full_path, false, 0)? }
     }
     fn handle(mut c: hyper.Ctx) -> http.Response {
-        match hyper.internal.index_of(c, OWNER, 2) {
+        match hyper.internal.index_of(c, FIRST_ID, 2) {
             0 => short.answer(c),
             1 => long.answer(c),
             _ => hyper.App.handle(mut c),

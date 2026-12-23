@@ -27,7 +27,8 @@ namespace hyper
 /// On the service: `prefix`, `title`, `version`, `description`, `tags`, `auth` and `scopes`. The last three hold for each operation.
 pub trait api {}
 /// A route. Keys: `path`, `status`, `summary`, `description`, `tags: "a, b"`, `auth: true`, `public: true`,
-/// `scopes: "a b"`, `deprecated: true`, `tool: true`, `hidden: true`, `stream: true` for an answer that stays open, and `max_body` in bytes.
+/// `scopes: "a b"`, `deprecated: true`, `tool: true`, `hidden: true`, `stream: true` for an answer that stays open, `max_body` in bytes,
+/// and `quick: true` for an operation that never waits, so that no worker has to run it.
 pub trait get {}
 /// See [[get]].
 pub trait post {}
@@ -84,7 +85,7 @@ pub fn hyper.internal.endpoint(
         route: route_id(api_path, index), api: api_name.clone(), name: name.clone(), method,
         path: http.internal.join_path(prefix, path), status, summary: summary.clone(), description: description.clone(),
         tags: hyper.internal.words(tags, ","), auth, scopes: hyper.internal.words(scopes, " "),
-        deprecated: flags & 1 != 0, tool: flags & 2 != 0, hidden: flags & 4 != 0, stream: flags & 8 != 0,
+        deprecated: flags & 1 != 0, tool: flags & 2 != 0, hidden: flags & 4 != 0, stream: flags & 8 != 0, quick: flags & 16 != 0,
     }
 }
 
@@ -146,21 +147,21 @@ pub fn hyper.internal.set_info(mut s: Spec, title: str, version: str, descriptio
 }
 pub fn hyper.internal.app_spec() -> Spec needs { App } { App.spec() }
 
-pub fn hyper.internal.register(mut b: http.RouterBuilder, prefix: str, api_path: str, index: u32, method: http.Method, path: str, reads_body: bool, max_body: u64, stream: bool = false) fails { http.RouteConflict } {
+pub fn hyper.internal.register(mut b: http.RouterBuilder, prefix: str, api_path: str, index: u32, method: http.Method, path: str, reads_body: bool, max_body: u64, stream: bool = false, quick: bool = false) fails { http.RouteConflict } {
     // Without workers, a server treats the plan `Worker` like a body in memory.
     let own: http.BodyPlan = if reads_body { .Worker {} } else { .Worker { max_bytes: .Some(0) } }
     let open: http.BodyPlan = if reads_body { .Buffer {} } else { .Discard }
     b.add(method, http.internal.join_path(prefix, path), route_id(api_path, index), http.RoutePolicy {
         route_kind: if stream { .Sse } else { .Reply },
         max_body: if max_body == 0 { .None } else { .Some(max_body) },
-        body_plan: if stream { open } else { own },
+        body_plan: if stream || quick { open } else { own },
     })?
 }
 
 /// The index of the operation for the matched route, or `count` when the route is another owner's.
+/// `first` is the [[route_id]] of operation 0, which the derive works out.
 @inline
-pub fn hyper.internal.index_of(c: Ctx, api_path: str, count: u32) -> u32 {
-    let first = route_id(api_path, 0)
+pub fn hyper.internal.index_of(c: Ctx, first: u32, count: u32) -> u32 {
     let id = c.req.route_id
     if id != http.NO_ROUTE && id >= first && id - first < count { id - first } else { count }
 }
@@ -181,7 +182,10 @@ pub fn hyper.internal.failed<E: Failure>(e: E) -> http.Response { E.one(e).respo
 /// Reads one text value: as it is for a string or a plain enum, and as JSON for a number or a `bool`.
 priv fn read_text<T: Schema + std.Json>(text: str, place: str, name: str, rules: Rules) -> T fails { http.Answered } {
     let value: T = try {
-        if Schema.is_text<T>() { std.json.decode<T>(std.json.encode(text))? } else { std.json.decode<T>(text)? }
+        match move Schema.from_text<T>(text) {
+            .Some(plain) => plain,
+            .None => if Schema.is_text<T>() { std.json.decode<T>(std.json.encode(text))? } else { std.json.decode<T>(text)? },
+        }
     } catch {
         e => fail http.Answered { answer: invalid_one("$place.$name", "invalid_type", "expected ${e.expected}") },
     }
@@ -218,18 +222,28 @@ priv fn values_of(c: Ctx, at: Where, wire: str) -> Vec<str> fails { http.Answere
     }
 }
 
+/// The only value of `wire`, or `None` without one.
+priv fn value_of(c: Ctx, at: Where, wire: str) -> Option<str> fails { http.Answered } {
+    match at {
+        .Header => c.req.header(wire),
+        _ => {
+            let vs = values_of(c, at, wire)?
+            if vs.len() > 1 { fail http.Answered { answer: invalid_one("${at.name()}.$wire", "invalid", "must be given once") } }
+            (try vs.pop()).ok()
+        },
+    }
+}
+
 pub fn hyper.internal.one<T: Schema + std.Json>(c: Ctx, at: Where, wire: str, rules: Rules) -> T from {} fails { http.Answered } {
-    let vs = values_of(c, at, wire)?
-    if vs.len() == 0 { fail http.Answered { answer: invalid_one("${at.name()}.$wire", "missing", "is required") } }
-    if vs.len() > 1 { fail http.Answered { answer: invalid_one("${at.name()}.$wire", "invalid", "must be given once") } }
-    read_text<T>(vs[0], at.name(), wire, rules)?
+    let .Some(text) = value_of(c, at, wire)? else {
+        fail http.Answered { answer: invalid_one("${at.name()}.$wire", "missing", "is required") }
+    }
+    read_text<T>(text, at.name(), wire, rules)?
 }
 
 pub fn hyper.internal.maybe<T: Schema + std.Json>(c: Ctx, at: Where, wire: str, rules: Rules) -> Option<T> from {} fails { http.Answered } {
-    let vs = values_of(c, at, wire)?
-    if vs.len() == 0 { return .None }
-    if vs.len() > 1 { fail http.Answered { answer: invalid_one("${at.name()}.$wire", "invalid", "must be given once") } }
-    .Some(read_text<T>(vs[0], at.name(), wire, rules)?)
+    let .Some(text) = value_of(c, at, wire)? else { return .None }
+    .Some(read_text<T>(text, at.name(), wire, rules)?)
 }
 
 pub fn hyper.internal.many<T: Schema + std.Json>(c: Ctx, at: Where, wire: str, rules: Rules) -> Vec<T> from {} fails { http.Answered } {
@@ -303,10 +317,13 @@ pub fn hyper.internal.read_json<T: Schema + std.Json>(raw: [u8], place: str) -> 
             fail http.Answered { answer: invalid_one(path, code, if e.found is .Missing { "is required" } else { "expected ${e.expected}" }) }
         },
     }
-    let at: Vec<str> = [place.clone()]
+    let at: Vec<str> = []
     let issues: Vec<Issue> = []
     Schema.check<T>(value, Rules {}, mut at, mut issues)
-    if issues.len() > 0 { fail http.Answered { answer: invalid(move issues) } }
+    if issues.len() > 0 {
+        for i in mut issues { i.path = if i.path.is_empty() { place.clone() } else { "$place.${i.path}" } }
+        fail http.Answered { answer: invalid(move issues) }
+    }
     value
 }
 
@@ -319,6 +336,12 @@ pub fn hyper.internal.object<T: Schema + std.Json>(c: Ctx) -> T from {} fails { 
 }
 
 priv fn media_is(c: Ctx, want: str) -> bool {
+    let rx: [u8] = c.req.rx.view_of()
+    let .Ok(at) = (try http.header(rx, c.req.head, "Content-Type")) else { return false }
+    let from: u64 = at.off.to_u64()
+    // The usual header is the type alone, and then nothing is copied.
+    if rp_same(rx[from..from + at.len.to_u64()], want) { return true }
+
     let given = c.header("Content-Type") ?? ""
     let name = given[0..given.find(";") ?? given.len()].trim()
     let low = std.text.ascii_lower_str(name)

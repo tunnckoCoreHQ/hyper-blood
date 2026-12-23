@@ -1,0 +1,15 @@
+/// The same servers without `hyper`:
+///
+///     blood run --release bench_http.main -- serve 8080
+///     blood run --release bench_http.main -- in-memory
+namespace bench_http
+
+pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, http.RouteConflict } {
+    let port = std.num.parse_u16(std.sys.Env.arg(1) ?? "") ?? 8080
+    match std.sys.Env.arg(0) ?? "" {
+        "serve" => provide { BenchLive, Bench.App } { http.serve(port)? },
+        "in-memory" => provide { BenchLive, Bench.App } { in_memory.each("pkg/http")? },
+        _ => { std.sys.Stdio.eprintln("usage: serve PORT, or in-memory"); return 2 },
+    }
+    0
+}
