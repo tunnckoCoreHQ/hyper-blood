@@ -1,0 +1,31 @@
+# JOSE
+
+The folder `pkg/hyper/jose` signs and verifies tokens for every part that needs one: the JWT plugin, OAuth and OpenID. It adds the JSON formats, and leaves the cryptography to Blood.
+
+## Keys choose the algorithm
+
+A key is bound to one algorithm when it is made, in [[pkg/hyper/jose/key.blood]]. The header of a token can only agree with it or be refused.
+
+This closes the attack where a public RSA key becomes the secret of an `HS256` token. An RSA JWK often names no `alg`, so a key set binds it to `RS256` and does not take the word of the token.
+
+## A signer is linear
+
+The compiler refuses a program that drops a signer without a wipe. A key that verifies is a plain value, because most of them are public.
+
+An RSA signer also keeps the checked form of its key. Loading one proves both primes, which takes two seconds in a build without optimization, so no function takes a JWK and signs in one step.
+
+## Why RS256 only verifies
+
+The RSA private operation of `pkg/tls` is private to that package. Its public functions pad with PSS, so a PKCS#1 v1.5 signature is out of reach.
+
+The other way is a second private RSA in this repo, with its own blinding and constant time. That is more unaudited cryptography, and issuers can use `EdDSA`, `ES256` or `PS256`.
+
+## Signatures of ECDSA
+
+JOSE writes `r || s`, and `pkg/tls` reads and writes DER. The conversion is in [[pkg/hyper/jose/key.blood]], and `pkg/tls` still checks the range of both numbers.
+
+## Vectors
+
+The folder `pkg/hyper/jose/testdata` holds the examples of the RFCs, the JWS and JWK sets of Project Wycheproof, and tokens of `jose` for JavaScript.
+
+The script `cross.ts` makes the JavaScript tokens. It also checks the tokens of Blood with `jose`, which CI does not run. The test names each Wycheproof vector whose answer differs here, with the reason.

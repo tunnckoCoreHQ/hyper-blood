@@ -1,0 +1,215 @@
+namespace hyper.jose
+
+priv const SECRET: str = "0123456789abcdef0123456789abcdef"
+priv const NOW: i64 = 1_700_000_000
+
+priv fn token_of(payload: str, typ: str = "JWT") -> str fails { Error } {
+    let s = Signer.secret(.HS256, SECRET)?
+    defer Signer.wipe(move s)
+    sign(s, payload, typ)?
+}
+
+/// Signs any header, also one that [[sign]] would never write.
+priv fn forged(header: str, payload: str) -> str fails { Error } {
+    let out = "${b64(header)}.${b64(payload)}"
+    let s = Signer.secret(.HS256, SECRET)?
+    defer Signer.wipe(move s)
+    let sig = s.sign_bytes(out)?
+    "$out.${b64(sig.view_of())}"
+}
+
+priv fn anyone() -> Expect { Expect { issuer: .None, audience: .None } }
+
+priv fn checked(payload: str, want: Expect, typ: str = "JWT") -> Claims fails { Error } {
+    verify_jwt(Key.secret(.HS256, SECRET)?, token_of(payload, typ)?, want, NOW)?
+}
+
+test "a public key is never a shared secret, and one algorithm is never another" {
+    let jwk = provide { std.sys.Random.Live } { generate_jwk(.ES256)? }
+    let public = Key.from_jwk(jwk)?
+    let point = unb64(jwk.split("\"x\":\"")[1].split("\"")[0])?
+    let s = Signer.secret(.HS256, point.view_of())?
+    defer Signer.wipe(move s)
+    let token = sign(s, "{}")?
+    assert (try verify(public, token)) is .Err(.WrongAlg)
+
+    assert (try Key.from_jwk(jwk, .Some(.ES384))) is .Err(.WrongAlg)
+    assert (try Key.from_jwk(jwk, .Some(.HS256))) is .Err(_)
+    assert (try Key.secret(.RS256, SECRET)) is .Err(.BadKey { .. })
+    assert (try Key.secret(.HS512, SECRET)) is .Err(.BadKey { .. })
+}
+
+test "headers that change the meaning of a signature are refused" {
+    let k = Key.secret(.HS256, SECRET)?
+    for extra in ["\"crit\":[\"exp\"]", "\"crit\":[]", "\"b64\":false", "\"zip\":\"DEF\"", "\"enc\":\"A256GCM\""] {
+        assert (try verify(k, forged("{\"alg\":\"HS256\",$extra}", "{}")?)) is .Err(.CriticalHeader)
+    }
+    for alg in ["none", "None", "NONE", "", "hs256", "HS1"] {
+        assert (try verify(k, forged("{\"alg\":\"$alg\"}", "{}")?)) is .Err(.UnsupportedAlg)
+    }
+    for header in ["{\"alg\":\"HS256\",\"alg\":\"HS256\"}", "{\"alg\":\"HS256\",\"\\u0061lg\":\"HS256\"}", "{\"alg\":1}", "[]", "null", "{\"alg\":\"HS256\"} x", "{\"alg\":\"HS256\",\"kid\":7}"] {
+        assert (try verify(k, forged(header, "{}")?)) is .Err(.Malformed)
+    }
+}
+
+test "base64url is strict, so a token has one spelling" {
+    let k = Key.secret(.HS256, SECRET)?
+    let good = token_of("{\"a\":1}")?
+    assert (try verify(k, good)).is_ok()
+    for bad in ["$good=", "$good ", " $good", "$good\n", "$good.", "$good.e30", good.replace(".", ".="), ""] {
+        assert (try verify(k, bad)) is .Err(_)
+    }
+    // The last character of 32 bytes has two unused bits, and another value there is refused.
+    let last = good[good.len() - 1..good.len()]
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    let at = alphabet.find(last)?
+    assert (try verify(k, "${good[0..good.len() - 1]}${alphabet[at + 1..at + 2]}")) is .Err(.Malformed)
+    let long = "a".repeat(MAX_TOKEN_BYTES + 1)
+    assert (try verify(k, long)) is .Err(.TooLarge)
+}
+
+test "times are checked, with a small tolerance" {
+    assert checked("{\"exp\":1700000001}", anyone())?.exp is .Some(1_700_000_001)
+    assert (try checked("{\"exp\":1699999971}", anyone())).is_ok()
+    assert (try checked("{\"exp\":1699999970}", anyone())) is .Err(.Expired)
+    assert (try checked("{\"exp\":1699999999.9}", Expect { leeway: 0, ..anyone() })) is .Err(.Expired)
+    assert (try checked("{}", anyone())) is .Err(.MissingClaim { .. })
+    assert (try checked("{}", Expect { require_exp: false, ..anyone() })).is_ok()
+    for bad in ["\"1800000000\"", "null", "-1", "1e300", "true", "[]"] {
+        assert (try checked("{\"exp\":$bad}", anyone())) is .Err(.BadClaim { .. })
+    }
+    assert (try checked("{\"exp\":1800000000,\"nbf\":1700000030}", anyone())).is_ok()
+    assert (try checked("{\"exp\":1800000000,\"nbf\":1700000031}", anyone())) is .Err(.NotYetValid)
+    assert (try checked("{\"exp\":1800000000,\"iat\":1700000031}", anyone())) is .Err(.NotYetValid)
+    let recent = Expect { max_age: .Some(60), ..anyone() }
+    assert (try checked("{\"exp\":1800000000,\"iat\":1699999910}", recent)).is_ok()
+    assert (try checked("{\"exp\":1800000000,\"iat\":1699999909}", recent)) is .Err(.Expired)
+    assert (try checked("{\"exp\":1800000000}", recent)) is .Err(.MissingClaim { .. })
+}
+
+test "issuer, audience, subject and type" {
+    let want = Expect { issuer: .Some("https://a.example"), audience: .Some("api") }
+    let good = "\"iss\":\"https://a.example\",\"exp\":1800000000"
+    assert (try checked("{$good,\"aud\":\"api\"}", want)).is_ok()
+    assert (try checked("{$good,\"aud\":[\"x\",\"api\"]}", want)).is_ok()
+    assert (try checked("{$good,\"aud\":[\"x\"]}", want)) is .Err(.BadAudience)
+    assert (try checked("{$good,\"aud\":[1]}", want)) is .Err(.BadClaim { .. })
+    assert (try checked("{$good}", want)) is .Err(.MissingClaim { .. })
+    assert (try checked("{\"iss\":\"https://a.example/\",\"exp\":1800000000,\"aud\":\"api\"}", want)) is .Err(.BadIssuer)
+    assert (try checked("{\"exp\":1800000000,\"aud\":\"api\"}", want)) is .Err(.MissingClaim { .. })
+    // A token for somebody else, at a server that never said who it is.
+    assert (try checked("{$good,\"aud\":\"api\"}", anyone())) is .Err(.BadAudience)
+
+    let ada = Expect { subject: .Some("ada"), ..anyone() }
+    assert (try checked("{\"exp\":1800000000,\"sub\":\"ada\"}", ada)).is_ok()
+    assert (try checked("{\"exp\":1800000000}", ada)) is .Err(.BadSubject)
+    let named = Expect { required: ["client_id"], ..anyone() }
+    assert (try checked("{\"exp\":1800000000}", named)) is .Err(.MissingClaim { .. })
+    assert checked("{\"exp\":1800000000,\"client_id\":\"c\"}", named)?.text("client_id") is .Some("c")
+
+    let plain = "{\"exp\":1800000000}"
+    for typ in ["", "JWT", "jwt", "at+jwt", "application/at+jwt"] { assert (try checked(plain, anyone(), typ)).is_ok() }
+    for typ in ["dpop+jwt", "logout+jwt", "secevent+jwt"] { assert (try checked(plain, anyone(), typ)) is .Err(.BadType) }
+    let logout = Expect { typ: "logout+jwt", ..anyone() }
+    assert (try checked(plain, logout, "logout+jwt")).is_ok()
+    assert (try checked(plain, logout, "JWT")) is .Err(.BadType)
+}
+
+test "claims are one object with unique names" {
+    for bad in ["{\"exp\":1,\"exp\":1800000000}", "[]", "\"x\"", "", "{\"exp\":1800000000", "{\"exp\":1800000000}{}"] {
+        assert (try checked(bad, anyone())) is .Err(.Malformed)
+    }
+    assert checked("{\"exp\":1800000000,\"scp\":[\"a\",\"b c\"],\"scope\":\"a d\"}", anyone())?.scopes() == ["a", "d", "b", "c"]
+}
+
+test "generated keys sign, publish only their public part, and have their thumbprint as kid" {
+    provide { std.sys.Random.Live } {
+        for alg in [Alg.EdDSA, Alg.ES256, Alg.ES384] {
+            let jwk = generate_jwk(alg)?
+            let s = Signer.from_jwk(jwk)?
+            defer Signer.wipe(move s)
+            let set = KeySet.new()
+            set.add(s.verifier())
+            let json = set.to_json()
+            assert !json.contains("\"d\"")
+            let read = KeySet.parse(json)?
+            assert read.len() == 1
+            let .Some(k) = read.pick(alg, s.kid()) else { assert false; return }
+            assert k.thumbprint() == s.kid()
+            assert (try read.verify(sign(s, "{}")?)).is_ok()
+        }
+        let none: Option<str> = try generate_jwk(.RS256)
+        assert none is .None
+    }
+}
+
+test "the two halves of a private JWK must belong together" {
+    provide { std.sys.Random.Live } {
+        for alg in [Alg.EdDSA, Alg.ES256] {
+            let (a, b) = (generate_jwk(alg)?, generate_jwk(alg)?)
+            let (da, db) = (a.split("\"d\":\"")[1].split("\"")[0].clone(), b.split("\"d\":\"")[1].split("\"")[0].clone())
+            assert (try refused_signer(a.replace(da, db))) is .Err(.BadKey { .. })
+        }
+    }
+}
+
+test "a key set leaves out what it can't use, and never guesses" {
+    provide { std.sys.Random.Live } {
+        let (a, b) = (Key.from_jwk(generate_jwk(.EdDSA)?)?.with_kid("k"), Key.from_jwk(generate_jwk(.EdDSA)?)?.with_kid("k"))
+        let (ja, jb) = (a.to_jwk()?, b.to_jwk()?)
+        let odd = "{\"kty\":\"oct\",\"k\":\"${b64(SECRET)}\",\"alg\":\"HS256\"},{\"kty\":\"EC\",\"crv\":\"P-521\"},{\"kty\":\"new\"},{}"
+        let set = KeySet.parse("{\"keys\":[$ja,$odd]}")?
+        assert set.len() == 1
+        assert set.pick(.EdDSA, "") is .Some(_)
+        assert set.pick(.EdDSA, "other") is .None
+        assert set.pick(.ES256, "k") is .None
+        let twice = KeySet.parse("{\"keys\":[$ja,$jb]}")?
+        assert twice.pick(.EdDSA, "k") is .None
+        for bad in ["", "[]", "{}", "{\"keys\":{}}", "{\"keys\":[1", "{\"keys\":[],\"keys\":[]}"] {
+            assert (try KeySet.parse(bad)) is .Err(_)
+        }
+    }
+}
+
+test "PEM public keys" {
+    let ed = "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=\n-----END PUBLIC KEY-----\n"
+    assert Key.from_pem(.EdDSA, ed)?.thumbprint() == "kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k"
+    assert (try Key.from_pem(.ES256, ed)) is .Err(.BadKey { .. })
+    for bad in ["", "-----BEGIN PUBLIC KEY----------END PUBLIC KEY-----", ed.replace("MCow", "MCox"), ed.replace("PUBLIC", "PRIVATE")] {
+        assert (try Key.from_pem(.EdDSA, bad)) is .Err(.BadKey { .. })
+    }
+}
+
+test "a secret is not in what a key shows" {
+    assert "${Key.secret(.HS256, SECRET)?}" == "Key(HS256)"
+}
+
+test "no input traps the parsers" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    for _ in 0..200 { hostile(mut t)? }
+}
+
+priv fn hostile(mut t: std.Tape) fails { Error } {
+    let k = Key.secret(.HS256, SECRET)?
+    let bytes = std.bytes.of_str(token_of("{\"exp\":1800000000,\"aud\":[\"a\"],\"iat\":1.5e3}")?)
+    for _ in 0..t.pick(6) + 1 {
+        let at = t.pick(bytes.len())
+        match t.pick(3) {
+            0 => bytes[at] = t.pick(256).to_u8(),
+            1 => bytes.truncate(at + 1),
+            _ => bytes.push(t.pick(256).to_u8()),
+        }
+    }
+    let r = try std.bytes.to_str(bytes.view_of())
+    if r is .Ok(token) { let _ = try verify(k, token) }
+
+    let pieces = ["{", "}", "[", "]", "\"kty\":", "\"RSA\"", "\"EC\"", "\"crv\":\"P-256\"", "\"x\":\"AA\"", "\"n\":\"", "\"", ",", "\"keys\":", "\\u0000", "1e9", "-", "\"key_ops\":[]", "é"]
+    let json: str = ""
+    for _ in 0..t.pick(16) { json.push(pieces[t.pick(pieces.len())]) }
+    let _ = try members(json, 8)
+    let _ = try Key.from_jwk(json)
+    let _ = try KeySet.parse(json)
+    let _ = try Key.from_pem(.ES256, "-----BEGIN PUBLIC KEY-----${std.enc.base64_str(bytes.view_of(), .Standard)}-----END PUBLIC KEY-----")
+    let forge = forged("{\"alg\":\"HS256\"}", json)?
+    let _ = try verify_jwt(k, forge, anyone(), NOW)
+}

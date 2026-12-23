@@ -1,0 +1,106 @@
+---
+title: Sign and verify tokens
+description: JWT, JWS, JWK and JWKS with hyper.jose
+---
+
+# Sign and verify tokens
+
+The namespace `hyper.jose` signs and verifies compact JWS tokens and checks the claims of a JWT. It also reads and writes keys as JWK and JWKS.
+
+> **Warning.** The cryptography of Blood is unaudited, and so is this package. Do not protect real accounts with it.
+
+## Sign
+
+Make a key once and keep its JSON where your secrets are:
+
+```rust
+let jwk = hyper.jose.generate_jwk(.EdDSA)?
+```
+
+Load it when the program starts, and sign the JSON of your claims:
+
+```rust
+let signer = hyper.jose.Signer.from_jwk(jwk)?
+defer hyper.jose.Signer.wipe(move signer)
+
+let token = hyper.jose.sign(signer, r#"{"iss":"https://id.example","aud":"api","sub":"ada","exp":1900000000}"#, typ: "at+jwt")?
+```
+
+A `Signer` is linear. A program that does not wipe it does not compile. Keep one signer for as long as the program signs, because an RSA key proves its primes when it loads, and that is slow.
+
+A layer holds a signer like this:
+
+```rust
+layer Tokens.Live(move signer: hyper.jose.Signer): Tokens {
+    defer hyper.jose.Signer.wipe(move signer)
+    fn issue(claims: str) -> str fails { hyper.jose.Error } { hyper.jose.sign(signer, claims)? }
+}
+```
+
+## Verify
+
+```rust
+let key = hyper.jose.Key.from_jwk(public_jwk)?
+let want = hyper.jose.Expect { issuer: .Some("https://id.example"), audience: .Some("api") }
+let claims = hyper.jose.verify_jwt(key, token, want, hyper.jose.now())?
+```
+
+`now()` needs `std.sys.Clock`. `verify` checks the signature only, and gives the payload as bytes. `peek` reads the header of a token that nobody verified.
+
+A key comes from one of these:
+
+| Call | Key |
+| --- | --- |
+| `Key.from_jwk(json, alg)` | A JWK |
+| `Key.from_pem(alg, text)` | A `BEGIN PUBLIC KEY` block |
+| `Key.secret(alg, bytes)` | A shared secret for `HS256`, `HS384` or `HS512` |
+| `Key.rsa`, `Key.ec`, `Key.ed25519` | The numbers of a public key |
+
+A key has one algorithm. A token that names another one gets `WrongAlg`. An RSA JWK without an `alg` needs the argument `alg`.
+
+## What is checked
+
+`issuer` and `audience` of `Expect` have no default. Write `.None` to leave one out.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `issuer` | none | `iss` is this text |
+| `audience` | none | `aud` has this text. With `.None`, a token that has an `aud` is refused |
+| `subject` | `.None` | `sub` is this text |
+| `typ` | `""` | The type in the header. With `""`, only `JWT`, `at+jwt` or no type |
+| `leeway` | `30` | The seconds that two clocks may differ |
+| `require_exp` | `true` | The token must have an `exp` |
+| `max_age` | `.None` | The most seconds since `iat` |
+| `required` | `[]` | More claims that must be there |
+
+A token with an `nbf` or an `iat` in the future is refused. So is a header with `crit`, `b64`, `zip` or `enc`, and JSON that has one name twice.
+
+## Key sets
+
+```rust
+let set = hyper.jose.KeySet.parse(json)?
+let claims = set.verify_jwt(token, want, hyper.jose.now())?
+```
+
+A key set picks the key with the `kid` and the algorithm of the token. When more than one key fits, it picks none. `KeySet.parse` leaves out the keys that it cannot use, and every shared secret.
+
+To publish your keys, add `signer.verifier()` to a set and answer with `set.to_json()`. It has the public parts only.
+
+## Algorithms
+
+| Algorithm | Verify | Sign |
+| --- | --- | --- |
+| `HS256`, `HS384`, `HS512` | Yes | Yes |
+| `EdDSA` with Ed25519 | Yes | Yes |
+| `ES256`, `ES384` | Yes | Yes |
+| `PS256`, `PS384`, `PS512` | Yes | Yes |
+| `RS256`, `RS384`, `RS512` | Yes | No |
+
+## Limits
+
+- `RS256`, `RS384` and `RS512` cannot sign. The RSA of Blood signs with PSS only.
+- There is no `ES512`, because Blood has no P-521.
+- RSA keys have 2048 to 4096 bits, and an exponent of 65537 or more. RSA keys are not generated here.
+- A private key loads from a JWK and not from PEM.
+- A token has at most 16 KiB.
+- Encrypted tokens (JWE) and the JSON form of JWS are not supported.

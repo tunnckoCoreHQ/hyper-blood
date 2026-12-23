@@ -1,0 +1,398 @@
+/// Keys: what verifies ([[Key]], [[KeySet]]) and what signs ([[Signer]]).
+namespace hyper.jose
+
+/// The most bytes of one JWK, and of a set.
+pub const MAX_JWK_BYTES: u64 = 16_384
+pub const MAX_JWKS_BYTES: u64 = 262_144
+pub const MAX_JWKS_KEYS: u64 = 100
+
+/// A key that verifies tokens of one algorithm. For `HS*` it holds the secret, so [[Key.wipe]] it.
+pub struct Key {
+    priv alg: Alg,
+    priv kid: str,
+    /// The secret, `n`, the uncompressed point, or the Ed25519 key.
+    priv a: Vec<u8>,
+    /// `e` of RSA.
+    priv b: Vec<u8> = [],
+}
+
+impl std.Show for Key {
+    fn show(x: Self, mut out: str) { out.push("Key(${x.alg.name()})") }
+}
+
+pub fn Key.alg(k: Key) -> Alg { k.alg }
+pub fn Key.kid(k: Key) -> str { k.kid.clone() }
+pub fn Key.wipe(mut k: Key) { std.crypto.Wipe.wipe_in_place(mut k.a) }
+
+pub fn Key.with_kid(move k: Key, kid: str) -> Key {
+    k.kid = kid.clone()
+    k
+}
+
+priv fn bad_key(why: str) -> Error { .BadKey { why: why.clone() } }
+
+/// A shared secret for `HS256`, `HS384` or `HS512`, as long as the hash or longer (RFC 7518 §3.2).
+pub fn Key.secret(alg: Alg, secret: [u8], kid: str = "") -> Key fails { Error } {
+    if !alg.is_symmetric() { fail bad_key("${alg.name()} takes no shared secret") }
+    let least = hash_of(alg).len()
+    if secret.len() < least { fail bad_key("the secret has ${secret.len()} bytes and ${alg.name()} needs $least or more") }
+    Key { alg, kid: kid.clone(), a: std.slice.to_vec(secret) }
+}
+
+/// An RSA key of 2048 to 4096 bits, from its big-endian modulus and exponent (65537 or more).
+pub fn Key.rsa(alg: Alg, n: [u8], e: [u8], kid: str = "") -> Key fails { Error } {
+    if !(alg.kty() is .Rsa) { fail bad_key("${alg.name()} takes no RSA key") }
+    if n.len() > 512 || !tls.rsa_key_ok(n, e) { fail bad_key("an RSA key needs 2048 to 4096 bits and an exponent of 65537 or more") }
+    if is_roca(n) { fail bad_key("the RSA key comes from the broken generator of CVE-2017-15361") }
+    Key { alg, kid: kid.clone(), a: std.slice.to_vec(n), b: std.slice.to_vec(e) }
+}
+
+/// A point of P-256 for `ES256`, or of P-384 for `ES384`. A point that isn't on the curve is refused.
+pub fn Key.ec(alg: Alg, x: [u8], y: [u8], kid: str = "") -> Key fails { Error } {
+    let curve: tls.Curve = match alg {
+        .ES256 => .P256,
+        .ES384 => .P384,
+        _ => fail bad_key("${alg.name()} takes no EC key"),
+    }
+    if x.len() != curve.len() || y.len() != curve.len() { fail bad_key("a coordinate has the wrong length") }
+    let point: Vec<u8> = [0x04]
+    push_all(mut point, x)
+    push_all(mut point, y)
+    if !tls.ec_point_valid(curve, point.view_of()) { fail bad_key("the point is not on the curve") }
+    Key { alg, kid: kid.clone(), a: point }
+}
+
+pub fn Key.ed25519(x: [u8], kid: str = "") -> Key fails { Error } {
+    if x.len() != 32 { fail bad_key("an Ed25519 key has 32 bytes") }
+    Key { alg: .EdDSA, kid: kid.clone(), a: std.slice.to_vec(x) }
+}
+
+/// Whether `sig` signs `data`. The algorithm is the one of the key and nothing else.
+pub fn Key.verify_bytes(k: Key, data: [u8], sig: [u8]) -> bool {
+    let hash = hash_of(k.alg)
+    let n = hash.len()
+    let digest: [u8; 64] = [0; 64]
+    match k.alg.kty() {
+        .Oct => {
+            if k.a.len() < n || sig.len() != n { return false }
+            tls.hmac_into(hash, k.a.view_of(), data, mut digest[0..n])
+            let same = std.crypto.ct_eq_fixed(digest[0..n], sig)
+            std.mem.volatile_zero(mut digest)
+            same
+        },
+        .Rsa => {
+            tls.hash_into(hash, data, mut digest[0..n])
+            let r = if is_pss(k.alg) {
+                try tls.rsa_pss_verify(k.a.view_of(), k.b.view_of(), hash, digest[0..n], sig)
+            } else {
+                try tls.rsa_pkcs1_verify(k.a.view_of(), k.b.view_of(), hash, digest[0..n], sig)
+            }
+            r.is_ok()
+        },
+        .P256 | .P384 => {
+            let curve: tls.Curve = if k.alg is .ES256 { .P256 } else { .P384 }
+            let half = curve.len()
+            if sig.len() != 2 * half { return false }
+            tls.hash_into(hash, data, mut digest[0..n])
+            let der = ecdsa_der(sig[0..half], sig[half..2 * half])
+            let r = try tls.ecdsa_verify(curve, k.a.view_of(), digest[0..n], der.view_of())
+            r.is_ok()
+        },
+        .Ed25519 => {
+            if k.a.len() != 32 || sig.len() != 64 { return false }
+            std.crypto.ed25519_verify_bytes(tls.array32(k.a.view_of()), data, sig) is .Valid
+        },
+    }
+}
+
+/// JOSE writes an ECDSA signature as `r || s`, and `pkg/tls` reads DER. Both halves have at most
+/// 48 bytes, so every length fits one byte.
+priv fn ecdsa_der(r: [u8], s: [u8]) -> Vec<u8> {
+    let body: Vec<u8> = []
+    der_int(mut body, r)
+    der_int(mut body, s)
+    let out: Vec<u8> = [0x30, body.len().to_u8()]
+    out.append_move(move body)
+    out
+}
+
+priv fn push_all(mut out: Vec<u8>, more: [u8]) {
+    for b in more { out.push(b) }
+}
+
+priv fn der_int(mut out: Vec<u8>, x: [u8]) {
+    let at: u64 = 0
+    while at + 1 < x.len() && x[at] == 0 { at += 1 }
+    let sign: u64 = if x[at] >= 0x80 { 1 } else { 0 }
+    out.push(0x02)
+    out.push((x.len() - at + sign).to_u8())
+    if sign == 1 { out.push(0) }
+    push_all(mut out, x[at..x.len()])
+}
+
+priv fn ecdsa_raw(der: [u8], half: u64) -> Vec<u8> fails { tls.BadDer } {
+    let outer = tls.DerReader.new(der)
+    let seq = outer.expect(der, 0x30)?
+    let r = outer.enter(seq)?
+    let out: Vec<u8> = []
+    for _ in 0..2 {
+        let item = r.next(der)?
+        let span = tls.der_uint(der, item)?
+        let from = span.off.to_u64()
+        let len = span.len.to_u64()
+        for _ in len..half { out.push(0) }
+        push_all(mut out, der[from..from + len])
+    }
+    out
+}
+
+/// The members of a JWK that say which key it is.
+priv struct Parsed { ms: Vec<Member>, kty: Kty, kid: str, alg: Option<Alg> }
+
+priv fn read_jwk(json: [u8], purpose: str) -> Parsed fails { Error } {
+    if json.len() > MAX_JWK_BYTES { fail .TooLarge }
+    let ms = members(json, 64)?
+    let crv = text_or_empty(ms, "crv")?
+    let kty: Kty = match text_or_empty(ms, "kty")? {
+        "oct" => .Oct,
+        "RSA" => .Rsa,
+        "EC" => if crv == "P-256" { .P256 } else if crv == "P-384" { .P384 } else { fail bad_key("the curve is not supported") },
+        "OKP" => if crv == "Ed25519" { .Ed25519 } else { fail bad_key("the curve is not supported") },
+        _ => fail bad_key("the key type is not supported"),
+    }
+    let used = text_or_empty(ms, "use")?
+    if !used.is_empty() && used != "sig" { fail bad_key("the key is not for signatures") }
+    if find(ms, "key_ops") is .Some(ops) {
+        let r = try std.json.decode<Vec<str>>(ops.raw)
+        let allowed: bool = if r is .Ok(list) { list.contains(purpose) } else { false }
+        if !allowed { fail bad_key("the key_ops do not allow this use") }
+    }
+    let named = text_or_empty(ms, "alg")?
+    let alg: Option<Alg> = if named.is_empty() { .None } else { Alg.parse(named) }
+    if alg is .None && !named.is_empty() { fail .UnsupportedAlg }
+    let kid = text_or_empty(ms, "kid")?
+    Parsed { ms, kty, kid, alg }
+}
+
+/// The one algorithm of a JWK: its own `alg`, else the one of its curve, else `fallback`. When two
+/// of them disagree, the key is refused.
+priv fn jwk_alg(p: Parsed, fallback: Option<Alg>) -> Alg fails { Error } {
+    let implied: Option<Alg> = match p.kty { .P256 => .Some(.ES256), .P384 => .Some(.ES384), .Ed25519 => .Some(.EdDSA), _ => .None }
+    let chosen: Option<Alg> = if p.alg is .Some(_) { p.alg } else if implied is .Some(_) { implied } else { fallback }
+    let .Some(alg) = chosen else { fail bad_key("the key names no alg, so say which one it is for") }
+    if alg.kty() != p.kty { fail bad_key("the alg does not fit the key type") }
+    if fallback is .Some(want) && want != alg { fail .WrongAlg }
+    alg
+}
+
+priv fn jwk_bytes(p: Parsed, name: str) -> Vec<u8> fails { Error } {
+    let text = text_or_empty(p.ms, name)?
+    if text.is_empty() { fail bad_key("the member $name is missing") }
+    unb64(text)?
+}
+
+priv fn jwk_public(p: Parsed, alg: Alg) -> Key fails { Error } {
+    match p.kty {
+        .Oct => {
+            let secret = jwk_bytes(p, "k")?
+            let made = try Key.secret(alg, secret.view_of(), p.kid)
+            std.crypto.Wipe.wipe_in_place(mut secret)
+            made?
+        },
+        .Rsa => Key.rsa(alg, jwk_bytes(p, "n")?.view_of(), jwk_bytes(p, "e")?.view_of(), p.kid)?,
+        .P256 | .P384 => Key.ec(alg, jwk_bytes(p, "x")?.view_of(), jwk_bytes(p, "y")?.view_of(), p.kid)?,
+        .Ed25519 => Key.ed25519(jwk_bytes(p, "x")?.view_of(), p.kid)?,
+    }
+}
+
+/// The verifying part of a JWK (RFC 7517). A key without an `alg` takes the one of its curve. An
+/// RSA or a shared key without one needs `alg`, and an `alg` that disagrees is refused.
+pub fn Key.from_jwk(json: str, alg: Option<Alg> = .None) -> Key fails { Error } {
+    let p = read_jwk(json, "verify")?
+    jwk_public(p, jwk_alg(p, alg)?)?
+}
+
+/// A public key in PEM: `BEGIN PUBLIC KEY`, which is a SubjectPublicKeyInfo.
+pub fn Key.from_pem(alg: Alg, pem: str, kid: str = "") -> Key fails { Error } {
+    let begin = "-----BEGIN PUBLIC KEY-----"
+    let end = "-----END PUBLIC KEY-----"
+    let text = pem.trim()
+    if text.len() > MAX_JWK_BYTES || !text.starts_with(begin) || !text.ends_with(end) || text.len() < begin.len() + end.len() {
+        fail bad_key("the PEM text is not one PUBLIC KEY")
+    }
+    let inner = "${text[begin.len()..text.len() - end.len()]}"
+    let body = inner.replace("\n", "").replace("\r", "")
+    let der = std.enc.base64_decode_vec(body, .Standard) catch { std.Malformed { .. } => fail bad_key("the PEM text is not base64") }
+    try { spki_key(alg, der.view_of(), kid)? } catch {
+        tls.BadDer { .. } => fail bad_key("the PEM text holds no public key"),
+        _ => ?
+    }
+}
+
+priv const OID_RSA: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01]
+priv const OID_EC: [u8; 7] = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01]
+priv const OID_ED25519: [u8; 3] = [0x2b, 0x65, 0x70]
+
+priv fn spki_key(alg: Alg, der: [u8], kid: str) -> Key fails { Error, tls.BadDer } {
+    let top = tls.DerReader.new(der)
+    let outer = top.expect(der, 0x30)?
+    top.finish()?
+    let fields = top.enter(outer)?
+    let algorithm = fields.enter(fields.expect(der, 0x30)?)?
+    let oid_item = algorithm.expect(der, 0x06)?
+    let oid = span_of(der, tls.der_oid(der, oid_item)?)
+    let bits = tls.der_bits(der, fields.expect(der, 0x03)?)?
+    fields.finish()?
+    if bits.unused != 0 { fail bad_key("the PEM text holds no public key") }
+    let key = span_of(der, bits.bytes)
+    let fits: bool = match alg.kty() {
+        .Rsa => oid.eq(OID_RSA),
+        .P256 | .P384 => oid.eq(OID_EC),
+        .Ed25519 => oid.eq(OID_ED25519),
+        .Oct => false,
+    }
+    if !fits { fail bad_key("the key type does not fit ${alg.name()}") }
+    match alg.kty() {
+        .Rsa => {
+            let inner = tls.DerReader.new(key)
+            let pair = inner.enter(inner.expect(key, 0x30)?)?
+            let n = span_of(key, tls.der_uint(key, pair.next(key)?)?)
+            let e = span_of(key, tls.der_uint(key, pair.next(key)?)?)
+            Key.rsa(alg, n, e, kid)?
+        },
+        .Ed25519 => Key.ed25519(key, kid)?,
+        _ => {
+            let half = (if alg is .ES256 { 32 } else { 48 })
+            if key.len() != 2 * half + 1 || key[0] != 0x04 { fail bad_key("the point does not fit ${alg.name()}") }
+            Key.ec(alg, key[1..half + 1], key[half + 1..2 * half + 1], kid)?
+        },
+    }
+}
+
+priv fn span_of(src: [u8], s: std.bytes.Span) -> [u8] from { src } {
+    let from = s.off.to_u64()
+    src[from..from + s.len.to_u64()]
+}
+
+/// The members that RFC 7638 hashes, in its order.
+priv fn key_core(k: Key) -> str {
+    match k.alg.kty() {
+        .Oct => "{\"k\":\"${b64(k.a.view_of())}\",\"kty\":\"oct\"}",
+        .Rsa => "{\"e\":\"${b64(k.b.view_of())}\",\"kty\":\"RSA\",\"n\":\"${b64(k.a.view_of())}\"}",
+        .Ed25519 => "{\"crv\":\"Ed25519\",\"kty\":\"OKP\",\"x\":\"${b64(k.a.view_of())}\"}",
+        .P256 | .P384 => {
+            let half = (k.a.len() - 1) / 2
+            let point = k.a.view_of()
+            let crv = if k.alg is .ES256 { "P-256" } else { "P-384" }
+            "{\"crv\":\"$crv\",\"kty\":\"EC\",\"x\":\"${b64(point[1..half + 1])}\",\"y\":\"${b64(point[half + 1..2 * half + 1])}\"}"
+        },
+    }
+}
+
+/// The SHA-256 thumbprint of RFC 7638, in base64url: a `kid` that follows from the key.
+pub fn Key.thumbprint(k: Key) -> str {
+    let digest: [u8; 32] = [0; 32]
+    tls.hash_into(.Sha256, key_core(k), mut digest)
+    b64(digest)
+}
+
+/// The public JWK. A shared secret is refused, because it has no public part.
+pub fn Key.to_jwk(k: Key) -> str fails { Error } {
+    if k.alg.is_symmetric() { fail bad_key("a shared secret has no public JWK") }
+    let core = key_core(k)
+    let out = "${core[0..core.len() - 1]}"
+    out.push(",\"use\":\"sig\",\"alg\":\"${k.alg.name()}\"")
+    if !k.kid.is_empty() { out.push(",\"kid\":${std.json.encode(k.kid)}") }
+    out.push("}")
+    out
+}
+
+/// The keys of an issuer (RFC 7517 §5).
+pub struct KeySet { priv keys: Vec<Key> = [] }
+
+pub fn KeySet.new() -> KeySet { KeySet {} }
+pub fn KeySet.len(s: KeySet) -> u64 { s.keys.len() }
+pub fn KeySet.add(mut s: KeySet, move k: Key) { s.keys.push(k) }
+pub fn KeySet.wipe(mut s: KeySet) {
+    for k in mut s.keys { k.wipe() }
+}
+
+/// The public keys of a JWKS document. A key that can't be used here is left out, as RFC 7517 §5
+/// asks: another type or curve, a key for encryption, a weak key, and every shared secret. An RSA
+/// key without an `alg` is bound to `rsa`.
+pub fn KeySet.parse(json: [u8], rsa: Alg = .RS256) -> KeySet fails { Error } {
+    if json.len() > MAX_JWKS_BYTES { fail .TooLarge }
+    let ms = members(json, 64)?
+    let .Some(list) = find(ms, "keys") else { fail .Malformed }
+    let out = KeySet.new()
+    try { read_keys(list.raw, rsa, mut out)? } catch {
+        std.json.Bad { .. } | std.Malformed { .. } => fail .Malformed,
+        _ => ?
+    }
+    out
+}
+
+priv fn read_keys(json: [u8], rsa: Alg, mut out: KeySet) fails { Error, std.json.Bad, std.Malformed } {
+    let p = std.json.Pull.with_surrogates(json, .Reject)
+    let seen: u64 = 0
+    p.enter_array()?
+    while p.next_elem_kind()? is .Some(_) {
+        seen += 1
+        if seen > MAX_JWKS_KEYS { fail .TooLarge }
+        let raw = std.bytes.to_str(p.read_raw()?)?
+        let r = try set_key(raw, rsa)
+        if r is .Ok(k) { out.add(k.clone()) }
+    }
+}
+
+priv fn set_key(json: str, rsa: Alg) -> Key fails { Error } {
+    let p = read_jwk(json, "verify")?
+    if p.kty is .Oct { fail bad_key("a set holds no shared secret") }
+    let fallback: Option<Alg> = if p.kty is .Rsa && p.alg is .None { .Some(rsa) } else { .None }
+    jwk_public(p, jwk_alg(p, fallback)?)?
+}
+
+/// The JWKS document with the public keys. Shared secrets are left out.
+pub fn KeySet.to_json(s: KeySet) -> str {
+    let parts: Vec<str> = []
+    for k in s.keys {
+        let r = try k.to_jwk()
+        if r is .Ok(j) { parts.push(j.clone()) }
+    }
+    "{\"keys\":[${std.text.join(parts, ",")}]}"
+}
+
+/// The one key with the algorithm of a token and its `kid`. A token without a `kid` fits every key
+/// of its algorithm. When more than one key fits, none is picked: guessing would hide that an
+/// issuer uses a `kid` twice.
+pub fn KeySet.pick(s: KeySet, alg: Alg, kid: str) -> Option<view Key> {
+    let found: u64 = 0
+    let at: u64 = 0
+    for i in 0..s.keys.len() {
+        if s.keys[i].alg != alg || (!kid.is_empty() && s.keys[i].kid != kid) { continue }
+        found += 1
+        at = i
+    }
+    if found == 1 { s.keys.get_view(at) } else { .None }
+}
+
+/// Whether `n` has the fingerprint of the broken generator of CVE-2017-15361 (ROCA): modulo each
+/// small prime it's a power of 65537. The private key of such a modulus can be computed.
+priv fn is_roca(n: [u8]) -> bool {
+    let primes: [u64; 38] = [
+        3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71,
+        73, 79, 83, 89, 97, 101, 103, 107, 109, 113, 127, 131, 137, 139, 149, 151, 157, 163, 167,
+    ]
+    for p in primes {
+        let rest: u64 = 0
+        for b in n { rest = (rest * 256 + b.to_u64()) % p }
+        let power: u64 = 1
+        let hit: bool = false
+        for _ in 0..p {
+            if power == rest { hit = true }
+            power = power * 65537 % p
+        }
+        if !hit { return false }
+    }
+    true
+}

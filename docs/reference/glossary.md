@@ -49,6 +49,22 @@ _Avoid_: Exception
 One broken rule in the input: a path, a code and a message.
 _Avoid_: Validation error
 
+**Key**:
+What verifies tokens of one algorithm.
+_Avoid_: Verifier, certificate
+
+**Signer**:
+What signs tokens with one algorithm. It holds a secret, and the program must wipe it.
+_Avoid_: Private key, issuer
+
+**Key set**:
+The keys of one issuer, as in a JWKS document.
+_Avoid_: Key ring, key store
+
+**Claim**:
+One member of the JSON that a token signs.
+_Avoid_: Field, attribute
+
 **Stable release**:
 A version with the tag `v<version>`.
 _Avoid_: Production release, latest

@@ -1,0 +1,151 @@
+/// The official vectors, and a cross-check with `jose` for JavaScript. `testdata` holds the files.
+namespace hyper.jose
+
+@derive(std.Json)
+struct RfcCase { name: str, alg: str, jwk: str, jws: str }
+@derive(std.Json)
+struct RfcThumb { name: str, jwk: str, want: str }
+@derive(std.Json)
+struct RfcFile { jws: Vec<RfcCase>, rfc7517_public: str, rfc7517_private: str, thumbprints: Vec<RfcThumb> }
+@derive(std.Json)
+struct WycheTest { id: str, ok: bool, jws: str }
+@derive(std.Json)
+struct WycheGroup { set: bool, keys: Vec<str>, tests: Vec<WycheTest> }
+@derive(std.Json)
+struct JsCase { alg: str, jwk: str, jws: str }
+
+priv fn data(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("pkg/hyper/jose/testdata/$name")?
+}
+
+test "the signatures of RFC 7515, 7520 and 8037" {
+    provide { std.sys.SystemFs } {
+        let file: RfcFile = std.json.decode(data("rfc.json")?)?
+        assert file.jws.len() == 7
+        for c in file.jws {
+            let alg = Alg.parse(c.alg)
+            let k = Key.from_jwk(c.jwk, alg)?
+            let r = try verify(k, c.jws)
+            assert r.is_ok()
+            if c.alg == "HS256" || c.alg == "EdDSA" {
+                // These two are the same in every implementation, so signing gives the RFC's bytes.
+                let s = Signer.from_jwk(c.jwk, alg)?
+                defer Signer.wipe(move s)
+                let cut = c.jws.split(".")
+                let sig = s.sign_bytes("${cut[0]}.${cut[1]}")?
+                assert b64(sig.view_of()) == cut[2]
+            }
+        }
+        // Appendix E of RFC 7515: `crit` with a name that nobody knows.
+        let crit = "eyJhbGciOiJub25lIiwNCiAiY3JpdCI6WyJodHRwOi8vZXhhbXBsZS5jb20vVU5ERUZJTkVEIl0sDQogImh0dHA6Ly9leGFtcGxlLmNvbS9VTkRFRklORUQiOnRydWUNCn0.RkFJTA.AA"
+        assert (try peek(crit)) is .Err(.CriticalHeader)
+        // Appendix A.5: `none`.
+        assert (try peek("eyJhbGciOiJub25lIn0.e30.AA")) is .Err(.UnsupportedAlg)
+    }
+}
+
+test "the key sets of RFC 7517 and the thumbprints of RFC 7638 and 8037" {
+    provide { std.sys.SystemFs } {
+        let file: RfcFile = std.json.decode(data("rfc.json")?)?
+        for json in [file.rfc7517_public, file.rfc7517_private] {
+            // The EC key of the RFC is for encryption, so only the RSA key stays.
+            let set = KeySet.parse(json)?
+            assert set.len() == 1
+            assert set.pick(.RS256, "2011-04-29") is .Some(_)
+            assert !set.to_json().contains("\"d\"")
+        }
+        for c in file.thumbprints {
+            let fallback: Option<Alg> = if c.name.contains("7638") { .Some(.RS256) } else { .None }
+            assert Key.from_jwk(c.jwk, fallback)?.thumbprint() == c.want
+        }
+    }
+}
+
+/// The vectors where the answer here is not the one of the file, and why.
+priv const DIFFERS: [str; 9] = [
+    // The key says PS256 and the token PS384.
+    "jws 346 Figure20", "jws 350 Figure20",
+    // P-521.
+    "jws 347 Figure27", "jws 351 Figure27",
+    // A `?` inside base64url, which the file lets pass.
+    "jws 372 InvalidCharacterInsertedInHeader", "jws 373 InvalidCharacterInsertedInPayload",
+    // Refused by the file for a padding that its tokens don't have: both are the valid token 357.
+    "jws 367 invalidBase64Padding", "jws 370 invalidBase64PaddingInPayload",
+    // The second key of this `kid` is not base64url, so it's left out and the first one is alone.
+    "jwk 4 rejectsDuplicateKid",
+]
+
+priv fn differs(id: str) -> bool {
+    for d in DIFFERS {
+        if d == id { return true }
+    }
+    false
+}
+
+priv fn group_accepts(g: WycheGroup, token: str) -> bool {
+    let set = KeySet.new()
+    for jwk in g.keys {
+        let r = try Key.from_jwk(jwk)
+        if r is .Ok(k) { set.add(k.clone()) }
+    }
+    // The first set of `json_web_key_test` mixes a shared secret with public keys.
+    if g.set && g.keys.len() == 2 && g.keys[0].contains("\"oct\"") && !g.keys[1].contains("\"oct\"") {
+        let r = try KeySet.parse("{\"keys\":[${std.text.join(g.keys, ",")}]}")
+        let .Ok(public) = r else { return false }
+        return (try public.verify(token)).is_ok()
+    }
+    (try set.verify(token)).is_ok()
+}
+
+test "the JWS and JWK sets of Project Wycheproof" {
+    provide { std.sys.SystemFs } {
+        let groups: Vec<WycheGroup> = std.json.decode(data("wycheproof.json")?)?
+        let count: u64 = 0
+        let wrong: Vec<str> = []
+        for g in groups {
+            for t in g.tests {
+                count += 1
+                let want = t.ok != differs(t.id)
+                if group_accepts(g, t.jws) != want { wrong.push(t.id.clone()) }
+            }
+        }
+        assert count == 427
+        assert wrong == []
+    }
+}
+
+test "tokens of jose for JavaScript are accepted" {
+    provide { std.sys.SystemFs } {
+        let cases: Vec<JsCase> = std.json.decode(data("jose.json")?)?
+        assert cases.len() == 12
+        for c in cases {
+            let k = Key.from_jwk(c.jwk)?
+            let claims = verify_jwt(k, c.jws, Expect { issuer: .Some("https://js.example"), audience: .Some("api") }, 1_800_000_000)?
+            assert claims.sub == "ada"
+            assert claims.scopes() == ["a", "b"]
+            assert (try verify(k, "${c.jws[0..c.jws.len() - 6]}AAAAAA")) is .Err(_)
+        }
+    }
+}
+
+test "tokens for jose for JavaScript" {
+    provide { std.sys.SystemFs } {
+        let cases: Vec<JsCase> = std.json.decode(data("jose.json")?)?
+        for c in cases {
+            if c.alg.starts_with("RS") {
+                assert (try refused_signer(c.jwk)) is .Err(.BadKey { .. })
+                continue
+            }
+            let s = Signer.from_jwk(c.jwk)?
+            defer Signer.wipe(move s)
+            let token = sign(s, r#"{"iss":"https://blood.example","aud":"api","sub":"ada","exp":4000000000}"#)?
+            assert (try verify(s.verifier(), token)).is_ok()
+            let _ = dbg("token $token")
+        }
+    }
+}
+
+/// A signer that must not come to life.
+priv fn refused_signer(jwk: str, alg: Option<Alg> = .None) fails { Error } {
+    Signer.wipe(Signer.from_jwk(jwk, alg)?)
+}
