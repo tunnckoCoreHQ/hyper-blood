@@ -1,0 +1,172 @@
+/// What signs. A [[Signer]] is linear: the compiler refuses a program that drops one without
+/// [[Signer.wipe]].
+namespace hyper.jose
+
+priv linear enum Private {
+    Secret { bytes: std.crypto.Secret<Vec<u8>> },
+    Pair { key: tls.ServerKey },
+}
+
+/// A key that signs with one algorithm. Keep it for as long as the program signs: an RSA key
+/// proves its primes when it's made, and that is slow.
+pub linear struct Signer { priv public: Key, priv private: Private }
+
+impl std.Show for Signer {
+    fn show(x: Self, mut out: str) { out.push("Signer(${x.public.alg().name()})") }
+}
+
+pub fn Signer.alg(s: Signer) -> Alg { s.public.alg() }
+pub fn Signer.kid(s: Signer) -> str { s.public.kid() }
+
+/// The key that verifies what this signs. For `HS*` it holds the secret too.
+pub fn Signer.verifier(s: Signer) -> Key { s.public.clone() }
+
+pub fn Signer.wipe(move s: Signer) {
+    let Signer { public, private } = move s
+    public.wipe()
+    match private {
+        .Secret { bytes } => std.crypto.Secret.wipe(move bytes),
+        .Pair { key } => tls.ServerKey.wipe(move key),
+    }
+}
+
+/// Signs with a shared secret: `HS256`, `HS384` or `HS512`.
+pub fn Signer.secret(alg: Alg, secret: [u8], kid: str = "") -> Signer fails { Error } {
+    let public = Key.secret(alg, secret, kid)?
+    let bytes = std.slice.to_vec(secret)
+    Signer { public, private: .Secret { bytes: std.crypto.Secret.from_mut(mut bytes) } }
+}
+
+/// The private JWK of a key for `EdDSA`, `ES256` or `ES384`. An RSA key also needs its CRT members,
+/// and signs with `PS256`, `PS384` or `PS512`: `RS*` only verifies here, because Blood's RSA has no
+/// public way to sign with PKCS#1 v1.5.
+pub fn Signer.from_jwk(json: str, alg: Option<Alg> = .None) -> Signer fails { Error } {
+    let p = read_jwk(json, "sign")?
+    let chosen = jwk_alg(p, alg)?
+    let public = jwk_public(p, chosen)?
+    if p.kty is .Oct {
+        let secret = jwk_bytes(p, "k")?
+        return Signer { public, private: .Secret { bytes: std.crypto.Secret.from_mut(mut secret) } }
+    }
+    if p.kty is .Rsa && !is_pss(chosen) { fail bad_key("RS256, RS384 and RS512 cannot sign here, so use PS256 or ES256") }
+    let d = jwk_bytes(p, "d")?
+    defer std.crypto.Wipe.wipe_in_place(mut d)
+    let key: tls.ServerKey = match p.kty {
+        .Rsa => rsa_private(p, public, d.view_of())?,
+        .P384 => {
+            let scalar: [u8; 48] = [0; 48]
+            defer std.mem.volatile_zero(mut scalar)
+            if d.len() != 48 { fail bad_key("the private key has the wrong length") }
+            let _ = std.slice.copy_bytes(mut scalar[0..48], d.view_of())
+            tls.ServerKey.p384(scalar) catch { _ => fail bad_key("the private key is out of range") }
+        },
+        _ => {
+            let scalar: [u8; 32] = [0; 32]
+            defer std.mem.volatile_zero(mut scalar)
+            if d.len() != 32 { fail bad_key("the private key has the wrong length") }
+            let _ = std.slice.copy_bytes(mut scalar[0..32], d.view_of())
+            if p.kty is .Ed25519 {
+                tls.ServerKey.ed25519(scalar)
+            } else {
+                tls.ServerKey.p256(scalar) catch { _ => fail bad_key("the private key is out of range") }
+            }
+        },
+    }
+    let s = Signer { public, private: .Pair { key } }
+    if !s.fits() {
+        s.wipe()
+        fail bad_key("the public and the private part are of different keys")
+    }
+    s
+}
+
+/// Signs once and verifies it, so a JWK whose halves don't belong together never signs a token.
+priv fn Signer.fits(s: Signer) -> bool {
+    let r = try s.sign_bytes("hyper.jose")
+    if r is .Ok(sig) { s.public.verify_bytes("hyper.jose", sig.view_of()) } else { false }
+}
+
+priv fn rsa_private(p: Parsed, public: Key, d: [u8]) -> tls.ServerKey fails { Error } {
+    let (f, g, dp, dq, qi) = (jwk_bytes(p, "p")?, jwk_bytes(p, "q")?, jwk_bytes(p, "dp")?, jwk_bytes(p, "dq")?, jwk_bytes(p, "qi")?)
+    let made = try tls.ServerKey.rsa(
+        public.a.view_of(), public.b.view_of(), d, f.view_of(), g.view_of(), dp.view_of(), dq.view_of(), qi.view_of(),
+    )
+    std.crypto.Wipe.wipe_in_place(mut f)
+    std.crypto.Wipe.wipe_in_place(mut g)
+    std.crypto.Wipe.wipe_in_place(mut dp)
+    std.crypto.Wipe.wipe_in_place(mut dq)
+    std.crypto.Wipe.wipe_in_place(mut qi)
+    match move made {
+        .Ok(key) => key,
+        .Err(_) => fail bad_key("the parts of the RSA key do not fit together"),
+    }
+}
+
+/// The JOSE signature of `data`. PSS takes its salt from the digest, so the same data gives the
+/// same signature with every algorithm.
+pub fn Signer.sign_bytes(s: Signer, data: [u8]) -> Vec<u8> fails { Error } {
+    let alg = s.public.alg()
+    let hash = hash_of(alg)
+    let n = hash.len()
+    let digest: [u8; 64] = [0; 64]
+    match s.private {
+        .Secret { bytes } => {
+            tls.hmac_into(hash, bytes.expose_bytes(), data, mut digest[0..n])
+            std.slice.to_vec(digest[0..n])
+        },
+        .Pair { key } => match alg.kty() {
+            .Rsa => {
+                tls.hash_into(hash, data, mut digest[0..n])
+                let seed: [u8; 32] = [0; 32]
+                tls.hash_into(.Sha256, "hyper.jose pss salt", mut seed)
+                let salt = tls.rsa_pss_salt(seed, hash, digest[0..n])
+                tls.rsa_pss_sign(key, hash, digest[0..n], salt.view_of()) catch { _ => fail bad_key("the key cannot sign") }
+            },
+            .P256 | .P384 => {
+                let der = key.sign(data) catch { _ => fail bad_key("the key cannot sign") }
+                ecdsa_raw(der.view_of(), n) catch { _ => fail bad_key("the key cannot sign") }
+            },
+            _ => key.sign(data) catch { _ => fail bad_key("the key cannot sign") },
+        },
+    }
+}
+
+/// A new private JWK for `EdDSA`, `ES256` or `ES384`, with its thumbprint as `kid`. It is a secret:
+/// save it where secrets are, and load it with [[Signer.from_jwk]].
+pub fn generate_jwk(alg: Alg) -> str needs { std.sys.Random } fails { Error, std.os.Errno } {
+    match alg.kty() {
+        .Ed25519 => {
+            let seed = random_bytes(32)?
+            let public = Key.ed25519(std.crypto.ed25519_public_slice(seed.view_of()))?
+            private_jwk(public, mut seed)
+        },
+        .P256 => {
+            let d: [u8; 32] = [0; 32]
+            while !tls.p256_scalar_valid(d) { let _ = std.slice.copy_bytes(mut d[0..32], random_bytes(32)?.view_of()) }
+            let point: [u8; 65] = [0; 65]
+            tls.p256_public_into(d, mut point)
+            let bytes = std.slice.to_vec(d[0..32])
+            std.mem.volatile_zero(mut d)
+            private_jwk(Key.ec(alg, point[1..33], point[33..65])?, mut bytes)
+        },
+        .P384 => {
+            let d: [u8; 48] = [0; 48]
+            while !tls.p384_scalar_valid(d) { let _ = std.slice.copy_bytes(mut d[0..48], random_bytes(48)?.view_of()) }
+            let point: [u8; 97] = [0; 97]
+            tls.p384_public_into(d, mut point)
+            let bytes = std.slice.to_vec(d[0..48])
+            std.mem.volatile_zero(mut d)
+            private_jwk(Key.ec(alg, point[1..49], point[49..97])?, mut bytes)
+        },
+        _ => fail bad_key("only EdDSA, ES256 and ES384 keys are generated here"),
+    }
+}
+
+priv fn random_bytes(n: u64) -> Vec<u8> needs { std.sys.Random } fails { std.os.Errno } { std.sys.Random.bytes(n)? }
+
+priv fn private_jwk(public: Key, mut d: Vec<u8>) -> str {
+    let core = key_core(public)
+    let out = "${core[0..core.len() - 1]},\"d\":\"${b64(d.view_of())}\",\"use\":\"sig\",\"alg\":\"${public.alg().name()}\",\"kid\":\"${public.thumbprint()}\"}"
+    std.crypto.Wipe.wipe_in_place(mut d)
+    out
+}

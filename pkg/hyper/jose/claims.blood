@@ -1,0 +1,159 @@
+/// The claims of a JWT (RFC 7519), checked with the advice of RFC 8725.
+namespace hyper.jose
+
+/// The registered claims. `json` has all of them.
+@derive(Eq, Show)
+pub struct Claims {
+    pub iss: str = "",
+    pub sub: str = "",
+    pub aud: Vec<str> = [],
+    /// Seconds since 1970, like `nbf` and `iat`. A fraction is cut off.
+    pub exp: Option<i64> = .None,
+    pub nbf: Option<i64> = .None,
+    pub iat: Option<i64> = .None,
+    pub jti: str = "",
+    /// The object as it was signed.
+    pub json: str = "{}",
+}
+
+/// What a token must say. `issuer` and `audience` have no default, so leaving one out is a
+/// decision in the code: write `.None`.
+pub struct Expect {
+    pub issuer: Option<str>,
+    /// Who we are. With `.None`, a token that names any audience is refused (RFC 7519 §4.1.3).
+    pub audience: Option<str>,
+    pub subject: Option<str> = .None,
+    /// The `typ` of the header. With `""`, a token may say `JWT`, `at+jwt` or nothing, so a logout
+    /// token or a DPoP proof never passes for an access token.
+    pub typ: str = "",
+    /// How far two clocks may be apart, in seconds.
+    pub leeway: u32 = 30,
+    /// Off only for a token that is meant to live forever.
+    pub require_exp: bool = true,
+    /// The most seconds since `iat`, which the token then needs.
+    pub max_age: Option<u32> = .None,
+    /// More claims that must be there.
+    pub required: Vec<str> = [],
+}
+
+/// Checks the signature with `k`, and then the claims at `now`, in seconds since 1970.
+pub fn verify_jwt(k: Key, token: str, want: Expect, now: i64) -> Claims fails { Error } {
+    verify(k, token)?.claims(want, now)?
+}
+
+/// [[verify_jwt]] with the key of the set that fits the token.
+pub fn KeySet.verify_jwt(s: KeySet, token: str, want: Expect, now: i64) -> Claims fails { Error } {
+    s.verify(token)?.claims(want, now)?
+}
+
+/// Seconds since 1970, for the `now` of the checks.
+pub fn now() -> i64 needs { std.sys.Clock } { std.i64.div_floor(std.sys.Clock.wall().ns, 1_000_000_000) }
+
+/// The claims of a verified token, when they are what `want` asks for.
+pub fn Jws.claims(j: Jws, want: Expect, now: i64) -> Claims fails { Error } {
+    if !typ_fits(j.header.typ, want.typ) { fail .BadType }
+    let ms = members(j.payload.view_of(), 256)?
+    let c = read_claims(ms, j.payload.view_of())?
+    for name in want.required {
+        if find(ms, name) is .None { fail .MissingClaim { claim: name.clone() } }
+    }
+
+    if want.issuer is .Some(iss) {
+        if find(ms, "iss") is .None { fail .MissingClaim { claim: "iss" } }
+        if c.iss != iss { fail .BadIssuer }
+    }
+    match want.audience {
+        .Some(aud) => {
+            if find(ms, "aud") is .None { fail .MissingClaim { claim: "aud" } }
+            if !c.aud.contains(aud) { fail .BadAudience }
+        },
+        .None => if find(ms, "aud") is .Some(_) { fail .BadAudience },
+    }
+    if want.subject is .Some(sub) {
+        if c.sub != sub { fail .BadSubject }
+    }
+
+    let slack = want.leeway.to_i64()
+    if c.exp is .None && want.require_exp { fail .MissingClaim { claim: "exp" } }
+    if c.exp is .Some(exp) && now - slack >= exp { fail .Expired }
+    if c.nbf is .Some(nbf) && now + slack < nbf { fail .NotYetValid }
+    if c.iat is .Some(iat) && now + slack < iat { fail .NotYetValid }
+    if want.max_age is .Some(most) {
+        let .Some(iat) = c.iat else { fail .MissingClaim { claim: "iat" } }
+        if now - slack - most.to_i64() > iat { fail .Expired }
+    }
+    c
+}
+
+priv fn typ_fits(typ: str, want: str) -> bool {
+    let said = short_typ(typ)
+    if want.is_empty() { return said.is_empty() || said == "jwt" || said == "at+jwt" }
+    said == short_typ(want)
+}
+
+/// A media type without its `application/`, in lower case (RFC 7515 §4.1.9).
+priv fn short_typ(typ: str) -> str {
+    let low = std.text.ascii_lower_str(typ)
+    let prefix = "application/"
+    if low.starts_with(prefix) { "${low[prefix.len()..low.len()]}" } else { low }
+}
+
+priv fn read_claims(ms: Vec<Member>, json: [u8]) -> Claims fails { Error } {
+    Claims {
+        iss: claim_text(ms, "iss")?,
+        sub: claim_text(ms, "sub")?,
+        aud: claim_texts(ms, "aud")?,
+        exp: claim_time(ms, "exp")?,
+        nbf: claim_time(ms, "nbf")?,
+        iat: claim_time(ms, "iat")?,
+        jti: claim_text(ms, "jti")?,
+        json: std.bytes.to_str(json) catch { std.Malformed { .. } => fail .Malformed },
+    }
+}
+
+priv fn claim_text(ms: Vec<Member>, name: str) -> str fails { Error } {
+    let .Some(m) = find(ms, name) else { return "" }
+    let .Some(s) = m.text() else { fail .BadClaim { claim: name.clone() } }
+    s
+}
+
+/// One string, or an array of them.
+priv fn claim_texts(ms: Vec<Member>, name: str) -> Vec<str> fails { Error } {
+    let .Some(m) = find(ms, name) else { return [] }
+    if m.text() is .Some(one) { return [one] }
+    std.json.decode<Vec<str>>(m.raw) catch { std.json.Bad { .. } => fail .BadClaim { claim: name.clone() } }
+}
+
+/// A NumericDate. The limit keeps every sum with a leeway far from an overflow.
+priv fn claim_time(ms: Vec<Member>, name: str) -> Option<i64> fails { Error } {
+    let .Some(m) = find(ms, name) else { return .None }
+    if !(m.kind is .Number) { fail .BadClaim { claim: name.clone() } }
+    let n = std.json.decode<f64>(m.raw) catch { std.json.Bad { .. } => fail .BadClaim { claim: name.clone() } }
+    if !(n >= 0.0 && n <= 1.0e12) { fail .BadClaim { claim: name.clone() } }
+    .Some(n.to_i64())
+}
+
+/// A string claim, for a name that [[Claims]] has no field for.
+pub fn Claims.text(c: Claims, name: str) -> Option<str> {
+    let r = try members(c.json, 256)
+    let .Ok(ms) = r else { return .None }
+    let .Some(m) = find(ms, name) else { return .None }
+    m.text()
+}
+
+/// The scopes: `scope` with spaces between them (RFC 8693 §4.2), or `scp`, which some issuers write
+/// as an array.
+pub fn Claims.scopes(c: Claims) -> Vec<str> {
+    let r = try members(c.json, 256)
+    let .Ok(ms) = r else { return [] }
+    let out: Vec<str> = []
+    for name in ["scope", "scp"] {
+        let list = claim_texts(ms, name) ?? []
+        for text in list {
+            for one in text.split(" ") {
+                if !one.is_empty() && !out.contains(one) { out.push(one.clone()) }
+            }
+        }
+    }
+    out
+}

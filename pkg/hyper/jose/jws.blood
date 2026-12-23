@@ -1,0 +1,83 @@
+/// Compact JWS (RFC 7515): [[sign]], [[verify]], and [[peek]] for what isn't verified yet.
+namespace hyper.jose
+
+/// The most bytes of a token.
+pub const MAX_TOKEN_BYTES: u64 = 16_384
+
+@derive(Eq, Show)
+pub struct Header {
+    pub alg: Alg,
+    pub typ: str = "",
+    pub kid: str = "",
+    /// The key that the token itself brings, as JSON. It proves nothing: only a protocol such as
+    /// DPoP, which compares its thumbprint, may use it.
+    pub jwk: str = "",
+}
+
+/// A token whose signature is right. Its claims aren't checked yet.
+pub struct Jws { pub header: Header, pub payload: Vec<u8> }
+
+/// Signs `payload`, most often the JSON of the claims, into a compact token. `typ` keeps the token
+/// types of one issuer apart: `at+jwt` for an access token.
+pub fn sign(s: Signer, payload: [u8], typ: str = "JWT") -> str fails { Error } {
+    let header = "{\"alg\":\"${s.alg().name()}\""
+    if !typ.is_empty() { header.push(",\"typ\":${std.json.encode(typ)}") }
+    if !s.kid().is_empty() { header.push(",\"kid\":${std.json.encode(s.kid())}") }
+    header.push("}")
+    let out = "${b64(header)}.${b64(payload)}"
+    let sig = s.sign_bytes(out)?
+    out.push(".")
+    out.push(b64(sig.view_of()))
+    out
+}
+
+priv struct Parts { header: Header, dot: u64, signed: u64 }
+
+priv fn split(token: [u8]) -> Parts fails { Error } {
+    if token.len() > MAX_TOKEN_BYTES { fail .TooLarge }
+    let dots: Vec<u64> = []
+    for i in 0..token.len() {
+        if token[i] == '.' {
+            if dots.len() == 2 { fail .Malformed }
+            dots.push(i)
+        }
+    }
+    if dots.len() != 2 || dots[0] == 0 || dots[1] + 1 == token.len() { fail .Malformed }
+    let header = read_header(unb64(token[0..dots[0]])?.view_of())?
+    Parts { header, dot: dots[0], signed: dots[1] }
+}
+
+priv fn read_header(json: [u8]) -> Header fails { Error } {
+    let ms = members(json, 32)?
+    for name in ["crit", "b64", "zip", "enc"] {
+        if find(ms, name) is .Some(_) { fail .CriticalHeader }
+    }
+    let .Some(alg) = Alg.parse(text_or_empty(ms, "alg")?) else { fail .UnsupportedAlg }
+    let jwk: str = ""
+    if find(ms, "jwk") is .Some(m) { jwk = m.raw.clone() }
+    Header { alg, typ: text_or_empty(ms, "typ")?, kid: text_or_empty(ms, "kid")?, jwk }
+}
+
+/// The header of a token that nobody verified. Use it to find a key and for nothing else.
+pub fn peek(token: str) -> Header fails { Error } { split(token)?.header }
+
+/// Checks the signature of a compact token with one key.
+pub fn verify(k: Key, token: str) -> Jws fails { Error } {
+    let p = split(token)?
+    verify_parts(k, token, move p)?
+}
+
+/// Checks the signature with the key of the set that fits the token.
+pub fn KeySet.verify(s: KeySet, token: str) -> Jws fails { Error } {
+    let p = split(token)?
+    let .Some(k) = s.pick(p.header.alg, p.header.kid) else { fail .UnknownKey }
+    verify_parts(k, token, move p)?
+}
+
+priv fn verify_parts(k: Key, token: [u8], move p: Parts) -> Jws fails { Error } {
+    if p.header.alg != k.alg() { fail .WrongAlg }
+    let sig = unb64(token[p.signed + 1..token.len()])?
+    if !k.verify_bytes(token[0..p.signed], sig.view_of()) { fail .BadSignature }
+    let payload = unb64(token[p.dot + 1..p.signed])?
+    Jws { header: p.header, payload }
+}

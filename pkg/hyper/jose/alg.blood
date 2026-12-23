@@ -1,0 +1,194 @@
+/// `hyper.jose`: signed JSON (JWS, JWK, JWKS, JWT) over the unaudited primitives of `std.crypto`
+/// and `pkg/tls`. A key is bound to one algorithm when it's made, so the header of a token can
+/// never choose how a key is used.
+namespace hyper.jose
+
+/// A signature algorithm of RFC 7518 and RFC 8037. `none` has no value here.
+@derive(Copy, Eq, Show)
+pub enum Alg { HS256, HS384, HS512, RS256, RS384, RS512, PS256, PS384, PS512, ES256, ES384, EdDSA }
+
+pub const ALGS: [Alg; 12] = [.HS256, .HS384, .HS512, .RS256, .RS384, .RS512, .PS256, .PS384, .PS512, .ES256, .ES384, .EdDSA]
+
+pub fn Alg.name(a: Alg) -> str {
+    match a {
+        .HS256 => "HS256", .HS384 => "HS384", .HS512 => "HS512",
+        .RS256 => "RS256", .RS384 => "RS384", .RS512 => "RS512",
+        .PS256 => "PS256", .PS384 => "PS384", .PS512 => "PS512",
+        .ES256 => "ES256", .ES384 => "ES384", .EdDSA => "EdDSA",
+    }
+}
+
+/// The algorithm with this name, letter case included. `Ed25519` is the RFC 9864 name of `EdDSA`.
+pub fn Alg.parse(name: str) -> Option<Alg> {
+    if name == "Ed25519" { return .Some(.EdDSA) }
+    for a in ALGS {
+        if a.name() == name { return .Some(a) }
+    }
+    .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum Kty { Oct, Rsa, P256, P384, Ed25519 }
+
+pub fn Alg.kty(a: Alg) -> Kty {
+    match a {
+        .HS256 | .HS384 | .HS512 => .Oct,
+        .RS256 | .RS384 | .RS512 | .PS256 | .PS384 | .PS512 => .Rsa,
+        .ES256 => .P256,
+        .ES384 => .P384,
+        .EdDSA => .Ed25519,
+    }
+}
+
+/// Whether the key that verifies is also the key that signs.
+pub fn Alg.is_symmetric(a: Alg) -> bool { a.kty() is .Oct }
+
+priv fn is_pss(a: Alg) -> bool { a is .PS256 | .PS384 | .PS512 }
+
+/// EdDSA hashes by itself, and never asks.
+priv fn hash_of(a: Alg) -> tls.HashAlg {
+    match a {
+        .HS384 | .RS384 | .PS384 | .ES384 => .Sha384,
+        .HS512 | .RS512 | .PS512 => .Sha512,
+        _ => .Sha256,
+    }
+}
+
+/// Why a key or a token is refused.
+@derive(Eq, Show)
+pub enum Error {
+    /// Not three segments of strict base64url, or a header or claims that aren't one JSON object
+    /// with unique names.
+    Malformed,
+    TooLarge,
+    /// `none`, or a name that isn't known here.
+    UnsupportedAlg,
+    /// The token names another algorithm than the one of the key.
+    WrongAlg,
+    /// The header has `crit`, `b64`, `zip` or `enc`, which change what a signature means.
+    CriticalHeader,
+    /// The key isn't usable. `why` never holds key material.
+    BadKey { why: str },
+    /// No key of the set fits the token.
+    UnknownKey,
+    BadSignature,
+    Expired,
+    NotYetValid,
+    BadIssuer,
+    BadAudience,
+    BadSubject,
+    BadType,
+    MissingClaim { claim: str },
+    /// A claim has the wrong JSON type.
+    BadClaim { claim: str },
+    /// The keys can't be fetched, so the token can't be judged either way.
+    Unavailable,
+}
+
+/// The stable name for programs.
+pub fn Error.code(e: Error) -> str {
+    match e {
+        .Malformed => "malformed_token",
+        .TooLarge => "token_too_large",
+        .UnsupportedAlg | .WrongAlg => "alg_not_allowed",
+        .CriticalHeader => "unsupported_header",
+        .BadKey { .. } => "bad_key",
+        .UnknownKey => "unknown_key",
+        .BadSignature => "bad_signature",
+        .Expired => "token_expired",
+        .NotYetValid => "token_not_yet_valid",
+        .BadIssuer => "bad_issuer",
+        .BadAudience => "bad_audience",
+        .BadSubject => "bad_subject",
+        .BadType => "bad_token_type",
+        .MissingClaim { .. } => "missing_claim",
+        .BadClaim { .. } => "bad_claim",
+        .Unavailable => "keys_unavailable",
+    }
+}
+
+/// A sentence for the caller, without anything that the caller sent.
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .Malformed => "The token is malformed.",
+        .TooLarge => "The token is too large.",
+        .UnsupportedAlg | .WrongAlg => "The token uses an algorithm that is not accepted.",
+        .CriticalHeader => "The token has a header that is not supported.",
+        .BadKey { why } => "The key is not usable: $why.",
+        .UnknownKey => "The token is signed with an unknown key.",
+        .BadSignature => "The signature of the token is wrong.",
+        .Expired => "The token has expired.",
+        .NotYetValid => "The token is not valid yet.",
+        .BadIssuer => "The token comes from another issuer.",
+        .BadAudience => "The token is for another audience.",
+        .BadSubject => "The token is for another subject.",
+        .BadType => "The token is of another type.",
+        .MissingClaim { claim } => "The token has no $claim.",
+        .BadClaim { claim } => "The claim $claim of the token has the wrong type.",
+        .Unavailable => "The signing keys are not available.",
+    }
+}
+
+pub fn b64(data: [u8]) -> str { std.enc.base64_str(data, .UrlNoPad) }
+
+/// Strict: no padding, no white space, no bits set past the end.
+pub fn unb64(text: [u8]) -> Vec<u8> fails { Error } {
+    std.enc.base64_decode_vec(text, .UrlNoPad) catch { std.Malformed { .. } => fail .Malformed }
+}
+
+/// One member of a JSON object.
+pub struct Member {
+    pub name: str,
+    pub kind: std.json.Kind,
+    /// The value as it's written.
+    pub raw: str,
+}
+
+/// The string that a member holds, or nothing for another JSON type.
+pub fn Member.text(m: Member) -> Option<str> {
+    if !(m.kind is .Str) { return .None }
+    let p = std.json.Pull.with_surrogates(m.raw, .Reject)
+    let r = try p.read_str()
+    r.ok()
+}
+
+/// The members of one strict JSON object. A name that comes twice is refused, because two readers
+/// could each take a different one.
+pub fn members(json: [u8], max: u64) -> Vec<Member> fails { Error } {
+    try { read_members(json, max)? } catch {
+        std.json.Bad { .. } | std.Malformed { .. } => fail .Malformed,
+        _ => ?
+    }
+}
+
+priv fn read_members(json: [u8], max: u64) -> Vec<Member> fails { Error, std.json.Bad, std.Malformed } {
+    let out: Vec<Member> = []
+    let p = std.json.Pull.with_surrogates(json, .Reject)
+    p.enter_object()?
+    while p.next_field_key()? is .Some(key) {
+        if out.len() >= max { fail .TooLarge }
+        let name = std.json.key_str(key)?
+        for m in out {
+            if m.name == name { fail .Malformed }
+        }
+        let kind = p.peek_kind()?
+        let raw = std.bytes.to_str(p.read_raw()?)?
+        out.push(Member { name, kind, raw })
+    }
+    if !p.at_end() { fail .Malformed }
+    out
+}
+
+priv fn find(ms: Vec<Member>, name: str) -> Option<view Member> {
+    for i in 0..ms.len() {
+        if ms[i].name == name { return ms.get_view(i) }
+    }
+    .None
+}
+
+/// The string member `name`, `""` when it's absent. Another JSON type is refused.
+priv fn text_or_empty(ms: Vec<Member>, name: str) -> str fails { Error } {
+    let .Some(m) = find(ms, name) else { return "" }
+    let .Some(s) = m.text() else { fail .Malformed }
+    s
+}
