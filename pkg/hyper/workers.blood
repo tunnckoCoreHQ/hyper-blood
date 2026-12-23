@@ -1,0 +1,132 @@
+/// Runs the operations on threads of their own, so that a slow one holds up nobody.
+///
+/// One thread, the reactor, reads and writes every socket. It gives each request to a worker, and
+/// the workers call the app at the same time. That is why [[App]] is a `shareable service`. A route
+/// with `stream: true` stays on the reactor, because only the reactor can keep an answer open.
+namespace hyper
+
+/// The first of the routes that take every path that no other route has, one for each method. A
+/// plugin can answer such a path, and it may be slow. [[route_id]] ends below `1 << 31`.
+const WK_REST: u32 = 0xffff_fff0
+const WK_METHODS: [http.Method; 9] = [.Get, .Head, .Post, .Put, .Delete, .Patch, .Options, .Trace, .Query]
+
+/// The policy for a route that a plugin adds by itself in `routes`, so that a worker answers it. A
+/// `max_body` of 0 leaves the limit of the server.
+pub fn worker_route(max_body: u64 = 0) -> http.RoutePolicy {
+    http.RoutePolicy { max_body: if max_body == 0 { .None } else { .Some(max_body) }, body_plan: .Worker {} }
+}
+
+/// The address behind each connection. The reactor asks for it when the first request of a
+/// connection arrives, because later it may work on many sockets before it answers one of them.
+priv shareable service WkPeers {
+    fn arrived(id: http.ConnId)
+    fn of(id: http.ConnId) -> str
+}
+
+priv struct WkPeer { conn: http.ConnId, ip: str }
+
+/// One entry for each place that a connection can take, so `max_conns` limits it.
+priv fn wk_no_peers() -> std.sync.Shared<std.sync.Mutex<Map<u32, WkPeer>>> { std.sync.Shared.new_mutex<Map<u32, WkPeer>>(Map.new()) }
+
+priv layer WkPeersLive: WkPeers needs { App } {
+    let known: std.sync.Shared<std.sync.Mutex<Map<u32, WkPeer>>> = wk_no_peers()
+
+    fn arrived(id: http.ConnId) {
+        let seen: bool = std.sync.Shared.with_mutex(known, { k => match k.get_view(id.slot) { .Some(p) => p.conn == id, .None => false } })
+        if seen { return }
+        let ip = App.peer()
+        std.sync.Shared.with_mutex(known, { mut k => k.insert(id.slot, WkPeer { conn: id, ip }) })
+    }
+    fn of(id: http.ConnId) -> str {
+        std.sync.Shared.with_mutex(known, { k => match k.get_view(id.slot) { .Some(p) if p.conn == id => p.ip.clone(), _ => "" } })
+    }
+}
+
+/// The side of the reactor. It gives the paths without a route to the workers too, and it notes who connected.
+priv layer WkFront: http.Exchange needs { http.Exchange, App, WkPeers } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.Exchange.routes(mut b)?
+        for i in 0..WK_METHODS.len() {
+            // An app that has a route for every path itself keeps it.
+            let trial = http.RouterBuilder.new()
+            App.routes(mut trial)?
+            wk_add_rest(mut trial, i)?
+            if (try trial.compile()) is .Ok(_) { wk_add_rest(mut b, i)? }
+        }
+    }
+
+    fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        WkPeers.arrived(meta.conn_id)
+        http.Exchange.check_head(meta, req)
+    }
+    ..
+}
+
+priv fn wk_add_rest(mut b: http.RouterBuilder, method: u64) fails { http.RouteConflict } {
+    b.add_with_plan(WK_METHODS[method], "/*hyper_rest", WK_REST + method.to_u32(), .Worker {})?
+}
+
+priv fn wk_router() -> http.Router needs { App } fails { http.RouteConflict } {
+    let b = http.RouterBuilder.new()
+    App.routes(mut b)?
+    b.compile()?
+}
+
+/// The side of the workers.
+priv layer WkHandler: http.WorkerHandler needs { App, WkPeers } fails { http.RouteConflict } {
+    /// The routes without the ones of [[WkFront]], which know `404` from `405`.
+    let own: http.Router = wk_router()?
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if meta.route_id >= WK_REST && meta.route_id != http.NO_ROUTE { wk_unmatch(own, mut req) }
+        let c = Ctx.new(std.mem.replace(mut req, http.Request.from_wire(req.wire(), std.bytes.Bytes.new())))
+        c.peer = WkPeers.of(meta.conn_id)
+        let answer = hyper.internal.answer(mut c)
+
+        let open: bool = match c.live { .None => false, .Events { topics, .. } => !topics.is_empty(), _ => true }
+        let Ctx { req: back, .. } = move c
+        req = move back
+        if open && (answer.status == 200 || answer.status == 101) {
+            return .Reply(problem(500, "stream_not_declared", "This answer stays open, but its route does not say so.", "Write `stream: true` on the route."))
+        }
+        .Reply(answer)
+    }
+}
+
+/// Makes `req` what it is on a server without the routes of [[WkFront]].
+priv fn wk_unmatch(own: http.Router, mut req: http.Request) {
+    let spans: [http.ParamSpan; 16] = [http.ParamSpan { off: 0, len: 0 }; 16]
+    let (status, allow): (u16, str) = match own.match_bytes(req.method(), req.path(), mut spans) {
+        .WrongMethod { allow } => (405, allow.to_owned()),
+        _ => (404, ""),
+    }
+    req.route_id = http.NO_ROUTE
+    req.match_status = status
+    req.allow = move allow
+    req.param_count = 0
+    req.pattern = ""
+}
+
+/// Serves with `options.workers` threads for the operations beside this one.
+priv fn wk_serve(options: Serve, signals: std.sys.SignalWatcher) needs { App, http.Exchange, http.SseHub, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
+    provide { WkPeersLive, WkFront, WkHandler } {
+        let workers = std.num.min<u64>(options.workers, http.WorkerPool.max_workers())
+        let pool = try { http.WorkerPool.new(http.WorkerConfig {
+            workers,
+            offload: http.OffloadOptions { max_in_flight: workers.saturating_add(options.queue), retry_after_secs: .Some(1) },
+        })? } catch {
+            http.WorkerLimitExceeded { requested, limit } => fail std.sys.io(.Invalid, "$requested workers, but this machine allows $limit"),
+        }
+        defer pool.release()
+        scope {
+            let crew = fork { pool.run() }
+            try {
+                provide { http.WorkerLane.FromPool(pool) } { sv_listen(options, signals)? }
+            } catch {
+                e => { pool.close(); crew.join_ok(); fail e },
+            }
+            pool.close()
+            crew.join_ok()
+        }
+    }
+}

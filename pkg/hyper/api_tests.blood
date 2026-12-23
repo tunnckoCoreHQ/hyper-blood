@@ -27,7 +27,7 @@ struct ShopClosed { why: str }
 
 @derive(Api)
 @hyper.api(prefix: "/v1", title: "Shop", version: "1.2.3", tags: "shop")
-service Shop {
+shareable service Shop {
     /// One item.
     ///
     /// With its price.
@@ -90,7 +90,7 @@ layer ShopLive: Shop {
 }
 
 @derive(Api)
-service Health { @hyper.get(path: "/health") fn health() -> str }
+shareable service Health { @hyper.get(path: "/health") fn health() -> str }
 layer HealthLive: Health { fn health() -> str { "ok" } }
 
 /// A plugin that knows every caller by a header.

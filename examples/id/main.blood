@@ -12,7 +12,7 @@ const APP: str = "http://localhost:8080"
 
 @derive(hyper.Api)
 @hyper.api(title: "Notes", version: "1.0.0")
-pub service Notes {
+pub shareable service Notes {
     /// Who the token is for.
     @hyper.get(path: "/api/me", scopes: "notes")
     fn me(who: hyper.Principal) -> str

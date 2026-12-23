@@ -36,7 +36,7 @@ struct Animal {
 
 @derive(hyper.Api)
 @hyper.api(prefix: "/zoo")
-service Zoo {
+shareable service Zoo {
     @hyper.post(path: "/animals")
     fn add(animal: Animal) -> Animal
     @hyper.put(path: "/batch")

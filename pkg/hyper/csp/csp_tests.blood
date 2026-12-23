@@ -1,7 +1,7 @@
 namespace hyper.csp
 
 @derive(hyper.Api)
-priv service Page {
+priv shareable service Page {
     @hyper.get(path: "/")
     fn index(mut c: hyper.Ctx) -> str
 }

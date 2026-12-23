@@ -1,7 +1,7 @@
 namespace hyper
 
 @derive(Api)
-service News {
+shareable service News {
     @hyper.get(path: "/news", stream: true) fn news(mut c: Ctx) -> http.Response
     @hyper.get(path: "/count", stream: true) fn count(mut c: Ctx, to: u64) -> http.Response
     @hyper.get(path: "/full", stream: true) fn full(mut c: Ctx) -> http.Response

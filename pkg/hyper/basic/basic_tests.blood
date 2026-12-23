@@ -1,7 +1,7 @@
 namespace hyper.basic
 
 @derive(hyper.Api)
-service Office {
+shareable service Office {
     @hyper.get(path: "/me", auth: true)
     fn me(who: hyper.Principal) -> str
     @hyper.post(path: "/pay", scopes: "admin")

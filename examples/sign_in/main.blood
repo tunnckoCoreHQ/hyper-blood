@@ -14,7 +14,7 @@ pub enum LoginError {
 
 @derive(hyper.Api)
 @hyper.api(title: "Sign-in", version: "1.0.0")
-pub service Site {
+pub shareable service Site {
     /// A page with a form, which works without scripts.
     @hyper.get(path: "/", hidden: true)
     fn home(c: hyper.Ctx) -> http.Response

@@ -32,7 +32,7 @@ enum BookError {
 
 @derive(hyper.Api)
 @hyper.api(title: "Books", version: "1.2.0", description: "Every book.\nAnd more.")
-service Books {
+shareable service Books {
     /// One book.
     ///
     /// With its stars.

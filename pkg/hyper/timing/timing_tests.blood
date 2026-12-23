@@ -1,7 +1,7 @@
 namespace hyper.timing
 
 @derive(hyper.Api)
-priv service Slow {
+priv shareable service Slow {
     @hyper.get(path: "/")
     fn index(mut c: hyper.Ctx) -> str
 }

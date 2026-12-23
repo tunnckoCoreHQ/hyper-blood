@@ -5,12 +5,12 @@ description: Operations, parameters, schemas, failures and plugins
 
 # Define an API
 
-An API is a service with a route on each operation. A layer answers the operations, and `Todos.App` serves them.
+An API is a service with a route on each operation. A layer answers the operations, and `Todos.App` serves them. The service is `shareable`, because a server can run [two operations at the same moment](server.md#slow-operations).
 
 ```rust
 @derive(hyper.Api)
 @hyper.api(prefix: "/v1", title: "Todos", version: "1.0.0")
-pub service Todos {
+pub shareable service Todos {
     /// One todo.
     @hyper.get(path: "/todos/{id}")
     @hyper.docs(id: "The id of the todo.")
@@ -129,6 +129,8 @@ layer Timing: hyper.App needs { hyper.App } {
     ..
 }
 ```
+
+A plugin with a path of its own adds it in `routes` with the policy `hyper.worker_route()`. Without that policy the path runs on the thread of the sockets, and a slow answer [holds up everybody](server.md#slow-operations).
 
 A plugin reads free keys of an operation, such as `@hyper.meta(cache: 60)`, with `Endpoint.meta_of`.
 

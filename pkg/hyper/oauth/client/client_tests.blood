@@ -4,7 +4,7 @@ priv const ISS: str = "https://id.example"
 priv const OTHER: str = "https://evil.example"
 
 @derive(hyper.Api)
-priv service Site {
+priv shareable service Site {
     @hyper.get(path: "/me", auth: true)
     fn me(who: hyper.Principal) -> str
     @hyper.get(path: "/token")

@@ -58,7 +58,7 @@ pub enum Page {
     Refused { error: str, detail: str, status: u16 },
 }
 
-pub service Accounts {
+pub shareable service Accounts {
     /// Who is signed in, from the session of the app.
     fn signed_in(mut c: hyper.Ctx) -> Option<Login>
     /// Shows the sign-in page or goes to it. After the sign-in, the browser goes to `ask.return_to`.

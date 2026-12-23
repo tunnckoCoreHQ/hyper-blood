@@ -1,7 +1,7 @@
 namespace hyper.webhook
 
 @derive(hyper.Api)
-service Hooks {
+shareable service Hooks {
     @hyper.post(path: "/hooks/github", auth: true)
     @hyper.meta(webhook: "github")
     @hyper.raw_body(data)
