@@ -16,6 +16,16 @@ A request with two kinds of client credentials is refused, as RFC 6749 section 2
 
 The audience of an assertion is the issuer and not the token endpoint. With the endpoint, a provider that lies about its address could use the assertion at another one.
 
+## Strangers write under a word of their own
+
+[[pkg/hyper/store/memory.blood]] drops entries by kind when it is full, and the kind is the first word of a key. A lost entry can open something: a session that the provider ended, or a proof that was used.
+
+- `oauth-open` holds what anybody can start: sign-ins on their way, tickets, pushed requests and device codes.
+- `oauth-count` holds the limits, and `oauth-client` the clients that registered themselves.
+- `oauth-ended` holds the ends of sessions. `oauth-used` holds the tokens that work once.
+- `oauth-dpop` holds the used proofs. A stranger can write them too, because the proof is checked before the token.
+- `oauth` holds the grants and the consents.
+
 ## The hash for EdDSA
 
 OpenID Connect names no hash for the `at_hash` of an `EdDSA` token. [[pkg/hyper/oauth/pkce.blood]] uses SHA-512, the hash inside Ed25519, as other implementations do.

@@ -28,6 +28,8 @@ The first two values of `Tokens.Jwt` are the issuer and the audience. A token mu
 
 Some providers write the type `JWT` into their access tokens. For them, the third value is `true`. The API then checks only the issuer, the audience, the times and `sub`.
 
+The caller is `sub`. A client that acts for itself has its own id there, and an account can have the same name. So when `sub` is the `client_id`, the caller is `client:` and the id.
+
 ## Tokens of any form
 
 `Tokens.Introspect` asks the provider about each token (RFC 7662). A revoked token stops at once, and each request with a token costs one request to the provider.

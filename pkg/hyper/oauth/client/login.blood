@@ -33,9 +33,11 @@ struct Kept {
     expires: i64 = 0,
 }
 
-priv fn flow_key(state: str) -> str { "oauth:flow:${hyper.oauth.digest(state)}" }
-priv fn sid_key(c: Client, sid: str) -> str { "oauth:ended:${c.name}:sid:${hyper.oauth.digest(sid)}" }
-priv fn sub_key(c: Client, sub: str) -> str { "oauth:ended:${c.name}:sub:${hyper.oauth.digest(sub)}" }
+// A full store in memory drops the kind of key that holds the most, and the kind is the word before the
+// first `:`. What a stranger can write has a word of its own, so it never drops what ends a session.
+priv fn flow_key(state: str) -> str { "oauth-open:flow:${hyper.oauth.digest(state)}" }
+priv fn sid_key(c: Client, sid: str) -> str { "oauth-ended:${c.name}:sid:${hyper.oauth.digest(sid)}" }
+priv fn sub_key(c: Client, sub: str) -> str { "oauth-ended:${c.name}:sub:${hyper.oauth.digest(sub)}" }
 
 priv fn no_store(e: hyper.store.Unavailable) -> Error { unavailable("the store: ${e.why}") }
 
@@ -335,9 +337,12 @@ priv fn backchannel(c: Client, m: hyper.oauth.Metadata, keys: std.sync.Shared<st
 
     let sid = claims.text("sid") ?? ""
     try {
-        if !hyper.store.Store.add("oauth:logout:${c.name}:${hyper.oauth.digest(claims.jti)}", "1", 1_800_000)? { fail bad_token("the logout token was used before") }
+        let used = "oauth-used:logout:${c.name}:${hyper.oauth.digest(claims.jti)}"
+        if hyper.store.Store.get(used)?.is_some() { fail bad_token("the logout token was used before") }
         let key = if sid.is_empty() { sub_key(c, claims.sub) } else { sid_key(c, sid) }
         hyper.store.Store.set(key, "${now_ms()}", ENDED_MS)?
+        // Last, so that the provider can send the token again when the store failed in between.
+        let _ = hyper.store.Store.add(used, "1", 1_800_000)?
     } catch { hyper.store.Unavailable { why } => fail unavailable("the store: $why"), e => fail e }
     http.Response.no_content().with_header("Cache-Control", "no-store")
 }

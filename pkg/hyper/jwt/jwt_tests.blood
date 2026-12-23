@@ -116,3 +116,10 @@ test "the spec says how callers sign in, and every failure that the plugin answe
         assert text_of(ask(.Get, "/me", "Bearer a.b.c")).contains("\"invalid_token\"")
     }
 }
+
+test "a token that belongs to a key is no bearer token" {
+    provide { std.sys.Clock.Fixed, hyper.jose.Keys.Fixed(keys()?), Notes.Live, Notes.App, Bearer(options()) } {
+        let r = ask(.Get, "/me", "Bearer ${token("{\"sub\":\"ada\",\"exp\":60,\"cnf\":{\"jkt\":\"x\"}}")?}")
+        assert r.status == 401 && challenge_of(r).contains("invalid_token")
+    }
+}

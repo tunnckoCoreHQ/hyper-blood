@@ -21,8 +21,8 @@ priv struct Device {
     grant: Option<Grant> = .None,
 }
 
-priv fn device_key(id: str) -> str { "oauth:device:$id" }
-priv fn user_key(code: str) -> str { "oauth:user-code:${hyper.oauth.digest(code)}" }
+priv fn device_key(id: str) -> str { "oauth-open:device:$id" }
+priv fn user_key(code: str) -> str { "oauth-open:user-code:${hyper.oauth.digest(code)}" }
 
 /// What a person typed, as the store knows it: capitals without the `-`.
 priv fn normal(code: str) -> str {
@@ -132,7 +132,7 @@ fn poll(s: Site, client: Client, f: hyper.oauth.Params) -> Minted needs { Parts 
     let .Ok(d) = read else { fail over }
     if d.client != client.id || !fits(parts[1], d.secret) { fail over }
     // A second less than the interval, because the way to the server takes its time.
-    if !hyper.store.Store.add("oauth:poll:${parts[0]}", "1", (POLL_SECONDS - 1).to_u64() * 1000)? { fail hyper.oauth.Error.new("slow_down", "Wait five seconds more between two tries.") }
+    if !hyper.store.Store.add("oauth-open:poll:${parts[0]}", "1", (POLL_SECONDS - 1).to_u64() * 1000)? { fail hyper.oauth.Error.new("slow_down", "Wait five seconds more between two tries.") }
 
     if d.denied {
         let _ = hyper.store.Store.delete(device_key(parts[0]))?

@@ -257,6 +257,20 @@ test "the provider ends a session with a logout token, and with nothing else" {
     }
 }
 
+test "a flood of sign-ins that nobody finishes brings no ended session back" {
+    provide { World, http.Client.Stub(.empty()), hyper.store.Memory(100_000), SiteLive, Site.App, Accounts.Direct, Login(Client { backchannel_logout: true, ..idp() }), hyper.session.Sessions(.{}) } {
+        let s = new_key()?
+        defer hyper.jose.Signer.wipe(move s)
+        let f = start()?
+        answer_tokens(s, id_token(s, f.nonce)?)
+        let session = cookie_of(back(f))
+        assert me(session).status == 200
+        assert hyper.call(.Post, "/auth/idp/backchannel", "Content-Type: application/x-www-form-urlencoded\r\n", "logout_token=${logout_token(s, "1")?}").status == 204
+        for _ in 0..400 { assert start()?.cookie != "" }
+        assert me(session).status == 401
+    }
+}
+
 test "a provider without OpenID names the person in its API, and two providers live in one app" {
     let hub = Client { metadata: .Some(hyper.oauth.Metadata { issuer: "https://github.com/login/oauth", authorization_endpoint: "https://github.com/login/oauth/authorize", token_endpoint: "https://github.com/login/oauth/access_token" }), ..github("gh", "secret", "https://app.example/auth/github/callback") }
     provide { World, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct, Login(idp()), Login(hub), hyper.session.Sessions(.{}) } {

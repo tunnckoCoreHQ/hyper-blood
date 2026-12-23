@@ -109,7 +109,7 @@ List each API in `resources`. A client asks for it with the parameter `resource`
 
 When the API is in the same app, use [the plugin for APIs](oauth-api.md) with `hyper.oauth.provider.OwnTokens(issuer, audience)` as its `Tokens`. It also sees at once that a sign-in was revoked. An API elsewhere sees it when the access token expires.
 
-A client that acts for itself has its own id as `sub`. The layer `OwnTokens` calls it `client:` and the id, so no client can pass for an account.
+A client that acts for itself has its own id as `sub`. The layers `OwnTokens` and `Tokens.Jwt` call it `client:` and the id, so no client can pass for an account.
 
 A token for an API does not open `/oauth/userinfo`. A client with the scope `openid` gets one that does with `resource` set to the issuer.
 
@@ -134,6 +134,8 @@ Somebody can send their own code to another person. So the page asks each time, 
 ## Sign-out
 
 A client sends the browser to `/oauth/sign-out` with the ID token as `id_token_hint`. When it is the one of the person who is signed in, the session ends at once. Else the person is asked, because any site can link to this address. Tokens that a client holds live on until they are revoked.
+
+A client that registered itself gets the browser back only after the person has confirmed the sign-out. When nobody is signed in, the browser stays on your page.
 
 ## Settings
 
@@ -168,4 +170,4 @@ The limits need [the address of the caller](api.md#the-address-of-the-caller). W
 - There is no DPoP and no mutual TLS, so whoever has an access token can use it.
 - A sign-out at your app does not reach the other clients. There is no back-channel logout.
 - A client that registered itself cannot change or delete its registration, and cannot use `private_key_jwt`.
-- The store in memory drops old entries when it is full. A sign-in can then end early. Use [SQLite or Redis](store.md) for more than one process.
+- The store in memory drops old entries when it is full. A sign-in can then end early. What a stranger can write has a share of its own, so a flood of requests drops unfinished sign-ins first and no tokens. Use [SQLite or Redis](store.md) for more than one process.

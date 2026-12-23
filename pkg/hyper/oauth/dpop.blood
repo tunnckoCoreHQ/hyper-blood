@@ -69,7 +69,7 @@ pub fn read_proof(proof: str, method: str, url: str, access: str, now: i64) -> P
 /// [[read_proof]], and the proof works once.
 pub fn check_proof(proof: str, method: str, url: str, access: str) -> Proof needs { hyper.store.Store, std.sys.Clock } fails { Error, hyper.store.Unavailable } {
     let p = read_proof(proof, method, url, access, hyper.jose.now())?
-    let fresh = hyper.store.Store.add("oauth:dpop:${digest("${p.jkt} ${p.jti}")}", "1", 2 * PROOF_SECONDS.to_u64() * 1000 + 1000)?
+    let fresh = hyper.store.Store.add("oauth-dpop:${digest("${p.jkt} ${p.jti}")}", "1", 2 * PROOF_SECONDS.to_u64() * 1000 + 1000)?
     if !fresh { fail bad_proof("the proof was used before") }
     p
 }
