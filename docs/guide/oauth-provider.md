@@ -36,6 +36,10 @@ provide {
 | `/oauth/jwks` | The public keys |
 | `/oauth/revoke` | Ends a sign-in at a client |
 | `/oauth/introspect` | Says whether a token is good |
+| `/oauth/push` | Takes an authorization request from the client itself (RFC 9126) |
+| `/oauth/device/start` and `/oauth/device` | Sign in a device that shows a code (RFC 8628) |
+| `/oauth/sign-out` | Ends the session at your app, and goes back to the client |
+| `/oauth/register` | Lets clients register themselves (RFC 7591). Only with `registration: true` |
 
 The field `prefix` of the config replaces `/oauth`.
 
@@ -49,6 +53,7 @@ Write a layer for the service `Accounts`:
 | `sign_in(c, ask)` | Shows your sign-in page or redirects to it. After the sign-in, send the browser to `ask.return_to` |
 | `page(c, page)` | Shows the consent page or an error. `plain_page(page)` answers with a page without a style |
 | `claims(subject, scopes)` | Gives what you know about the account as JSON. `.None` ends the tokens of an account that is gone |
+| `sign_out(c)` | Ends your session |
 
 - The `auth_time` of a `Login` is when the person last gave the password or the passkey. It is not when the session was last used. The parameters `max_age` and `prompt=login` depend on it.
 - With `ask.prompt == "login"`, ask for the password again, also when somebody is signed in.
@@ -71,10 +76,11 @@ let clients = [
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `redirect_uris` | `[]` | Where the browser may go back to. The text must be the same. Only the port of a loopback address may differ |
+| `sign_out_uris` | `[]` | Where the browser may go after a sign-out. The text must be the same |
 | `auth` | `.None` | `.None` is an app that cannot keep a secret. `.Secret` sends a secret. `.PrivateKey` signs a JWT |
 | `secret_hash` | `""` | `hash_secret(secret)`. Make the secret from 32 random bytes, because this hash is fast |
 | `jwks` | `""` | The public keys for `.PrivateKey` |
-| `grants` | code and refresh | `authorization_code`, `refresh_token`, `client_credentials` |
+| `grants` | code and refresh | `authorization_code`, `refresh_token`, `client_credentials`, and `hyper.oauth.provider.DEVICE` |
 | `scopes` | `[]` | The scopes that the client can get. Empty means all of them, but none for `client_credentials` |
 | `id_token_alg` | `""` | The algorithm of its ID tokens. Empty means the first signing key |
 | `trusted` | `false` | Skips the consent page. Only for your own apps |
@@ -97,11 +103,33 @@ To change a key:
 
 List each API in `resources`. A client asks for it with the parameter `resource`, and the token then works at that API only. An access token is a JWT, so an API elsewhere checks it with [the JWT plugin](jwt.md) and `typ: "at+jwt"`.
 
-When the API is in the same app, put `hyper.oauth.provider.Tokens(issuer, audience)` before `Provider`. It also sees at once that a sign-in was revoked. An API elsewhere sees it when the access token expires.
+When the API is in the same app, use [the plugin for APIs](oauth-api.md) with `hyper.oauth.provider.OwnTokens(issuer, audience)` as its `Tokens`. It also sees at once that a sign-in was revoked. An API elsewhere sees it when the access token expires.
 
-A client that acts for itself has its own id as `sub`. The layer `Tokens` calls it `client:` and the id, so no client can pass for an account.
+A client that acts for itself has its own id as `sub`. The layer `OwnTokens` calls it `client:` and the id, so no client can pass for an account.
 
 A token for an API does not open `/oauth/userinfo`. A client with the scope `openid` gets one that does with `resource` set to the issuer.
+
+## MCP clients
+
+An MCP client finds your provider, registers itself and signs the person in. Three settings make that work:
+
+```rust
+let config = hyper.oauth.provider.Config { issuer: "https://id.example", resources: ["https://id.example/mcp"], registration: true, scopes: ["openid", "offline_access", "notes"] }
+```
+
+Put the MCP plugin inside of `hyper.oauth.resource.Guard` with the same resource. The guard serves the metadata that leads the client to your provider. Give its address, `https://id.example/.well-known/oauth-protected-resource/mcp`, to the MCP plugin as `resource_metadata`.
+
+Anybody can register a client under any name. Such a client always gets the consent page, which says that nobody checked it. An error stays on your server and does not send the browser to an address of the client.
+
+## Devices
+
+A television calls `/oauth/device/start`, shows the code, and asks `/oauth/token` every five seconds. The person opens `/oauth/device`, enters the code and agrees. The code works once and for ten minutes.
+
+Somebody can send their own code to another person. So the page asks each time, also for a `trusted` client, and says to continue only when the device is in front of them. Keep that sentence in your own page.
+
+## Sign-out
+
+A client sends the browser to `/oauth/sign-out` with the ID token as `id_token_hint`. When it is the one of the person who is signed in, the session ends at once. Else the person is asked, because any site can link to this address. Tokens that a client holds live on until they are revoked.
 
 ## Settings
 
@@ -113,6 +141,9 @@ A token for an API does not open `/oauth/userinfo`. A client with the scope `ope
 | `refresh_seconds` | 30 days | How long an unused refresh token lives |
 | `grant_seconds` | 365 days | How long one sign-in can be refreshed |
 | `consent_seconds` | 90 days | How long a consent is remembered. `0` asks each time |
+| `registration` | `false` | Lets clients register themselves |
+| `registered_seconds` | 365 days | How long such a client lives |
+| `require_pushed` | `false` | Refuses a request that the client did not push |
 | `tries` | `20` | The failed client authentications in a minute, for each address and client |
 | `starts` | `60` | The authorization requests in a minute from one address |
 
@@ -131,5 +162,6 @@ The limits need [the address of the caller](api.md#the-address-of-the-caller). W
 
 - The answer goes back in the query only. There is no `form_post`, no request object and no `claims` parameter.
 - There is no DPoP and no mutual TLS, so whoever has an access token can use it.
-- A sign-out at your app does not reach the clients.
+- A sign-out at your app does not reach the other clients. There is no back-channel logout.
+- A client that registered itself cannot change or delete its registration, and cannot use `private_key_jwt`.
 - The store in memory drops old entries when it is full. A sign-in can then end early. Use [SQLite or Redis](store.md) for more than one process.

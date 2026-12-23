@@ -28,6 +28,7 @@ priv layer People: Accounts {
         http.Response.empty(303).with_header("Location", "/login?to=${ask.return_to}")
     }
     fn page(mut c: hyper.Ctx, page: Page) -> http.Response { plain_page(page) }
+    fn sign_out(mut c: hyper.Ctx) { c.set_header("Test-Signed-Out", "yes") }
     fn claims(subject: str, scopes: Vec<str>) -> Option<str> {
         if subject == "gone" { return .None }
         .Some(if scopes.contains("email") { "{\"email\":\"$subject@example.com\",\"sub\":\"somebody else\"}" } else { "{}" })
@@ -35,14 +36,15 @@ priv layer People: Accounts {
 }
 
 priv fn config() -> Config {
-    Config { issuer: ISSUER, scopes: ["openid", "email", "offline_access", "notes"], resources: [API, "https://other.example/"], pairwise_secret: SECRET }
+    Config { issuer: ISSUER, scopes: ["openid", "email", "offline_access", "notes"], resources: [API, "https://other.example/"], registration: true, pairwise_secret: SECRET }
 }
 
 priv fn clients(jwks: str = "") -> Vec<Client> {
     [
         Client { id: "web", name: "Web <App>", redirect_uris: [APP, "https://app.example/two?x=1"], auth: .Secret, secret_hash: hash_secret("s3cret") },
         Client { id: "spa", name: "Page", redirect_uris: ["https://spa.example/cb"] },
-        Client { id: "own", name: "Own", redirect_uris: [APP], trusted: true },
+        Client { id: "own", name: "Own", redirect_uris: [APP], trusted: true, sign_out_uris: ["https://app.example/bye"] },
+        Client { id: "tv", name: "TV", grants: [DEVICE, "refresh_token"], trusted: true },
         Client { id: "cli", name: "Tool", redirect_uris: ["http://127.0.0.1/cb", "com.example.tool:/cb"], trusted: false },
         Client { id: "pair", name: "Pair", redirect_uris: ["https://pair.example/cb"], trusted: true, pairwise: true },
         Client { id: "robot", name: "Robot", auth: .Secret, secret_hash: hash_secret("r0bot"), grants: ["client_credentials"], scopes: ["notes"] },
@@ -314,6 +316,128 @@ fn refresh_turns() needs { hyper.App, std.sys.Clock.TestControl, std.test.Assert
     assert !field(exchange("own", sent(ask("own", APP, "notes", "", login("ada", NOW + 2_592_001)), "code")), "refresh_token").is_empty()
 }
 
+
+priv fn pushed_at(id: str, uri: str) -> str { "/oauth/authorize?client_id=$id&request_uri=${encoded(uri)}" }
+priv fn poll_of(code: str) -> str { "grant_type=${encoded(DEVICE)}&client_id=tv&device_code=$code" }
+
+/// Pushed requests work once, for their client, and hide what they hold from the browser.
+fn requests_can_be_pushed() needs { hyper.App, std.sys.Clock.TestControl, std.test.Asserts } {
+    start_clock()
+    let wish = "response_type=code&redirect_uri=${encoded(APP)}&scope=openid&state=pushed&code_challenge=$CHALLENGE&code_challenge_method=S256"
+    let r = post("push", "client_id=own&$wish")
+    let uri = field(r, "request_uri")
+    assert r.status == 201 && field(r, "expires_in") == "90" && uri.starts_with("urn:ietf:params:oauth:request_uri:")
+    assert hyper.call(.Get, pushed_at("web", uri), login("ada")).status == 400
+    let done = hyper.call(.Get, pushed_at("own", uri), login("ada"))
+    assert sent(done, "state") == "pushed" && exchange("own", sent(done, "code")).status == 200
+    assert hyper.call(.Get, pushed_at("own", uri), login("ada")).status == 400
+
+    assert post("push", "client_id=web&$wish").status == 401
+    assert field(post("push", "client_id=own&$wish&request_uri=urn:x"), "error") == "request_uri_not_supported"
+    assert post("push", "client_id=own&${wish.replace("app.example", "evil.example")}").status == 400
+    assert field(post("push", "client_id=own&${wish.replace("S256", "plain")}"), "error") == "invalid_request"
+    let late = field(post("push", "client_id=own&$wish"), "request_uri")
+    wait(91)
+    assert hyper.call(.Get, "/oauth/authorize?client_id=own&request_uri=${encoded(late)}", login("ada")).status == 400
+}
+
+/// A client that registers itself is shown as unknown, asked for, and cannot send the browser away.
+fn clients_register_themselves() needs { hyper.App, std.sys.Clock.TestControl, std.test.Asserts } {
+    start_clock()
+    let send = "Content-Type: application/json\r\n"
+    let r = hyper.call(.Post, "/oauth/register", send, "{\"client_name\":\"My\\u202e Tool\",\"redirect_uris\":[\"http://localhost:7777/cb\"],\"token_endpoint_auth_method\":\"none\",\"grant_types\":[\"authorization_code\",\"refresh_token\"],\"trusted\":true,\"logo_uri\":\"http://10.0.0.1/\"}")
+    let id = field(r, "client_id")
+    assert r.status == 201 && id.starts_with("open_") && field(r, "client_secret").is_empty() && field(r, "client_name") == "My Tool"
+    let page = ask(id, "http://localhost:8888/cb", "openid offline_access")
+    assert page.status == 200 && text(page).contains("Nobody checked the name")
+    let got = exchange(id, sent(allow(page), "code"))
+    assert got.status == 200 && !field(got, "refresh_token").is_empty()
+
+    for extra in ["&prompt=none", "&prompt=odd", "&resource=https://evil.example"] {
+        let no = ask(id, "http://localhost:7777/cb", "openid", extra)
+        assert no.status == 400 && no.header("Location") == .None
+    }
+
+    let keeps = hyper.call(.Post, "/oauth/register", send, "{\"redirect_uris\":[\"https://b.example/cb\"]}")
+    let secret = field(keeps, "client_secret")
+    let code = sent(allow(ask(field(keeps, "client_id"), "https://b.example/cb", "openid")), "code")
+    assert post("token", "grant_type=authorization_code&client_id=${field(keeps, "client_id")}&code=$code&code_verifier=$VERIFIER").status == 401
+    assert exchange(field(keeps, "client_id"), code, "&client_secret=$secret").status == 200
+
+    for (bad, error) in [
+        ("[]", "invalid_client_metadata"), ("", "invalid_client_metadata"), ("{}", "invalid_redirect_uri"), ("{\"redirect_uris\":[\"javascript:alert(1)\"]}", "invalid_redirect_uri"),
+        ("{\"redirect_uris\":[\"http://a.example/\"]}", "invalid_redirect_uri"), ("{\"redirect_uris\":\"https://a.example/\"}", "invalid_client_metadata"),
+        ("{\"redirect_uris\":[\"https://a.example/\"],\"redirect_uris\":[\"https://a.example/\"]}", "invalid_client_metadata"),
+        ("{\"redirect_uris\":[\"https://a.example/\"],\"response_types\":[\"token\"]}", "invalid_client_metadata"),
+        ("{\"redirect_uris\":[\"https://a.example/\"],\"grant_types\":[\"client_credentials\"]}", "invalid_client_metadata"),
+        ("{\"redirect_uris\":[\"https://a.example/\"],\"id_token_signed_response_alg\":\"none\"}", "invalid_client_metadata"),
+    ] {
+        let no = hyper.call(.Post, "/oauth/register", send, bad)
+        assert no.status == 400 && field(no, "error") == error
+    }
+}
+
+/// A client can end the sign-in of the person that it knows. Everybody else has to ask.
+fn people_sign_out() needs { hyper.App, std.sys.Clock.TestControl, std.test.Asserts } {
+    start_clock()
+    let id = field(exchange("own", sent(ask("own", APP, "openid"), "code")), "id_token")
+    let bye = "/oauth/sign-out?post_logout_redirect_uri=${encoded("https://app.example/bye")}&state=s1"
+    let out = hyper.call(.Get, "$bye&id_token_hint=$id", login("ada"))
+    assert out.header("Location") == .Some("https://app.example/bye?state=s1") && out.header("Test-Signed-Out") == .Some("yes")
+
+    // The ID token of Ada does not sign Bob out, and neither does a bare address.
+    for address in ["$bye&id_token_hint=$id", "$bye&client_id=own", "/oauth/sign-out"] {
+        let page = hyper.call(.Get, address, login("bob"))
+        assert page.status == 200 && page.header("Test-Signed-Out") == .None && text(page).contains("Sign out bob?")
+        let answer = "ticket=${ticket_of(page)}"
+        assert post("sign-out/confirm", answer, "${login("bob")}Origin: https://evil.example\r\n").status == 400
+        assert post("sign-out/confirm", answer, login("ada")).status == 400
+        assert post("sign-out/confirm", answer, login("bob")).header("Test-Signed-Out") == .Some("yes")
+        assert post("sign-out/confirm", answer, login("bob")).status == 400
+    }
+    assert hyper.call(.Get, "/oauth/sign-out?post_logout_redirect_uri=https://app.example/bye", login("ada")).status == 400
+    assert hyper.call(.Get, "/oauth/sign-out?client_id=own&post_logout_redirect_uri=https://evil.example/", login("ada")).header("Location") == .None
+    assert hyper.call(.Get, "/oauth/sign-out?client_id=web&id_token_hint=$id", login("ada")).status == 400
+}
+
+/// A device shows a code, and a person who is signed in answers for it.
+fn devices_sign_in() needs { hyper.App, std.sys.Clock.TestControl, std.test.Asserts } {
+    start_clock()
+    let r = post("device/start", "client_id=tv&scope=openid+offline_access")
+    let (device, code) = (field(r, "device_code"), field(r, "user_code"))
+    assert r.status == 200 && code.len() == 9 && field(r, "verification_uri") == "$ISSUER/oauth/device" && field(r, "interval") == "5"
+    assert field(post("token", poll_of(device)), "error") == "authorization_pending"
+    assert field(post("token", poll_of(device)), "error") == "slow_down"
+    wait(5)
+
+    assert hyper.call(.Get, "/oauth/device?user_code=$code").status == 303
+    assert text(hyper.call(.Get, "/oauth/device?user_code=$code", login("ada"))).contains("value=\"$code\"")
+    assert post("device", "user_code=$code", "${login("ada")}Origin: https://evil.example\r\n").status == 400
+    assert text(post("device", "user_code=BBBB-BBBB", login("ada"))).contains("no such code")
+    let page = post("device", "user_code=${std.text.ascii_lower_str(code)}", login("ada"))
+    assert text(page).contains("in front of you") && text(allow(page, login("eve"))).contains("Another account")
+    assert text(allow(page)).contains("is signed in")
+    // The code is used up, so a second person cannot take the device over.
+    assert text(post("device", "user_code=$code", login("eve"))).contains("no such code")
+
+    assert field(post("token", poll_of("${device}x")), "error") == "expired_token"
+    let done = post("token", poll_of(device))
+    assert done.status == 200 && inside(field(done, "id_token"), "sub") == "ada" && refresh("tv", field(done, "refresh_token")).status == 200
+    assert field(post("token", poll_of(device)), "error") == "expired_token"
+
+    let no = post("device/start", "client_id=tv")
+    let asked = post("device", "user_code=${field(no, "user_code")}", login("ada"))
+    assert text(post("consent", "ticket=${ticket_of(asked)}&decision=deny", login("ada"))).contains("no access")
+    assert field(post("token", poll_of(field(no, "device_code"))), "error") == "access_denied"
+    assert field(post("device/start", "client_id=own"), "error") == "unauthorized_client"
+
+    let late = post("device/start", "client_id=tv")
+    wait(601)
+    assert field(post("token", poll_of(field(late, "device_code"))), "error") == "expired_token"
+    for _ in 0..20 { let _ = post("device", "user_code=XXXX-XXXX", login("mallory")) }
+    assert post("device", "user_code=XXXX-XXXX", login("mallory")).status == 429
+}
+
 test "a refresh chain ends, and so does the one of an account that is gone" {
     let s = provide { std.sys.Random.Live } { hyper.jose.generate_jwk(.ES256)? }
     provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), std.Log.Null, NotesLive, Notes.App, People, Clients.Fixed(clients()), Keys.Live([s], ""), Provider(Config { grant_seconds: 1000, refresh_seconds: 600, ..config() }) } {
@@ -390,6 +514,8 @@ fn tokens_have_a_resource() needs { hyper.App, std.sys.Clock.TestControl, std.te
     assert hyper.call(.Get, "/me", bearer_of(access)).status == 401
     assert field(post("introspect", "client_id=api&client_secret=ap1&token=$access"), "active") == "false"
 
+    let about = hyper.call(.Get, "/.well-known/oauth-protected-resource/mcp")
+    assert field(about, "resource") == API && field(about, "authorization_servers") == "[\"$ISSUER\"]"
     let robot = field(post("token", "grant_type=client_credentials&client_id=robot&client_secret=r0bot&resource=${encoded(API)}"), "access_token")
     assert text(hyper.call(.Get, "/me", bearer_of(robot))) == "client:robot"
     wait(900)
@@ -428,9 +554,9 @@ test "no request traps the endpoints" (seed: u64) {
     provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), std.Log.Null, NotesLive, Notes.App, People, Clients.Fixed(clients()), Keys.Live([s], ""), Provider(Config { tries: 1_000_000, ..config() }) } {
         start_clock()
         let t = std.tape.fresh(seed)
-        let names = ["client_id", "client_secret", "redirect_uri", "scope", "state", "code", "code_verifier", "code_challenge", "code_challenge_method", "grant_type", "refresh_token", "token", "ticket", "decision", "resource", "max_age", "prompt", "id_token_hint", "response_type", "client_assertion", "client_assertion_type", "é"]
+        let names = ["client_id", "client_secret", "redirect_uri", "scope", "state", "code", "code_verifier", "code_challenge", "code_challenge_method", "grant_type", "refresh_token", "token", "ticket", "decision", "resource", "max_age", "prompt", "id_token_hint", "user_code", "device_code", "request_uri", "post_logout_redirect_uri", "response_type", "client_assertion", "client_assertion_type", "é"]
         let values = ["", "own", "web", "s3cret", "code", "S256", "allow", ".", "..", "a.b.c", "%", "%ff", "%C3%A9", "%00", "%0d%0a", "none", "authorization_code", "refresh_token", "client_credentials", "99999999999999999999", "http://127.0.0.1:", "http%3A%2F%2F%5B", "https%3A%2F%2Fapp.example%2Fcb", CHALLENGE, "e30.e30.e30", "+"]
-        let paths = ["token", "consent", "revoke", "introspect", "authorize", "userinfo"]
+        let paths = ["push", "register", "sign-out", "sign-out/confirm", "device/start", "device", "token", "consent", "revoke", "introspect", "authorize", "userinfo"]
         for _ in 0..60 {
             let body: str = ""
             for _ in 0..t.pick(9) { body.push("${names[t.pick(names.len())]}=${values[t.pick(values.len())]}&") }
@@ -450,7 +576,7 @@ test "the provider follows OAuth 2.1 and OpenID Connect, and refuses the known a
     defer hyper.jose.Signer.wipe(move key)
     let set = hyper.jose.KeySet.new()
     set.add(key.verifier())
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(10_000_000), std.Log.Null, NotesLive, Notes.App, Keys.Live([s, second], ""), Tokens(ISSUER, API), People, Clients.Fixed(clients(set.to_json())), Provider(config()) } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(10_000_000), std.Log.Null, NotesLive, Notes.App, Keys.Live([s, second], ""), OwnTokens(ISSUER, API), hyper.oauth.resource.Guard(hyper.oauth.resource.Config { resource: API, authorization_servers: [ISSUER], scopes: ["notes"] }), People, Clients.Fixed(clients(set.to_json())), Provider(config()) } {
         prompts_and_hints()
         nobody_agrees_for_others()
         signs_in_and_agrees()?
@@ -461,6 +587,10 @@ test "the provider follows OAuth 2.1 and OpenID Connect, and refuses the known a
         refresh_turns()
         tokens_have_a_resource()
         pairwise_subjects()
+        requests_can_be_pushed()
+        clients_register_themselves()
+        people_sign_out()
+        devices_sign_in()
         clients_prove_themselves(key)?
     }
 }

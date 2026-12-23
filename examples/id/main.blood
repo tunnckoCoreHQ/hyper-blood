@@ -62,6 +62,11 @@ pub layer People: hyper.oauth.provider.Accounts needs { hyper.store.Store } {
         http.Response.empty(303).with_header("Location", login_address(ask.return_to))
     }
     fn page(mut c: hyper.Ctx, page: hyper.oauth.provider.Page) -> http.Response { hyper.oauth.provider.plain_page(page) }
+    fn sign_out(mut c: hyper.Ctx) {
+        let id = http.Cookie.get(c.header("Cookie") ?? "", "sid") ?? ""
+        let _ = try hyper.store.Store.delete("session:${hyper.oauth.digest(id)}")
+        c.set_header("Set-Cookie", "sid=; Max-Age=0; HttpOnly; SameSite=Lax; Path=/")
+    }
     fn claims(subject: str, scopes: Vec<str>) -> Option<str> {
         .Some(if scopes.contains("email") { "{\"email\":${std.json.encode("$subject@example.com")},\"email_verified\":false}" } else { "{}" })
     }
@@ -97,7 +102,8 @@ pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict, hyper.BadConfig
         People
         hyper.oauth.provider.Clients.Fixed(clients())
         hyper.oauth.provider.Keys.Live(signing, "")
-        hyper.oauth.provider.Tokens(ISSUER, "$ISSUER/api")
+        hyper.oauth.provider.OwnTokens(ISSUER, "$ISSUER/api")
+        hyper.oauth.resource.Guard(hyper.oauth.resource.Config { resource: "$ISSUER/api", authorization_servers: [ISSUER], scopes: ["notes"] })
         hyper.oauth.provider.Provider(config)
     } {
         std.sys.Stdio.eprintln("$ISSUER/.well-known/openid-configuration")

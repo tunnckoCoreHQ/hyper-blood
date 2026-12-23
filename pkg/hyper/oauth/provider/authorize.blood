@@ -23,7 +23,8 @@ struct Wish {
 
 /// A consent page that somebody looks at. Only the account that got the page can answer it.
 @derive(std.Json)
-struct Shown { wish: Wish, subject: str, auth_time: i64, ticket: str = "" }
+/// `device` is the id of the device that waits for the answer, or `""`.
+struct Shown { wish: Wish, subject: str, auth_time: i64, ticket: str = "", device: str = "" }
 
 priv const TICKET_MS: u64 = 1_800_000
 priv const MAX_TEXT: u64 = 2048
@@ -34,15 +35,26 @@ priv fn authorize(s: Site, mut c: hyper.Ctx) -> http.Response needs { Parts } fa
 
     // Until the client and the address are known to belong together, nothing goes to the address.
     let id = f.need("client_id")?
-    let .Some(client) = Clients.find(id) else { fail hyper.oauth.Error.new("invalid_client", "The app that sent you here is not known.") }
+    let .Some(client) = find_client(s, id)? else { fail hyper.oauth.Error.new("invalid_client", "The app that sent you here is not known.") }
+    let pushed = said(f, "request_uri")
+    if is_pushed(pushed) { return proceed(s, mut c, client, pulled(client, pushed)?, "")? }
+    if s.config.require_pushed { fail hyper.oauth.invalid_request("This server only takes pushed authorization requests.") }
+
     let redirect = f.need("redirect_uri")?
     if !client.allows_redirect(redirect) { fail hyper.oauth.Error.new("invalid_request", "The address to go back to is not one of the app.") }
 
     let read = try read_wish(s, client, f, redirect)
     match read {
         .Ok(wish) => proceed(s, mut c, client, wish, "")?,
-        .Err(e) => bounce(s, redirect, said(f, "state"), e.error, e.error_description),
+        .Err(e) => refused(s, client, redirect, said(f, "state"), e.error, e.error_description)?,
     }
+}
+
+/// Goes back to the client with an error that no person has seen. A client that registered itself
+/// can name any address, so its errors stay here: this server is no open redirect (RFC 9700 §4.11.2).
+priv fn refused(s: Site, client: Client, redirect: str, state: str, error: str, detail: str) -> http.Response fails { hyper.oauth.Error } {
+    if client.open { fail hyper.oauth.Error.new(error, detail) }
+    bounce(s, redirect, state, error, detail)
 }
 
 /// Goes back to the client with an error.
@@ -133,18 +145,18 @@ priv fn proceed(s: Site, mut c: hyper.Ctx, client: Client, w: Wish, ticket: str)
         .Some(login) => is_fresh(w, login) && (returned || !w.prompt.contains("select_account")),
     }
     if !good {
-        if silent { return bounce(s, w.redirect_uri, w.state, "login_required", "Nobody is signed in.") }
+        if silent { return refused(s, client, w.redirect_uri, w.state, "login_required", "Nobody is signed in.")? }
         return ask_sign_in(s, mut c, client, w, ticket)?
     }
     let .Some(login) = known else { fail hyper.oauth.Error.new("server_error", "Nobody is signed in.") }
 
     if !w.hint.is_empty() && subject_for(s, client, login.subject)? != w.hint {
-        if silent || returned { return bounce(s, w.redirect_uri, w.state, "login_required", "Another account is signed in.") }
+        if silent || returned { return refused(s, client, w.redirect_uri, w.state, "login_required", "Another account is signed in.")? }
         return ask_sign_in(s, mut c, client, w, ticket)?
     }
 
     if w.prompt.contains("consent") || !has_consent(client, w, login.subject)? {
-        if silent { return bounce(s, w.redirect_uri, w.state, "consent_required", "The person has not agreed yet.") }
+        if silent { return refused(s, client, w.redirect_uri, w.state, "consent_required", "The person has not agreed yet.")? }
         return ask_consent(s, mut c, client, w, login, ticket)?
     }
     if returned { let _ = hyper.store.Store.delete(ticket_key(ticket))? }
@@ -163,7 +175,7 @@ priv fn shown_key(ticket: str) -> str { "oauth:consent-page:${hyper.oauth.digest
 
 priv fn ask_of(client: Client, w: Wish) -> Ask {
     Ask {
-        client_id: client.id.clone(), client_name: client.name.clone(), verified: true, destination: destination(w.redirect_uri),
+        client_id: client.id.clone(), client_name: client.name.clone(), verified: !client.open, destination: destination(w.redirect_uri),
         scopes: words(w.scope), resources: w.resources.clone(), login_hint: w.login_hint.clone(), ui_locales: w.ui_locales.clone(),
         acr_values: w.acr_values.clone(),
     }
@@ -188,7 +200,7 @@ priv fn resume(s: Site, mut c: hyper.Ctx) -> http.Response needs { Parts } fails
     let .Some(kept) = hyper.store.Store.get(ticket_key(ticket))? else { fail old }
     let read = try std.json.decode<Wish>(kept)
     let .Ok(w) = read else { fail old }
-    let .Some(client) = Clients.find(w.client) else { fail old }
+    let .Some(client) = find_client(s, w.client)? else { fail old }
     if !client.allows_redirect(w.redirect_uri) { fail old }
     proceed(s, mut c, client, w, ticket)?
 }
@@ -207,7 +219,7 @@ priv fn agreed(w: Wish) -> Vec<str> {
 /// Whether the person need not be asked. An app on a device cannot prove who it is, and any app can
 /// take its name, so it is asked for each time (RFC 8252 §8.6).
 priv fn has_consent(client: Client, w: Wish, subject: str) -> bool needs { hyper.store.Store } fails { hyper.store.Unavailable } {
-    if client.trusted { return true }
+    if client.trusted && !client.open { return true }
     if client.auth is .None && !w.redirect_uri.starts_with("https://") { return false }
     let .Some(kept) = hyper.store.Store.get(consent_key(client.id, subject))? else { return false }
     let before = words(kept)
@@ -216,21 +228,20 @@ priv fn has_consent(client: Client, w: Wish, subject: str) -> bool needs { hyper
 
 /// Shows the consent page with a ticket of its own. The one in the address can be known to somebody
 /// who sent the person here, and could then answer in their name.
-priv fn ask_consent(s: Site, mut c: hyper.Ctx, client: Client, w: Wish, login: Login, ticket: str) -> http.Response needs { Parts } fails { hyper.store.Unavailable, std.os.Errno } {
+priv fn ask_consent(s: Site, mut c: hyper.Ctx, client: Client, w: Wish, login: Login, ticket: str, device: str = "") -> http.Response needs { Parts } fails { hyper.store.Unavailable, std.os.Errno } {
     let t = hyper.oauth.random_text(32)?
-    let shown = Shown { wish: w.clone(), subject: login.subject.clone(), auth_time: login.auth_time, ticket: if ticket.is_empty() { "" } else { hyper.oauth.digest(ticket) } }
+    let shown = Shown { wish: w.clone(), subject: login.subject.clone(), auth_time: login.auth_time, ticket: if ticket.is_empty() { "" } else { hyper.oauth.digest(ticket) }, device: device.clone() }
     hyper.store.Store.set(shown_key(t), std.json.encode(shown), TICKET_MS)?
     let ask = ask_of(client, w)
     ask.subject = login.subject.clone()
+    ask.device = !device.is_empty()
     ask.action = s.path("consent")
     ask.ticket = t
     Accounts.page(mut c, Page.Consent { ask })
 }
 
 priv fn consent(s: Site, mut c: hyper.Ctx) -> http.Response needs { Parts } fails { hyper.oauth.Error, hyper.store.Unavailable, std.os.Errno } {
-    if c.header("Origin") is .Some(origin) {
-        if origin != s.origin { fail hyper.oauth.Error.new("invalid_request", "The answer comes from another site.") }
-    }
+    same_site(s, c)?
     let f = form(c)?
     let ticket = f.need("ticket")?
     let decision = f.need("decision")?
@@ -243,12 +254,13 @@ priv fn consent(s: Site, mut c: hyper.Ctx) -> http.Response needs { Parts } fail
     let .Some(login) = Accounts.signed_in(mut c) else { fail old }
     if login.subject != shown.subject || login.auth_time != shown.auth_time { fail hyper.oauth.Error.new("invalid_request", "Another account is signed in now. Start again at the app.") }
     let w = shown.wish
-    let .Some(client) = Clients.find(w.client) else { fail old }
-    if !client.allows_redirect(w.redirect_uri) { fail old }
+    let .Some(client) = find_client(s, w.client)? else { fail old }
+    if shown.device.is_empty() && !client.allows_redirect(w.redirect_uri) { fail old }
 
     // Of two answers, the first one counts.
     if !hyper.store.Store.delete(shown_key(ticket))? { fail old }
     if !shown.ticket.is_empty() { let _ = hyper.store.Store.delete("oauth:ticket:${shown.ticket}")? }
+    if !shown.device.is_empty() { return answer_device(s, mut c, client, shown, login, decision == "allow")? }
     if decision == "deny" { return bounce(s, w.redirect_uri, w.state, "access_denied", "The person said no.") }
 
     remember(s, client, w, login.subject)?
@@ -265,11 +277,22 @@ priv fn remember(s: Site, client: Client, w: Wish, subject: str) needs { hyper.s
     hyper.store.Store.set(key, std.text.join(all, " "), s.config.consent_seconds.to_u64() * 1000)?
 }
 
-priv fn finish(s: Site, client: Client, w: Wish, login: Login) -> http.Response needs { Parts } fails { hyper.oauth.Error, hyper.store.Unavailable, std.os.Errno } {
-    let code = issue_code(Grant {
+/// Refuses a form that another site sent.
+priv fn same_site(s: Site, c: hyper.Ctx) fails { hyper.oauth.Error } {
+    if c.header("Origin") is .Some(origin) {
+        if origin != s.origin { fail hyper.oauth.invalid_request("The answer comes from another site.") }
+    }
+}
+
+priv fn grant_of(s: Site, client: Client, w: Wish, login: Login) -> Grant fails { hyper.oauth.Error } {
+    Grant {
         client: client.id.clone(), subject: login.subject.clone(), sub: subject_for(s, client, login.subject)?, scope: w.scope.clone(),
         resources: w.resources.clone(), auth_time: login.auth_time, acr: login.acr.clone(), amr: login.amr.clone(), nonce: w.nonce.clone(),
         redirect_uri: w.redirect_uri.clone(), challenge: w.challenge.clone(),
-    })?
+    }
+}
+
+priv fn finish(s: Site, client: Client, w: Wish, login: Login) -> http.Response needs { Parts } fails { hyper.oauth.Error, hyper.store.Unavailable, std.os.Errno } {
+    let code = issue_code(grant_of(s, client, w, login)?)?
     back(s, w.redirect_uri, w.state, [("code", code)])
 }

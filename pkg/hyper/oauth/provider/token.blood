@@ -13,7 +13,8 @@ priv fn token(s: Site, c: hyper.Ctx) -> http.Response needs { Parts } fails { hy
     let made = match kind {
         "authorization_code" => redeem(s, client, f)?,
         "refresh_token" => rotate(s, client, f)?,
-        _ => own_tokens(s, client, f)?,
+        "client_credentials" => own_tokens(s, client, f)?,
+        _ => poll(s, client, f)?,
     }
     let o = Obj.new()
     o.text("access_token", made.access)
@@ -110,23 +111,17 @@ priv fn userinfo(s: Site, c: hyper.Ctx) -> http.Response needs { Parts } fails {
 
 // ── For the app itself ──────────────────────────────────────────────────────────────────────
 
-/// Lets the app that is also the provider take its own access tokens: a token for `audience` makes
-/// the caller known. Unlike an API somewhere else, it sees at once that a grant has ended.
+/// Lets [[hyper.oauth.resource.Guard]] take the access tokens for `audience` when the API and the
+/// provider are one app. Unlike an API somewhere else, it sees at once that a grant has ended.
 ///
 /// The subject of a client that acts for itself is `client:` and its id, so that no client can take
 /// the name of an account.
-pub layer Tokens(issuer: str, audience: str): hyper.App needs { hyper.App, Keys, hyper.store.Store } {
-    fn handle(mut c: hyper.Ctx) -> http.Response {
-        if c.principal.is_none() {
-            if bearer(c) is .Some(given) {
-                let read = try live_token(issuer, given, [audience.clone()])
-                if read is .Err(_) { return hyper.problem(503, "store_unavailable", "The service is not ready. Try again.") }
-                if read is .Ok(.Some(l)) { c.principal = .Some(principal(l)) }
-            }
-        }
-        hyper.App.handle(mut c)
+pub layer OwnTokens(issuer: str, audience: str): hyper.oauth.resource.Tokens needs { Keys, hyper.store.Store } {
+    fn check(token: str) -> hyper.Principal fails { hyper.oauth.resource.Refused } {
+        let found = live_token(issuer, token, [audience.clone()]) catch { hyper.store.Unavailable { .. } => fail .Unavailable }
+        let .Some(l) = found else { fail .Invalid { why: "The token is wrong, expired or ended." } }
+        principal(l)
     }
-    ..
 }
 
 priv fn principal(l: Live) -> hyper.Principal {

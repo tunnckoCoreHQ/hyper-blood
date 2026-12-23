@@ -38,12 +38,23 @@ pub struct Ask {
     /// The consent form posts `ticket` and `decision` (`allow` or `deny`) here.
     pub action: str = "",
     pub ticket: str = "",
+    /// Whether the tokens go to a device that shows a code. Tell the person to continue only when
+    /// they look at that device.
+    pub device: bool = false,
 }
 
 pub enum Page {
     /// Asks the person. [[Ask.action]] and [[Ask.ticket]] say what the form sends.
     Consent { ask: Ask },
     /// The request is wrong, and the browser cannot go back to the client.
+    /// Asks whether to sign out. The form posts `ticket` to `action`.
+    SignOut { subject: str, action: str, ticket: str },
+    /// Nobody is signed in any more.
+    SignedOut,
+    /// Asks for the code that a device shows. The form posts `user_code` to `action`.
+    Code { action: str, code: str, wrong: bool },
+    /// The device has its answer.
+    Done { allowed: bool },
     Refused { error: str, detail: str, status: u16 },
 }
 
@@ -57,6 +68,8 @@ pub service Accounts {
     /// What is known about the account, as a JSON object, for these scopes. `.None` when the
     /// account is gone or locked, which also ends its tokens.
     fn claims(subject: str, scopes: Vec<str>) -> Option<str>
+    /// Ends the session of the browser.
+    fn sign_out(mut c: hyper.Ctx)
 }
 
 priv fn hidden(mut b: http.HtmlBuf, name: str, value: str) {
@@ -72,7 +85,7 @@ pub fn plain_page(page: Page) -> http.Response {
         .Consent { ask } => {
             b.elem("h1", [], "${ask.client_name} wants access to your account")
             if !ask.verified { b.elem("p", [], "Nobody checked the name of this app. Continue only if you started this yourself.") }
-            b.elem("p", [], "You are signed in as ${ask.subject}. The answer goes to ${ask.destination}.")
+            b.elem("p", [], if ask.device { "You are signed in as ${ask.subject}. Continue only if the device with this code is in front of you." } else { "You are signed in as ${ask.subject}. The answer goes to ${ask.destination}." })
             b.open("ul", [])
             for x in ask.scopes { b.elem("li", [], x) }
             for x in ask.resources { b.elem("li", [], x) }
@@ -83,6 +96,23 @@ pub fn plain_page(page: Page) -> http.Response {
             b.elem("button", [("name", "decision"), ("value", "deny")], "Deny")
             b.close("form")
         },
+        .SignOut { subject, action, ticket } => {
+            b.elem("h1", [], "Sign out $subject?")
+            b.open("form", [("method", "post"), ("action", action.clone())])
+            hidden(mut b, "ticket", ticket)
+            b.elem("button", [], "Sign out")
+            b.close("form")
+        },
+        .SignedOut => b.elem("h1", [], "You are signed out"),
+        .Code { action, code, wrong } => {
+            b.elem("h1", [], "Enter the code of your device")
+            if wrong { b.elem("p", [], "There is no such code.") }
+            b.open("form", [("method", "post"), ("action", action.clone())])
+            b.void_elem("input", [("name", "user_code"), ("autocomplete", "off"), ("value", code.clone())])
+            b.elem("button", [], "Continue")
+            b.close("form")
+        },
+        .Done { allowed } => b.elem("h1", [], if allowed { "Your device is signed in" } else { "Your device gets no access" }),
         .Refused { error, detail, status: s } => {
             status = s
             b.elem("h1", [], "This sign-in cannot continue")

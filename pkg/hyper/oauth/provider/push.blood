@@ -1,0 +1,38 @@
+/// Pushed authorization requests (RFC 9126): the client sends its request itself, so the browser
+/// only carries a reference to it, and nobody at the browser can read or change it.
+namespace hyper.oauth.provider
+
+priv const PUSHED: str = "urn:ietf:params:oauth:request_uri:"
+priv const PUSHED_SECONDS: i64 = 90
+
+fn is_pushed(request_uri: str) -> bool { request_uri.starts_with(PUSHED) }
+
+priv fn pushed_key(request_uri: str) -> str { "oauth:pushed:${hyper.oauth.digest(request_uri)}" }
+
+fn push(s: Site, c: hyper.Ctx) -> http.Response needs { Parts } fails { hyper.oauth.Error, hyper.store.Unavailable, std.os.Errno } {
+    let f = form(c)?
+    let client = authenticate(s, c, f)?
+    if client.auth is .None { limit_starts(s, c)? }
+    let redirect = f.need("redirect_uri")?
+    if !client.allows_redirect(redirect) { fail hyper.oauth.invalid_request("The redirect_uri is not one of the client.") }
+    let w = read_wish(s, client, f, redirect)?
+
+    let uri = "$PUSHED${hyper.oauth.random_text()?}"
+    hyper.store.Store.set(pushed_key(uri), std.json.encode(w), PUSHED_SECONDS.to_u64() * 1000)?
+    let o = Obj.new()
+    o.text("request_uri", uri)
+    o.int("expires_in", PUSHED_SECONDS)
+    json(o.done(), 201)
+}
+
+/// The request behind `request_uri`. It works once and for the client that sent it.
+fn pulled(client: Client, request_uri: str) -> Wish needs { hyper.store.Store, std.sys.Clock } fails { hyper.oauth.Error, hyper.store.Unavailable } {
+    let old = hyper.oauth.Error.new("invalid_request_uri", "The request is over. Start again at the app.")
+    let .Some(kept) = hyper.store.Store.get(pushed_key(request_uri))? else { fail old }
+    let read = try std.json.decode<Wish>(kept)
+    let .Ok(w) = read else { fail old }
+    if w.client != client.id || !client.allows_redirect(w.redirect_uri) { fail old }
+    if !hyper.store.Store.delete(pushed_key(request_uri))? { fail old }
+    w.started = hyper.jose.now()
+    w
+}

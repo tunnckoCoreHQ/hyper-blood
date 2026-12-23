@@ -90,6 +90,17 @@ priv fn account_claims(g: Grant) -> str needs { Accounts } fails { hyper.oauth.E
     match Accounts.claims(g.subject, words(g.scope)) { .Some(x) => x, .None => fail invalid_grant() }
 }
 
+/// Starts the time of a grant, and gives its first refresh token, or `""`.
+priv fn begin(s: Site, client: Client, mut h: Held, now: i64) -> str needs { std.sys.Random } fails { std.os.Errno } {
+    h.grant.used = true
+    h.grant.started = now
+    h.grant.until = now
+    if !refreshable(client, h.grant.scope) { return "" }
+    let family = hyper.oauth.random_text()?
+    h.grant.family = hyper.oauth.digest(family)
+    turn(s, mut h, family, now)?
+}
+
 /// Changes a code into tokens. A code that comes twice ends the tokens of the first time.
 priv fn redeem(s: Site, client: Client, f: hyper.oauth.Params) -> Minted needs { Parts } fails { hyper.oauth.Error, hyper.store.Unavailable, std.os.Errno, hyper.jose.Error } {
     let parts = f.need("code")?.split(".")
@@ -110,15 +121,7 @@ priv fn redeem(s: Site, client: Client, f: hyper.oauth.Params) -> Minted needs {
     }
 
     let now = hyper.jose.now()
-    h.grant.used = true
-    h.grant.started = now
-    h.grant.until = now
-    let refresh: str = ""
-    if refreshable(client, h.grant.scope) {
-        let family = hyper.oauth.random_text(32)?
-        h.grant.family = hyper.oauth.digest(family)
-        refresh = turn(s, mut h, family, now)?
-    }
+    let refresh = begin(s, client, mut h, now)?
     replace(h, h.keep(s, now))?
     mint(s, client, h, h.grant.scope, f, refresh, now)?
 }
