@@ -1,0 +1,43 @@
+/// The meter of [[Store.meter]]: a bucket that each call fills and that drains all the time.
+namespace hyper.store
+
+/// How a call on a meter ended.
+@derive(Copy, Eq, Show)
+pub struct Metered {
+    /// Whether the call fits. A call that does not fit counts nothing.
+    pub ok: bool,
+    /// How many more calls fit right now.
+    pub left: u64,
+    /// Milliseconds until one more call fits. `0` when one fits now.
+    pub wait_ms: u64,
+    /// Milliseconds until the bucket is empty.
+    pub reset_ms: u64,
+}
+
+priv fn meter_check(limit: u64, window_ms: u64) fails { Unavailable } {
+    let size = limit.checked_mul(window_ms) ?? 0
+    if size == 0 || size > MAX_COUNT { fail Unavailable { why: "the limit or the window of the meter is 0 or too large" } }
+}
+
+priv fn up(a: u64, b: u64) -> u64 { a / b + (if a % b > 0 { 1 } else { 0 }) }
+
+/// One call at `now`, on the text of the last one. One call is `window_ms` units and `limit` units drain in a millisecond, so whole numbers are exact.
+/// The second value is the new text, for a call that fits.
+priv fn meter_step(old: Option<str>, limit: u64, window_ms: u64, now: u64) -> (Metered, Option<str>) fails { Unavailable } {
+    let size = limit * window_ms
+    let level: u64 = 0
+    if old is .Some(text) {
+        let parts = text.split(":")
+        if parts.len() != 2 { fail Unavailable { why: "the entry is not a meter" } }
+        let gone = now.saturating_sub(count_of(parts[1])?)
+        let was = std.num.min<u64>(count_of(parts[0])?, size)
+        level = if gone >= window_ms { 0 } else { was.saturating_sub(gone * limit) }
+    }
+
+    let over = (level + window_ms).saturating_sub(size)
+    if over > 0 { return (Metered { ok: false, left: 0, wait_ms: up(over, limit), reset_ms: up(level, limit) }, .None) }
+    level += window_ms
+    let room = size - level
+    let wait = if room >= window_ms { 0 } else { up(window_ms - room, limit) }
+    (Metered { ok: true, left: room / window_ms, wait_ms: wait, reset_ms: up(level, limit) }, .Some("$level:$now"))
+}

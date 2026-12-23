@@ -41,13 +41,14 @@ layer Down: hyper.store.Store {
     fn add(key: str, value: str, ttl_ms: u64) -> bool fails { hyper.store.Unavailable } { fail hyper.store.Unavailable { why: "down" } }
     fn swap(key: str, old: Option<str>, new: str, ttl_ms: u64) -> bool fails { hyper.store.Unavailable } { fail hyper.store.Unavailable { why: "down" } }
     fn incr(key: str, by: u64, ttl_ms: u64) -> (u64, u64) fails { hyper.store.Unavailable } { fail hyper.store.Unavailable { why: "down" } }
+    fn meter(key: str, limit: u64, window_ms: u64) -> hyper.store.Metered fails { hyper.store.Unavailable } { fail hyper.store.Unavailable { why: "down" } }
     fn delete(key: str) -> bool fails { hyper.store.Unavailable } { fail hyper.store.Unavailable { why: "down" } }
 }
 
 fn status(method: http.Method, path: str, headers: str = "") -> u16 needs { hyper.App } { hyper.call(method, path, headers).status }
 
 test "the request above the limit gets 429 with the time to wait, and a new window starts over" {
-    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), ShopLive, Shop.App, Plugin(Config { limit: 2, window: "10s" }), Fake() } {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), ShopLive, Shop.App, Plugin(Config { limit: 2, window: "10s", algorithm: .Window }), Fake() } {
         let one = hyper.call(.Get, "/a")
         assert one.status == 200 && one.header("RateLimit-Limit") == .Some("2") && one.header("RateLimit-Remaining") == .Some("1") && one.header("RateLimit-Reset") == .Some("10")
         assert hyper.call(.Get, "/a").header("RateLimit-Remaining") == .Some("0")
@@ -111,5 +112,53 @@ test "the description says which operations answer 429" {
     }
     provide { Down, ShopLive, Shop.App, Plugin(Config { limit: 1 }) } {
         for e in hyper.App.spec().endpoints { assert e.failures.any({ f => f.status == 429 }) && e.failures.any({ f => f.status == 503 }) }
+    }
+}
+
+/// How many requests pass: one, then 100 at the end of its window and 100 more at the start of the next.
+fn around_the_end() -> u64 needs { hyper.App, std.sys.Clock.TestControl } {
+    let passed: u64 = 0
+    if status(.Get, "/a") == 200 { passed += 1 }
+    for pause in [9900i64, 200] {
+        std.sys.Clock.TestControl.advance(std.time.millis(pause))
+        for _ in 0..100 { if status(.Get, "/a") == 200 { passed += 1 } }
+    }
+    passed
+}
+
+test "a bucket has no burst at the end of a window, and a window has one" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), ShopLive, Shop.App, Plugin(Config { limit: 100, window: "10s" }), Fake() } {
+        // One, then a full bucket of 100, then the 2 that fit after 200 ms.
+        assert around_the_end() == 103
+    }
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), ShopLive, Shop.App, Plugin(Config { limit: 100, window: "10s", algorithm: .Window }), Fake() } {
+        assert around_the_end() == 200
+    }
+}
+
+test "a full bucket says when the next request fits" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), ShopLive, Shop.App, Plugin(Config { limit: 2, window: "10s" }) } {
+        assert hyper.call(.Get, "/a").header("RateLimit-Reset") == .Some("5") && hyper.call(.Get, "/a").header("RateLimit-Reset") == .Some("10")
+        let over = hyper.call(.Get, "/a")
+        assert over.status == 429 && over.header("Retry-After") == .Some("5") && over.header("RateLimit-Reset") == .Some("10")
+        // A refused request does not count, so the caller gets in at the time that it was told.
+        for _ in 0..50 { assert status(.Get, "/a") == 429 }
+        std.sys.Clock.TestControl.advance(std.time.millis(5000))
+        assert status(.Get, "/a") == 200 && status(.Get, "/a") == 429
+    }
+}
+
+test "no text traps the limit parser" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let pieces = ["1", "0", "9", "10", "/", "//", "m", "s", "ms", "h", "d", " ", "-", ".", "é", "\0", "18446744073709551615", "99999999999999999999", "1m"]
+    for _ in 0..2000 {
+        let (n, ms) = (t.pick(100_000) + 1, t.pick(86_400_000) + 1)
+        assert parse("$n/${ms}ms") == .Some((n, ms))
+        let text: str = ""
+        for _ in 0..t.pick(7) { text.push(pieces[t.pick(pieces.len())]) }
+        if parse(text) is .Some((limit, window)) {
+            assert limit > 0 && window > 0 && limit <= hyper.store.MAX_COUNT / window
+            assert text.split("/").len() == 2
+        }
     }
 }

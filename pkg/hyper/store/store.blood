@@ -27,6 +27,8 @@ pub shareable service Store {
     /// has left (`0` when it never expires). Only the call that creates the counter sets its time.
     /// An entry that is no number, or a count above `MAX_COUNT`, is refused.
     fn incr(key: str, by: u64, ttl_ms: u64) -> (u64, u64) fails { Unavailable }
+    /// Asks for one call of at most `limit` in `window_ms`, and counts it when it fits. The whole limit fits at once, and then one more call each time that `window_ms / limit` goes by.
+    fn meter(key: str, limit: u64, window_ms: u64) -> Metered fails { Unavailable }
     /// Says whether there was an entry.
     fn delete(key: str) -> bool fails { Unavailable }
 }

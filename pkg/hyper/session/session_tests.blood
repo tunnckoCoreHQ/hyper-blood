@@ -402,6 +402,7 @@ layer Broken: hyper.store.Store {
     fn add(_key: str, _value: str, _ttl_ms: u64) -> bool fails { hyper.store.Unavailable } { fail hyper.store.Unavailable { why: "down" } }
     fn swap(_key: str, _old: Option<str>, _new: str, _ttl_ms: u64) -> bool fails { hyper.store.Unavailable } { fail hyper.store.Unavailable { why: "down" } }
     fn incr(_key: str, _by: u64, _ttl_ms: u64) -> (u64, u64) fails { hyper.store.Unavailable } { fail hyper.store.Unavailable { why: "down" } }
+    fn meter(_key: str, _limit: u64, _window_ms: u64) -> hyper.store.Metered fails { hyper.store.Unavailable } { fail hyper.store.Unavailable { why: "down" } }
     fn delete(_key: str) -> bool fails { hyper.store.Unavailable } { fail hyper.store.Unavailable { why: "down" } }
 }
 

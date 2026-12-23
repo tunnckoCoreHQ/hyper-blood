@@ -1,11 +1,20 @@
 /// A limit on how many requests a caller sends in a window of time.
 namespace hyper.rate_limit
 
+@derive(Copy, Eq, Show)
+pub enum Algorithm {
+    /// The whole limit fits at once, and then one more request each time that `window / limit` goes by.
+    Bucket,
+    /// The whole limit fits in each window. A window starts with the first request, so twice the limit can come around its end.
+    Window,
+}
+
 pub struct Config {
     /// Requests of one caller in one window, over the whole app. `0` limits only the operations that say so.
     pub limit: u64 = 0,
     /// `10s`, `1m`, `1h` or `1d`.
     pub window: str = "1m",
+    pub algorithm: Algorithm = Algorithm.Bucket,
     /// Lets every request pass while the store is down. Off, because the limit guards the sign-in and what costs money.
     pub open_when_down: bool = false,
 }
@@ -20,7 +29,8 @@ priv fn parse(text: str) -> Option<(u64, u64)> {
     if parts.len() != 2 { return .None }
     let limit = (try std.num.parse_u64(parts[0].trim())).ok()?
     let window = hyper.store.duration_ms(parts[1])?
-    if limit == 0 || window == 0 || window > hyper.store.MAX_TTL_MS { return .None }
+    let size = (try limit.checked_mul(window)).ok()?
+    if size == 0 || size > hyper.store.MAX_COUNT || window > hyper.store.MAX_TTL_MS { return .None }
     .Some((limit, window))
 }
 
@@ -51,15 +61,22 @@ pub fn who(c: hyper.Ctx) -> str {
 }
 
 @derive(Copy)
-struct Taken { limit: u64, left: u64, reset_s: u64, over: bool }
+struct Taken { limit: u64, left: u64, reset_s: u64, wait_s: u64, over: bool }
 
-priv fn take(rule: Rule, caller: str) -> Taken needs { hyper.store.Store } fails { hyper.store.Unavailable } {
-    let (count, left_ms) = hyper.store.Store.incr(hyper.store.key("rate", [rule.name.clone(), "${rule.window_ms}", caller.clone()]), 1, rule.window_ms)?
-    Taken {
-        limit: rule.limit,
-        left: rule.limit.saturating_sub(count),
-        reset_s: std.num.max<u64>(1, left_ms / 1000 + (if left_ms % 1000 > 0 { 1 } else { 0 })),
-        over: count > rule.limit,
+priv fn seconds(ms: u64) -> u64 { ms / 1000 + (if ms % 1000 > 0 { 1 } else { 0 }) }
+
+priv fn take(how: Algorithm, rule: Rule, caller: str) -> Taken needs { hyper.store.Store } fails { hyper.store.Unavailable } {
+    let key = hyper.store.key("rate", ["$how", rule.name.clone(), "${rule.window_ms}", caller.clone()])
+    match how {
+        .Bucket => {
+            let m = hyper.store.Store.meter(key, rule.limit, rule.window_ms)?
+            Taken { limit: rule.limit, left: m.left, reset_s: seconds(m.reset_ms), wait_s: std.num.max<u64>(1, seconds(m.wait_ms)), over: !m.ok }
+        },
+        .Window => {
+            let (count, left_ms) = hyper.store.Store.incr(key, 1, rule.window_ms)?
+            let reset_s = std.num.max<u64>(1, seconds(left_ms))
+            Taken { limit: rule.limit, left: rule.limit.saturating_sub(count), reset_s, wait_s: reset_s, over: count > rule.limit }
+        },
     }
 }
 
@@ -91,14 +108,14 @@ pub layer Plugin(move config: Config): hyper.App needs { hyper.App, hyper.store.
         for id in [http.NO_ROUTE, c.route()] {
             let .Some(rule) = rules.get_view(id) else { continue }
             if id == http.NO_ROUTE && tight is .Some(_) { continue }
-            let t = try { take(rule, caller)? } catch {
+            let t = try { take(config.algorithm, rule, caller)? } catch {
                 hyper.store.Unavailable { .. } => {
                     if config.open_when_down { continue }
                     return hyper.store.down()
                 },
             }
             if t.over {
-                let wait = "${t.reset_s}"
+                let wait = "${t.wait_s}"
                 note(mut c, t)
                 return hyper.problem(429, LIMITED.code, LIMITED.message, "Wait $wait seconds and try again.").with_header("Retry-After", wait)
             }

@@ -6,7 +6,7 @@ name: ci
 #            counts a skipped required job as passed.
 #   check    format, lints, types, the release setup, and the knowledge base in
 #            lat.md.
-#   test     every test.
+#   test     every test, with a Redis server.
 #
 # The branch rules require check and test. The queue tests the commit that
 # lands, so no check runs again on master. The workflow preview.yml waits for
@@ -75,4 +75,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.depot/actions/setup
+      - name: Start Redis
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq redis-server > /dev/null
+          redis-server --port 6399 --save "" --daemonize yes
+          timeout 10 sh -c "until redis-cli -p 6399 ping; do sleep 0.2; done"
       - run: blood test
+        env:
+          HYPER_REDIS_URL: redis://127.0.0.1:6399/9
