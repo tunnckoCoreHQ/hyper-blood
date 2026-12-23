@@ -73,8 +73,8 @@ fn ran(args: Vec<str>, tty: bool = false, input: str = "", env: Vec<(str, str)> 
         let _ = try std.sys.write_text("/job.json", r#"{"title":"file","howMuch":2}"#)
         let spec = Jobs.spec()
         let tree = cli.root("jobs", "")
-        let commands = grow(mut tree, cli.ROOT_CMD, spec, "jobs", "http://jobs.test/")
-        let code = try { chosen_one(cli.matches(move tree, args)?, cli.ROOT_CMD, commands, spec, "jobs", "http://jobs.test/") } catch { u => cli.report(u) }
+        let commands = grow(mut tree, spec, "jobs", "http://jobs.test/")
+        let code = try { chosen_one(cli.matches(move tree, args)?, commands, spec, "jobs", "http://jobs.test/") } catch { u => cli.report(u) }
         Ran { code, out: std.sys.Stdio.Capture.stdout_text() ?? "?", err: std.sys.Stdio.Capture.stderr_text() ?? "?" }
     }
 }
@@ -137,17 +137,17 @@ test "credentials come from the environment, and no message repeats them" {
     provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture } {
         std.sys.Env.Test.set("JOBS_TOKEN", "hunter2")
         let tree = cli.root("jobs", "")
-        let commands = grow(mut tree, cli.ROOT_CMD, spec, "jobs", "http://jobs.test")
+        let commands = grow(mut tree, spec, "jobs", "http://jobs.test")
         let m = cli.matches(move tree, ["jobs", "get", "1"])?
-        let r = build(m, commands[1], connection(m, cli.ROOT_CMD, spec, "jobs", "http://jobs.test")?, spec.defs)?
+        let r = build(m, commands[1], connection(m, cli.chosen(m, cli.ROOT_CMD), spec, "jobs", "http://jobs.test")?, spec.defs)?
         assert r.headers.get("Authorization") == .Some("Bearer hunter2") && r.url == "http://jobs.test/jobs/1"
     }
-    let lines: Vec<Vec<str>> = [["--url", "http://ada:hunter2@x.test", "jobs", "get", "1"], ["--token", "hunter2\n", "jobs", "get", "1"], ["--header", "hunter2", "jobs", "get", "1"], ["--token", "hunter2", "jobs", "get", "-1"]]
+    let lines: Vec<Vec<str>> = [["jobs", "--url", "http://ada:hunter2@x.test", "get", "1"], ["jobs", "get", "1", "--token", "hunter2\n"], ["jobs", "--header", "hunter2", "get", "1"], ["jobs", "get", "--token", "hunter2", "-1"]]
     for args in lines {
         let r = ran(args)
         assert r.code != 0 && !r.err.contains("hunter2") && !r.out.contains("hunter2")
     }
-    assert !ran(["--help"], false, "", [("JOBS_TOKEN", "hunter2")]).out.contains("hunter2")
+    assert !ran(["jobs", "--help"], false, "", [("JOBS_TOKEN", "hunter2")]).out.contains("hunter2")
 }
 
 test "the help comes from the docs and the rules" {
@@ -205,15 +205,15 @@ test "an API key goes where the spec says, and only an API with a key has the fl
         provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture } {
             std.sys.Env.Test.set("JOBS_API_KEY", "a&b")
             let tree = cli.root("jobs", "")
-            let commands = grow(mut tree, cli.ROOT_CMD, spec, "jobs", "")
-            let m = cli.matches(move tree, ["--url", "http://jobs.test", "jobs", "get", "1"])?
-            let r = build(m, commands[1], connection(m, cli.ROOT_CMD, spec, "jobs", "")?, spec.defs)?
+            let commands = grow(mut tree, spec, "jobs", "")
+            let m = cli.matches(move tree, ["jobs", "--url", "http://jobs.test", "get", "1"])?
+            let r = build(m, commands[1], connection(m, cli.chosen(m, cli.ROOT_CMD), spec, "jobs", "")?, spec.defs)?
             assert r.url == "http://jobs.test/jobs/1$query"
             assert r.headers.get("X-Api-Key") == (if place is .Header { .Some("a&b") } else { .None })
             assert r.headers.get("Cookie") == (if place is .Cookie { .Some("key=a&b") } else { .None })
         }
     }
-    assert ran(["--api-key", "x", "jobs", "get", "1"]).code == EXIT_USAGE
+    assert ran(["jobs", "--api-key", "x", "get", "1"]).code == EXIT_USAGE
 }
 
 fn is_even(x: u8) -> bool { x % 2 == 0 }
@@ -244,4 +244,24 @@ test "a key in a header wins over the cookie of a session" {
     spec.add_scheme(hyper.Scheme { name: "session", proof: .ApiKey { at: .Cookie, name: "sid" } })
     spec.add_scheme(hyper.Scheme { name: "key", proof: .ApiKey { at: .Header, name: "X-Api-Key" } })
     assert key_place(spec) is .Some(p) && p.1 == "X-Api-Key"
+}
+
+@derive(hyper.Api)
+shareable service Client {
+    @hyper.get(path: "/client")
+    fn find() -> str
+}
+
+test "an API with the name of a command of the app is refused, with the name to change" {
+    assert clash(Jobs.spec()) == .None
+    assert clash(Client.spec()) == .Some("the service `Client` and the command `client` of the app have the same name. Rename the service, such as `ClientApi`.")
+}
+
+test "the help of an app has its APIs and its own commands apart" {
+    let tree = cli.root("jobs", "")
+    let _ = grow(mut tree, Jobs.spec(), "jobs", "")
+    for word in APP_COMMANDS { let _ = cli.sub(mut tree, cli.ROOT_CMD, word.clone(), "Part of the app") }
+    let text = try { let _ = cli.matches(move tree, ["--help"])?; "" } catch { u => cli.show(two_groups(move u)) }
+    assert text.contains("\nAPI:\n  jobs      The operations of Jobs\n\nApp:\n  serve     Part of the app\n  mcp ")
+    assert !text.contains("Commands:")
 }

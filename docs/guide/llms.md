@@ -8,7 +8,7 @@ description: The API in Markdown for language models
 The plugin `hyper.llms.Serve` serves your API in Markdown, in the format of [llmstxt.org](https://llmstxt.org). It comes from the same definition as the server.
 
 ```rust
-provide { std.sys.Host, TodosInMemory, Todos.App, hyper.llms.Serve(hyper.llms.Options {}) } {
+provide { std.sys.Host, BooksInMemory, Books.App, hyper.llms.Serve(hyper.llms.Options {}) } {
     hyper.serve(8080)?
 }
 ```
@@ -33,4 +33,4 @@ An operation with `hidden: true` is in neither. The plugin describes the APIs in
 
 Everyone can read both files. To close them, put a plugin that refuses the request around this one.
 
-`hyper.llms.index(Todos.spec(), options)` and `hyper.llms.full(Todos.spec(), options)` give the same texts as a `str`.
+`hyper.llms.index(Books.spec(), options)` and `hyper.llms.full(Books.spec(), options)` give the same texts as a `str`.

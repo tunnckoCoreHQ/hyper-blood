@@ -29,8 +29,30 @@ priv fn option(name: str, short: str, value: str) -> cli.ArgRole {
     .Option { short: short.clone(), long: name.clone(), value_name: value.clone() }
 }
 
-/// Adds the commands of `s` and the flags for the connection to `parent`.
-priv fn grow(mut out: cli.Spec, parent: cli.CmdId, s: hyper.Spec, name: str, url: str) -> Vec<Command> {
+/// Adds a command for each API of `s` to the root. The flags for the connection are on each API,
+/// because no other command of an app talks to a server.
+priv fn grow(mut out: cli.Spec, s: hyper.Spec, name: str, url: str) -> Vec<Command> {
+    let commands: Vec<Command> = []
+    for e in s.endpoints {
+        if e.hidden { continue }
+        let group = api_word(e)
+        let api = out.find_child(cli.ROOT_CMD, group) ?? {
+            let made = cli.sub(mut out, cli.ROOT_CMD, group.clone(), "The operations of ${e.api}")
+            connection_flags(mut out, made, s, name, url)
+            made
+        }
+        let word = hyper.internal.apply_case(e.name, "kebab-case")
+        while out.find_child(api, word).is_some() { word.push("-2") }
+        let id = cli.sub(mut out, api, word, about(e))
+        commands.push(operation(mut out, id, e.clone(), s.defs))
+    }
+    commands
+}
+
+/// The command of the API that `e` belongs to.
+priv fn api_word(e: hyper.Endpoint) -> str { hyper.internal.apply_case(e.api, "kebab-case") }
+
+priv fn connection_flags(mut out: cli.Spec, api: cli.CmdId, s: hyper.Spec, name: str, url: str) {
     let env = env_name(name)
     let add: Vec<(str, str, str, cli.Kind, str)> = [
         ("url", "", "URL", .Maybe, "Where the API is, or ${env}_URL.${if url.is_empty() { "" } else { " Without both: $url" }}"),
@@ -43,21 +65,9 @@ priv fn grow(mut out: cli.Spec, parent: cli.CmdId, s: hyper.Spec, name: str, url
         add.push(("api-key", "", "KEY", .Maybe, "The API key, sent as ${place.1}. ${env}_API_KEY keeps it out of the list of processes."))
     }
     for (key, short, value, kind, help) in add {
-        let _ = cli.arg(mut out, parent, key.clone(), kind, cli.Attrs { role: option(key, short, value), help: help.clone(), section: "Connection" })
+        let _ = cli.arg(mut out, api, key.clone(), kind, cli.Attrs { role: option(key, short, value), help: help.clone(), section: "Connection" })
     }
-    let _ = cli.arg(mut out, parent, "json", .Flag, cli.Attrs { role: .Flag { long: "json" }, help: "Print the reply as JSON, also on a terminal.", section: "Connection" })
-
-    let commands: Vec<Command> = []
-    for e in s.endpoints {
-        if e.hidden { continue }
-        let group = hyper.internal.apply_case(e.api, "kebab-case")
-        let api = out.find_child(parent, group) ?? cli.sub(mut out, parent, group.clone(), "The operations of ${e.api}")
-        let word = hyper.internal.apply_case(e.name, "kebab-case")
-        while out.find_child(api, word).is_some() { word.push("-2") }
-        let id = cli.sub(mut out, api, word, about(e))
-        commands.push(operation(mut out, id, e.clone(), s.defs))
-    }
-    commands
+    let _ = cli.arg(mut out, api, "json", .Flag, cli.Attrs { role: .Flag { long: "json" }, help: "Print the reply as JSON, also on a terminal.", section: "Connection" })
 }
 
 priv fn about(e: hyper.Endpoint) -> str {

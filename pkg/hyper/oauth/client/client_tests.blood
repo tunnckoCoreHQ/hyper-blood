@@ -74,14 +74,14 @@ test "a person signs in once, and the request to the provider proves the browser
         defer hyper.jose.Signer.wipe(move s)
         assert me("a=b").status == 401
 
-        let f = start("/auth/idp/login?return_to=%2Ftodos%3Fpage%3D2")?
+        let f = start("/auth/idp/login?return_to=%2Fbooks%3Fpage%3D2")?
         assert f.cookie.starts_with("__Host-oauth=")
         assert f.asked.get("response_type") == .Some("code") && f.asked.get("client_id") == .Some("app") && f.asked.get("scope") == .Some("openid profile email")
         assert f.asked.get("redirect_uri") == .Some("https://app.example/auth/idp/callback") && f.asked.get("code_challenge_method") == .Some("S256")
 
         answer_tokens(s, id_token(s, f.nonce)?)
         let r = back(f)
-        assert r.status == 303 && location(r) == "/todos?page=2" && r.header("Referrer-Policy") == .Some("no-referrer")
+        assert r.status == 303 && location(r) == "/books?page=2" && r.header("Referrer-Policy") == .Some("no-referrer")
         let session = cookie_of(r)
         assert session.starts_with("__Host-session=") && text(me(session)) == "idp:ada"
 

@@ -41,7 +41,7 @@ priv fn sv_config(o: Serve) -> http.Config {
 /// Serves the app until `SIGINT` or `SIGTERM`, then takes no new request and gives the open ones
 /// `drain_ms` to finish.
 ///
-///     provide { std.sys.Host, std.tasks.PoolTasks, TodosInMemory, Todos.App } {
+///     provide { std.sys.Host, std.tasks.PoolTasks, BooksInMemory, Books.App } {
 ///         hyper.run(hyper.Serve { port: 3000, public: true })?
 ///     }
 pub fn run(options: Serve) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {

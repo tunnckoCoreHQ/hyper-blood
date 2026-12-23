@@ -8,15 +8,15 @@ description: Requests in memory, assertions, a check against the spec, and a fuz
 The namespace `hyper.testing` sends requests to an app in memory, through every plugin, and checks the replies. It opens no socket.
 
 ```rust
-test "a new todo can be read back" {
-    provide { TodosInMemory, Todos.App } {
-        hyper.testing.post("/todos").json(NewTodo { title: "milk" }).send().expect_status(201)
+test "a new book can be read back" {
+    provide { BooksInMemory, Books.App } {
+        hyper.testing.post("/books").json(NewBook { title: "Dune" }).send().expect_status(201)
 
-        let r = hyper.testing.get("/todos/1").send()
+        let r = hyper.testing.get("/books/1").send()
         r.expect_status(200)
-        r.expect_json(r#"{"title":"milk"}"#)
+        r.expect_json(r#"{"title":"Dune"}"#)
 
-        hyper.testing.get("/todos/9").send().expect_problem(404, "todo_missing")
+        hyper.testing.get("/books/9").send().expect_problem(404, "book_missing")
     }
 }
 ```
@@ -46,7 +46,7 @@ A reply has `status()`, `header(name)`, `text()` and `json<T>()`. A failed check
 | `expect_header(name, value)` | The header has this value |
 | `expect_text(text)` | The body is this text |
 | `expect_json(part)` | The JSON body holds every key and item of `part` |
-| `expect_problem(404, "todo_missing")` | The reply is a problem with this status and code |
+| `expect_problem(404, "book_missing")` | The reply is a problem with this status and code |
 | `expect_issue("body.title", "too_short")` | The reply is `400 validation_failed` with this issue |
 
 ## Callers
@@ -54,8 +54,8 @@ A reply has `status()`, `header(name)`, `text()` and `json<T>()`. A failed check
 `hyper.testing.Callers` stands in for an auth plugin. It believes the caller that `as_caller` names, so use it in tests only:
 
 ```rust
-provide { TodosInMemory, Todos.App, hyper.testing.Callers } {
-    hyper.testing.delete("/todos/1").as_caller("ada", "todos:write").send().expect_status(204)
+provide { BooksInMemory, Books.App, hyper.testing.Callers } {
+    hyper.testing.delete("/books/1").as_caller("ada", "books:write").send().expect_status(204)
 }
 ```
 
@@ -64,8 +64,8 @@ provide { TodosInMemory, Todos.App, hyper.testing.Callers } {
 `hyper.testing.SpecCheck` reads every reply of the API. A reply with a status, a body or a failure that the spec does not have becomes `500` with the code `spec_broken`, and the detail names what is wrong. Put it right after the API, because a plugin may add statuses of its own.
 
 ```rust
-provide { TodosInMemory, Todos.App, hyper.testing.SpecCheck } {
-    hyper.testing.get("/todos/1").send().expect_status(200)
+provide { BooksInMemory, Books.App, hyper.testing.SpecCheck } {
+    hyper.testing.get("/books/1").send().expect_status(200)
 }
 ```
 
@@ -75,7 +75,7 @@ provide { TodosInMemory, Todos.App, hyper.testing.SpecCheck } {
 
 ```rust
 test "the API keeps its spec" (seed: u64) {
-    provide { TodosInMemory, Todos.App } { hyper.testing.fuzz(seed).expect_clean() }
+    provide { BooksInMemory, Books.App } { hyper.testing.fuzz(seed).expect_clean() }
 }
 ```
 

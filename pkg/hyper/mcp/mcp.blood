@@ -1,6 +1,6 @@
 /// `hyper.mcp`: the operations with `tool: true` as tools of the Model Context Protocol.
 ///
-///     provide { std.sys.Host, TodosInMemory, Todos.App, hyper.mcp.Mcp(.{}) } { hyper.serve(8080)? }
+///     provide { std.sys.Host, BooksInMemory, Books.App, hyper.mcp.Mcp(.{}) } { hyper.serve(8080)? }
 ///
 /// Put it after the plugins that act on an operation, because a tool call goes through the
 /// plugins before it in `provide`. An auth plugin may stand on either side.

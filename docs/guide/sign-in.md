@@ -14,9 +14,9 @@ For people in a browser, use [sessions](sessions.md).
 ## API keys
 
 ```rust
-let ci = hyper.api_key.Key.of("ci", secret, ["todos:read"])?
+let ci = hyper.api_key.Key.of("ci", secret, ["books:read"])?
 provide {
-    std.sys.Host, TodosInMemory, Todos.App,
+    std.sys.Host, BooksInMemory, Books.App,
     hyper.api_key.Static([ci]), hyper.api_key.Auth(hyper.api_key.Config { prefix: "sk_" }),
 } { hyper.serve(8080)? }
 ```

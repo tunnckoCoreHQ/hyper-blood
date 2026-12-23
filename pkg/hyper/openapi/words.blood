@@ -1,7 +1,7 @@
 /// Types and limits in words, for the docs page and `llms.txt`.
 namespace hyper.openapi
 
-/// The type as a person writes it: `Todo[]`, `string or null`.
+/// The type as a person writes it: `Book[]`, `string or null`.
 pub fn type_text(ty: hyper.Type) -> str {
     match ty {
         .Any => "any",

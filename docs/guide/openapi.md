@@ -8,7 +8,7 @@ description: The OpenAPI document, the docs page and the schemas that hyper-bloo
 The plugin `hyper.openapi.Serve` serves an OpenAPI document at `/openapi.json` and a docs page at `/docs`. Both come from the same definition as the server.
 
 ```rust
-provide { std.sys.Host, TodosInMemory, Todos.App, hyper.openapi.Serve(hyper.openapi.Options {}) } {
+provide { std.sys.Host, BooksInMemory, Books.App, hyper.openapi.Serve(hyper.openapi.Options {}) } {
     hyper.serve(8080)?
 }
 ```
@@ -38,7 +38,7 @@ hyper.openapi.Options { schemes: [
 ] }
 ```
 
-The other ways are `.Basic`, `.OpenId { url: ".." }` and `.OAuth { metadata: "..", authorize: "..", token: "..", scopes: [("todos:read", "Read todos.")] }`. OpenAPI 3.1 has no field for the metadata URL of OAuth 2, so it is under `x-oauth2-metadata-url` there, and under `oauth2MetadataUrl` in 3.2.
+The other ways are `.Basic`, `.OpenId { url: ".." }` and `.OAuth { metadata: "..", authorize: "..", token: "..", scopes: [("books:read", "Read books.")] }`. OpenAPI 3.1 has no field for the metadata URL of OAuth 2, so it is under `x-oauth2-metadata-url` there, and under `oauth2MetadataUrl` in 3.2.
 
 ## What is in the document
 
@@ -47,7 +47,7 @@ The other ways are `.Basic`, `.OpenId { url: ".." }` and `.OAuth { metadata: "..
 - An operation with `hidden: true` is not in it, and neither is a type that only a hidden operation uses.
 - OpenAPI 3.1 has no field for the method `QUERY`. Such an operation is under `x-query` there, and under `query` in 3.2.
 
-`hyper.openapi.document(Todos.spec(), options)` gives the same document as a `str`, for a file or a test.
+`hyper.openapi.document(Books.spec(), options)` gives the same document as a `str`, for a file or a test.
 
 ## The docs page
 
@@ -64,7 +64,7 @@ Everyone can read the document and the page. To close them, put a plugin that re
 Every type with `@derive(hyper.Schema)` has a JSON Schema 2020-12. `hyper.openapi.whole_schema` holds the type and every type that it uses, in `$defs`:
 
 ```rust
-let (ty, defs) = hyper.describe<NewTodo>()
+let (ty, defs) = hyper.describe<NewBook>()
 let schema = hyper.openapi.whole_schema(ty, defs)
 std.sys.Stdio.write_out(std.json.encode(schema))?
 ```

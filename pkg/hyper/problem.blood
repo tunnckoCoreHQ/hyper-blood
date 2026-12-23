@@ -47,9 +47,9 @@ pub struct FailureAttrs {
 /// An error that an operation may answer with. The fields of the error never reach the caller.
 ///
 ///     @derive(hyper.Failure)
-///     pub enum TodoError {
-///         /// There is no todo with this id.
-///         @hyper.Failure(status: 404) TodoMissing { id: u64 },
+///     pub enum BookError {
+///         /// There is no book with this id.
+///         @hyper.Failure(status: 404) BookMissing { id: u64 },
 ///     }
 @deriver(derive_failure, attrs: FailureAttrs, uses: [std.Vec, hyper.internal.failure])
 pub trait Failure {

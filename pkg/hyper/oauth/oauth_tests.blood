@@ -38,8 +38,8 @@ test "a parameter comes once" {
 }
 
 test "only a path of the app is a place to return to" {
-    assert local_path("/todos?page=2") == "/todos?page=2" && local_path("/") == "/"
-    for bad in ["", "todos", "//evil.example", "/\\evil.example", "/a\\b", "https://evil.example", "javascript:alert(1)", "/\t/evil.example", "/a\r\nSet-Cookie: x=1", " /a", "/é"] {
+    assert local_path("/books?page=2") == "/books?page=2" && local_path("/") == "/"
+    for bad in ["", "books", "//evil.example", "/\\evil.example", "/a\\b", "https://evil.example", "javascript:alert(1)", "/\t/evil.example", "/a\r\nSet-Cookie: x=1", " /a", "/é"] {
         assert local_path(bad, "/home") == "/home"
     }
 }

@@ -5,26 +5,26 @@ description: Operations, parameters, schemas, failures and plugins
 
 # Define an API
 
-An API is a service with a route on each operation. A layer answers the operations, and `Todos.App` serves them. The service is `shareable`, because a server can run [two operations at the same moment](server.md#slow-operations).
+An API is a service with a route on each operation. A layer answers the operations, and `Books.App` serves them. The service is `shareable`, because a server can run [two operations at the same moment](server.md#slow-operations).
 
 ```rust
 @derive(hyper.Api)
-@hyper.api(prefix: "/v1", title: "Todos", version: "1.0.0")
-pub shareable service Todos {
-    /// One todo.
-    @hyper.get(path: "/todos/{id}")
-    @hyper.docs(id: "The id of the todo.")
-    fn get(id: u64) -> Todo fails { TodoError }
+@hyper.api(prefix: "/v1", title: "Books", version: "1.0.0")
+pub shareable service Books {
+    /// One book.
+    @hyper.get(path: "/books/{id}")
+    @hyper.docs(id: "The id of the book.")
+    fn get(id: u64) -> Book fails { BookError }
 }
 
-pub layer TodosInMemory: Todos {
-    fn get(id: u64) -> Todo fails { TodoError } {
-        if id == 1 { Todo { id, title: "milk" } } else { fail .TodoMissing { id } }
+pub layer BooksInMemory: Books {
+    fn get(id: u64) -> Book fails { BookError } {
+        if id == 1 { Book { id, title: "Dune" } } else { fail .BookMissing { id } }
     }
 }
 
 pub fn main() fails { std.sys.IoError, http.RouteConflict } {
-    provide { std.sys.Host, TodosInMemory, Todos.App } { hyper.serve(8080)? }
+    provide { std.sys.Host, BooksInMemory, Books.App } { hyper.serve(8080)? }
 }
 ```
 
@@ -50,8 +50,8 @@ A parameter comes from the path when the path names it. Else it comes from the q
 ```rust
 @derive(hyper.Schema)
 @hyper.Schema(rename_all: "camelCase")
-pub struct NewTodo {
-    /// What to do.
+pub struct NewBook {
+    /// The title on the cover.
     @hyper.Schema(min_len: 1, max_len: 200) pub title: str,
     @hyper.Schema(min: 1, max: 5) pub priority: u8 = 3,
     @hyper.Schema(format: "email") pub owner: Option<str>,
@@ -96,7 +96,7 @@ A body that is no JSON gets `400` with the code `invalid_json`, and one that nes
 `hyper.validate` checks a JSON value against a description, without the Blood type:
 
 ```rust
-let (ty, defs) = hyper.describe<NewTodo>()
+let (ty, defs) = hyper.describe<NewBook>()
 let issues = hyper.validate(std.json.Value.parse(text)?, ty, defs)
 ```
 
@@ -106,15 +106,15 @@ An error that an operation may answer with derives `hyper.Failure`. The doc comm
 
 ```rust
 @derive(hyper.Failure)
-pub enum TodoError {
-    /// There is no todo with this id.
-    @hyper.Failure(status: 404) TodoMissing { id: u64 },
+pub enum BookError {
+    /// There is no book with this id.
+    @hyper.Failure(status: 404) BookMissing { id: u64 },
 }
 ```
 
 ## Access
 
-`auth: true` on a route, or on `@hyper.api(..)` for all of them, needs a known caller. `scopes: "todos:read todos:write"` needs a caller with every scope. Without an auth plugin such a route answers `401`, so a plugin that you forget never opens a route.
+`auth: true` on a route, or on `@hyper.api(..)` for all of them, needs a known caller. `scopes: "books:read books:write"` needs a caller with every scope. Without an auth plugin such a route answers `401`, so a plugin that you forget never opens a route.
 
 ## Plugins
 
@@ -123,7 +123,7 @@ A plugin is a layer that wraps the app. The first one in `provide` is the closes
 ```rust
 layer Timing: hyper.App needs { hyper.App } {
     fn handle(mut c: hyper.Ctx) -> http.Response {
-        c.set_header("X-Served-By", "todos")
+        c.set_header("X-Served-By", "shelf")
         hyper.App.handle(mut c)
     }
     ..
@@ -157,7 +157,7 @@ layer Limit: hyper.App needs { hyper.App } {
 `hyper_peers.SocketPeers` reads the address from the socket. It asks the C library, so it is in [a package of its own](install.md#the-packages-beside-it), and the package of your app needs the line `ffi: Ffi {}` beside its `name`:
 
 ```rust
-provide { std.sys.Host, std.os.Libc, TodosInMemory, Todos.App, hyper_peers.SocketPeers } { hyper.serve(8080)? }
+provide { std.sys.Host, std.os.Libc, BooksInMemory, Books.App, hyper_peers.SocketPeers } { hyper.serve(8080)? }
 ```
 
 A plugin that guards something by the address, such as a rate limit, says so in the spec. The server then refuses to start when nothing tells the address, and the error names the plugin and what to add. A plugin of your own does the same with `s.needs_address.push("my plugin")` in its `spec()`.
@@ -178,7 +178,7 @@ A wrong number of proxies lets a caller pick its own address. The socket gives I
 `Mount` adds an API to an app, under a prefix:
 
 ```rust
-provide { std.sys.Host, TodosInMemory, HealthLive, Todos.App, Health.Mount("/ops") } { hyper.serve(8080)? }
+provide { std.sys.Host, BooksInMemory, HealthLive, Books.App, Health.Mount("/ops") } { hyper.serve(8080)? }
 ```
 
 ## Test it
@@ -186,7 +186,7 @@ provide { std.sys.Host, TodosInMemory, HealthLive, Todos.App, Health.Mount("/ops
 `hyper.call` answers a request in memory, through every plugin. [Test an API](testing.md) has the builder, the assertions and the fuzzer.
 
 ```rust
-test "a missing todo is a 404" {
-    provide { TodosInMemory, Todos.App } { assert hyper.call(.Get, "/v1/todos/9").status == 404 }
+test "a missing book is a 404" {
+    provide { BooksInMemory, Books.App } { assert hyper.call(.Get, "/v1/books/9").status == 404 }
 }
 ```

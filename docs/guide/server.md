@@ -9,7 +9,7 @@ description: The address, the limits, a clean stop, and what every answer carrie
 
 ```rust
 pub fn main() fails { std.sys.IoError, http.RouteConflict } {
-    provide { std.sys.Host, std.tasks.PoolTasks, TodosInMemory, Todos.App } {
+    provide { std.sys.Host, std.tasks.PoolTasks, BooksInMemory, Books.App } {
         hyper.run(hyper.Serve { port: 3000, public: true })?
     }
 }
@@ -39,7 +39,7 @@ The head of a request has at most 8 KiB and 32 fields. A longer one gets `431`.
 
 `hyper.run` reads and writes the sockets on one thread and runs the operations on 8 others, the workers. A slow query or a call to another server holds one worker, and the other requests go on. This needs `std.tasks.PoolTasks` in `provide`.
 
-Two operations can therefore run at the same moment. That is why an API is a `shareable service`: the compiler refuses a layer whose state two threads could break. Keep the state in `std.sync.Atomic`, or in a `std.sync.Mutex` as `TodosInMemory` does:
+Two operations can therefore run at the same moment. That is why an API is a `shareable service`: the compiler refuses a layer whose state two threads could break. Keep the state in `std.sync.Atomic`, or in a `std.sync.Mutex` as `BooksInMemory` does:
 
 ```rust
 @derive(hyper.Api)

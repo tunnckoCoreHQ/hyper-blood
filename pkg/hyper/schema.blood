@@ -3,8 +3,8 @@
 /// can't drift apart.
 ///
 ///     @derive(hyper.Schema)
-///     pub struct NewTodo {
-///         /// What to do.
+///     pub struct NewBook {
+///         /// The title on the cover.
 ///         @hyper.Schema(min_len: 1, max_len: 200) pub title: str,
 ///         @hyper.Schema(min: 1, max: 5) pub priority: u8 = 3,
 ///     }
@@ -97,7 +97,7 @@ pub enum Shape {
 @derive(Eq, Show)
 pub struct Def {
     pub name: str,
-    /// The full name in Blood (`app.Todo`).
+    /// The full name in Blood (`app.Book`).
     pub path: str,
     pub doc: str = "",
     pub shape: Shape,
@@ -117,7 +117,7 @@ pub fn Defs.find(d: Defs, name: str) -> Option<Def> {
 }
 
 /// The name for `path`, and whether it is new. Two types with one short name get different
-/// names: `app.Todo` then `admin.Todo` are `Todo` and `admin_Todo`.
+/// names: `app.Book` then `admin.Book` are `Book` and `admin_Book`.
 pub fn Defs.open(mut d: Defs, path: str, short: str, doc: str) -> (str, bool) {
     let name: str = short.clone()
     let taken: bool = false
@@ -168,7 +168,7 @@ pub struct SchemaAttrs {
     pub max_len: u64 = 0,
     pub pattern: str = "",
     pub format: str = "",
-    /// An example as JSON: `example: "\"milk\""`.
+    /// An example as JSON: `example: "\"Dune\""`.
     pub example: str = "",
     /// What the caller reads when the field's own `valid: f` answers `false`.
     pub message: str = "",

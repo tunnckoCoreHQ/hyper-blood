@@ -1,7 +1,7 @@
 /// What the derives write calls to. Not for hand-written code: it can change in any version.
 namespace hyper.internal
 
-/// `app.admin.Todo` as `app_admin_Todo`.
+/// `app.admin.Book` as `app_admin_Book`.
 pub fn safe_name(path: str) -> str {
     let out: str = ""
     for b in std.bytes.of_str(path) {

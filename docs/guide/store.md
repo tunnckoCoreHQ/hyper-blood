@@ -8,7 +8,7 @@ description: What plugins keep between requests, and the layer that holds it
 A store holds text under a key, for a time. Plugins such as the rate limit and the sessions need one, and your own operations can use it too.
 
 ```rust
-provide { std.sys.Host, hyper.store.Memory(64 * 1024 * 1024), TodosInMemory, Todos.App } { hyper.serve(8080)? }
+provide { std.sys.Host, hyper.store.Memory(64 * 1024 * 1024), BooksInMemory, Books.App } { hyper.serve(8080)? }
 ```
 
 ## Operations

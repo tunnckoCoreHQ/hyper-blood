@@ -31,7 +31,7 @@ A service that a job needs must be a `shareable service`, because jobs run on se
 `hyper_cron.run` waits for the ticks, in a task beside the server:
 
 ```rust
-provide { std.sys.Host, std.Log.Null, std.tasks.PoolTasks, hyper_sqlite.Store("app.db"), DbLive, MailLive, MyJobs, TodosInMemory, Todos.App } {
+provide { std.sys.Host, std.Log.Null, std.tasks.PoolTasks, hyper_sqlite.Store("app.db"), DbLive, MailLive, MyJobs, BooksInMemory, Books.App } {
     let plans = hyper_cron.plans(hyper_cron.Jobs.list())?
     scope {
         let jobs = fork { hyper_cron.run(plans) }

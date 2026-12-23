@@ -2,7 +2,7 @@
 ///
 ///     let google = hyper.oauth.client.google(id, secret, "https://app.example.com/auth/google/callback")
 ///     provide {
-///         http.Client.Host, hyper.store.Memory(64 << 20), Todos.App,
+///         http.Client.Host, hyper.store.Memory(64 << 20), Books.App,
 ///         hyper.oauth.client.Accounts.Direct, hyper.oauth.client.Login(google), hyper.session.Sessions(.{}),
 ///     } { hyper.serve(8080)? }
 ///

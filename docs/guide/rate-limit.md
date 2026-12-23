@@ -12,8 +12,8 @@ provide {
     std.sys.Host
     std.os.Libc
     hyper.store.Memory(64 * 1024 * 1024)
-    TodosInMemory
-    Todos.App
+    BooksInMemory
+    Books.App
     hyper.rate_limit.Plugin(hyper.rate_limit.Config { limit: 600, window: "1m" })
     hyper_peers.SocketPeers
 } { hyper.serve(8080)? }
@@ -34,7 +34,7 @@ An operation can have a limit of its own, which counts beside the one of the app
 fn login(form: Login) -> Session
 ```
 
-With `rate_by: "address"`, the limit counts the address also when the caller is signed in. Without it, a person with many accounts gets the tries of all of them. The key `auth_endpoint` tells [`todos security`](cli.md#the-security-check) that this operation is a sign-in, and the check then names what is missing.
+With `rate_by: "address"`, the limit counts the address also when the caller is signed in. Without it, a person with many accounts gets the tries of all of them. The key `auth_endpoint` tells [`shelf security`](cli.md#the-security-check) that this operation is a sign-in, and the check then names what is missing.
 
 A limit that is not a limit, such as `10 per minute`, stops the start with `hyper.BadConfig`.
 

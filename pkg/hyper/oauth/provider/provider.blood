@@ -1,7 +1,7 @@
 /// `hyper.oauth.provider`: turns an app into an OAuth 2.1 authorization server and an OpenID
 /// provider. The app brings the accounts and the pages, and this never sees a password.
 ///
-///     provide { std.sys.Host, std.Log.Null, hyper.store.Memory(64 * 1024 * 1024), Todos.App, MyAccounts,
+///     provide { std.sys.Host, std.Log.Null, hyper.store.Memory(64 * 1024 * 1024), Books.App, MyAccounts,
 ///               Clients.Fixed([..]), Keys.Live([jwk], ""), Provider(config) } { .. }
 ///
 /// The cryptography under it is unaudited.

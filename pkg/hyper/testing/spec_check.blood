@@ -50,7 +50,7 @@ priv fn issue_text(i: hyper.Issue) -> str {
 /// Turns each reply that breaks the spec into the problem `500 spec_broken`, so any test that
 /// reads the status sees it. Put it right after the API: a plugin after it may add its own statuses.
 ///
-///     provide { TodosInMemory, Todos.App, hyper.testing.SpecCheck } { .. }
+///     provide { BooksInMemory, Books.App, hyper.testing.SpecCheck } { .. }
 pub layer SpecCheck: hyper.App needs { hyper.App } {
     fn handle(mut c: hyper.Ctx) -> http.Response {
         let answer = hyper.App.handle(mut c)

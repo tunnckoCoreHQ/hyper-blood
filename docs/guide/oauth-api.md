@@ -13,13 +13,13 @@ The plugin `hyper.oauth.resource` takes the access tokens that an OAuth provider
 
 ```rust
 provide {
-    http.Client.Host, TodosInMemory, Todos.App,
+    http.Client.Host, BooksInMemory, Books.App,
     hyper.jose.Keys.Remote(hyper.jose.RemoteKeys { url: "https://id.example/jwks" }),
     hyper.oauth.resource.Tokens.Jwt("https://id.example", "https://api.example", false),
     hyper.oauth.resource.Guard(hyper.oauth.resource.Config {
         resource: "https://api.example",
         authorization_servers: ["https://id.example"],
-        scopes: ["todos:read", "todos:write"],
+        scopes: ["books:read", "books:write"],
     }),
 } { hyper.serve(8080)? }
 ```

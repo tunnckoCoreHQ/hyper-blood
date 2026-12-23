@@ -1,6 +1,6 @@
 /// Typed clients from the spec: one pure function for each language.
 ///
-///     for file in hyper.client.generate(Todos.spec(), "typescript")? { .. }
+///     for file in hyper.client.generate(Books.spec(), "typescript")? { .. }
 ///
 /// Every language reads the same [[Plan]], so a name, a type or an argument is decided once.
 namespace hyper.client

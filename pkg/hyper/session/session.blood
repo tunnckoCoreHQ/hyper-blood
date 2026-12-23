@@ -1,6 +1,6 @@
 /// Sessions: a random id in a cookie, and everything else in the store under the hash of that id.
 ///
-///     provide { Memory(64 << 20), Todos.App, hyper.session.Sessions(hyper.session.Config {}) } { .. }
+///     provide { Memory(64 << 20), Books.App, hyper.session.Sessions(hyper.session.Config {}) } { .. }
 ///
 ///     fn login(mut c: hyper.Ctx, who: Login) -> str fails { LoginError } {
 ///         let user = check_password(who)?
