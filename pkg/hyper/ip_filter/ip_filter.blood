@@ -1,0 +1,90 @@
+/// Lets only some addresses in, or keeps some out. The address comes from [[hyper.client_ip]].
+namespace hyper.ip_filter
+
+pub struct Config {
+    /// Addresses and networks: `10.0.0.0/8`, `::1`. When it is set, every other address is refused.
+    pub allow: Option<Vec<str>> = .None,
+    /// Read before `allow`.
+    pub deny: Vec<str> = [],
+}
+
+/// A network as the first `bits` bits of an IPv6 address. An IPv4 address is `::ffff:a.b.c.d`.
+@derive(Copy, Eq, Show)
+priv struct Net { hi: u64, lo: u64, bits: u64 }
+
+priv const MAPPED: u64 = 0xffff_0000_0000
+
+priv fn refuse(reason: str) fails { hyper.BadConfig } {
+    fail hyper.BadConfig { plugin: "ip_filter", reason: reason.clone() }
+}
+
+priv fn halves(ip: http.Ip) -> (u64, u64) {
+    match ip { .V4 { addr } => (0, MAPPED | addr.to_u64()), .V6 { hi, lo } => (hi, lo) }
+}
+
+/// The first `bits` bits of `x`, with zeros after them.
+priv fn front(x: u64, bits: u64) -> u64 {
+    if bits == 0 { 0 } else if bits >= 64 { x } else { x & (std.u64.MAX << (64 - bits)) }
+}
+
+priv fn network(rule: str) -> Net fails { hyper.BadConfig } {
+    let slash: u64 = rule.find("/") ?? rule.len()
+    let .Some(ip) = http.parse_ip(rule[0..slash]) else { refuse("`$rule` is not an address or a network, such as `10.0.0.0/8`")?; return Net { hi: 0, lo: 0, bits: 128 } }
+    let shift: u64 = if ip is .V4 { .. } { 96 } else { 0 }
+    let bits: u64 = 128
+    if slash < rule.len() {
+        let text: str = rule[slash + 1..].clone()
+        let n: u64 = if text.starts_with("+") { 999 } else { std.num.parse_u64(text) ?? 999 }
+        if n > 128 - shift { refuse("`$rule` has a wrong number after the slash")? }
+        bits = n + shift
+    }
+    let (hi, lo) = halves(ip)
+    Net { hi: front(hi, bits), lo: if bits > 64 { front(lo, bits - 64) } else { 0 }, bits }
+}
+
+priv fn has(nets: Vec<Net>, ip: http.Ip) -> bool {
+    let (hi, lo) = halves(ip)
+    for n in nets {
+        if front(hi, n.bits) == n.hi && (n.bits <= 64 || front(lo, n.bits - 64) == n.lo) { return true }
+    }
+    false
+}
+
+priv struct Rules {
+    allow: Option<Vec<Net>>,
+    deny: Vec<Net>,
+}
+
+priv fn compile(c: Config) -> Rules fails { hyper.BadConfig } {
+    if c.allow is .None && c.deny.is_empty() { refuse("it has no `allow` and no `deny`")? }
+    let deny: Vec<Net> = [network(r)? for r in c.deny]
+    let .Some(list) = c.allow else { return Rules { allow: .None, deny } }
+    let allow: Vec<Net> = [network(r)? for r in list]
+    Rules { allow: .Some(allow), deny }
+}
+
+/// An unknown address is refused, also without `allow`: a list that cannot see the caller keeps nobody out.
+priv fn lets_in(rules: Rules, ip: str) -> bool {
+    let .Some(addr) = http.parse_ip(ip) else { return false }
+    if has(rules.deny, addr) { return false }
+    match rules.allow { .Some(nets) => has(nets, addr), .None => true }
+}
+
+priv fn denied() -> hyper.FailureSpec {
+    hyper.FailureSpec { status: 403, code: "ip_denied", message: "This address has no access." }
+}
+
+pub layer Plugin(move config: Config): hyper.App needs { hyper.App } fails { hyper.BadConfig } {
+    let rules: Rules = compile(config)?
+
+    fn spec() -> hyper.Spec {
+        let s = hyper.App.spec()
+        s.add_failure(denied())
+        s
+    }
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        if !lets_in(rules, hyper.client_ip(c)) { return denied().response() }
+        hyper.App.handle(mut c)
+    }
+    ..
+}

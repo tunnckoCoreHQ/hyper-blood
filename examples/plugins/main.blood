@@ -28,6 +28,10 @@ pub service Notes {
     @hyper.post(path: "/notes", status: 201)
     fn add(note: Note) -> Note
 
+    /// The address of the caller.
+    @hyper.get(path: "/me")
+    fn me(mut c: hyper.Ctx) -> str
+
     /// A page with one inline script.
     @hyper.get(path: "/page")
     fn page(mut c: hyper.Ctx) -> http.Response
@@ -42,20 +46,25 @@ pub layer NotesFixed: Notes needs { std.sys.Clock } {
         Note { id, text: "a note with some text in it" }
     }
     fn add(note: Note) -> Note { note.clone() }
+    fn me(mut c: hyper.Ctx) -> str { hyper.client_ip(c) }
     fn page(mut c: hyper.Ctx) -> http.Response {
         http.Response.text(200, "<script nonce=\"${hyper.csp.nonce(c)}\">1</script>").with_content_type("text/html; charset=utf-8")
     }
 }
 
-pub fn main() fails { std.sys.IoError, http.RouteConflict, hyper.BadConfig } {
+pub fn main() fails { std.sys.IoError, http.RouteConflict, hyper.BadConfig, otel.Error } {
     provide {
         std.sys.Host
+        std.os.Libc
+        std.tasks.PoolTasks
+        http.DnsLookup
         std.Log.Null
-        log.Stderr(log.Stderr.Config {})
+        log.Stderr(log.Stderr.Config { format: .Json })
         NotesFixed
         Notes.App
         hyper.msgpack.Plugin
         hyper.static_files.Plugin(hyper.static_files.Config { root: "examples/plugins/public" })
+        hyper.proxy.Plugin(hyper.proxy.Config { target: "http://127.0.0.1:9000", prefix: "/upstream", strip_prefix: true })
         hyper.etag.Plugin(hyper.etag.Config {})
         hyper.compress.Plugin(hyper.compress.Config {})
         hyper.health.NoChecks
@@ -64,8 +73,14 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict, hyper.BadConfig } {
         hyper.csp.Plugin(hyper.csp.Config { nonce: true })
         hyper.cors.Plugin(hyper.cors.Config { origins: ["http://localhost:3000"], credentials: true })
         hyper.timing.Plugin(hyper.timing.Config {})
+        hyper.ip_filter.Plugin(hyper.ip_filter.Config { deny: ["192.0.2.0/24"] })
+        hyper.log.Plugin(hyper.log.Config {})
+        hyper.otel.Metrics(hyper.otel.MetricsConfig { open: true })
+        hyper.otel.Spans.Live("notes")
+        hyper.otel.Plugin(hyper.otel.Config {})
+        hyper.SocketPeers
     } {
         std.sys.Stdio.eprintln("http://localhost:8080/notes")
-        hyper.serve(8080)?
+        hyper.otel.sending(otel.OtlpHttpConfig.from_env()?) { hyper.serve(8080)? }
     }
 }

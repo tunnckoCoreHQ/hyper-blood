@@ -1,6 +1,6 @@
 ---
 title: HTTP plugins
-description: CORS, security headers, static files, MessagePack, ETags, compression, timing and health probes, and the order to put them in
+description: CORS, security headers, files, a proxy, compression, health probes, logs, traces and metrics, and the order to put them in
 ---
 
 # HTTP plugins
@@ -10,23 +10,41 @@ Each plugin is a layer with a config. The first one in `provide` is the closest 
 ```rust
 provide {
     std.sys.Host
+    std.os.Libc
+    std.tasks.PoolTasks
+    http.DnsLookup
     std.Log.Null
+    log.Stderr(log.Stderr.Config { format: .Json })
     TodosInMemory
     Todos.App
     hyper.msgpack.Plugin
     hyper.static_files.Plugin(hyper.static_files.Config { root: "public" })
+    hyper.proxy.Plugin(hyper.proxy.Config { target: "http://10.0.0.7:9000", prefix: "/upstream" })
     hyper.etag.Plugin(hyper.etag.Config {})
     hyper.compress.Plugin(hyper.compress.Config {})
     hyper.health.NoChecks
     hyper.health.Drain.Live
     hyper.health.Plugin(hyper.health.Config {})
+    // Auth plugins go here.
     hyper.csp.Plugin(hyper.csp.Config {})
     hyper.cors.Plugin(hyper.cors.Config { origins: ["https://app.example.com"] })
     hyper.timing.Plugin(hyper.timing.Config {})
-} { hyper.serve(8080)? }
+    hyper.ip_filter.Plugin(hyper.ip_filter.Config { deny: ["192.0.2.0/24"] })
+    hyper.log.Plugin(hyper.log.Config {})
+    hyper.otel.Metrics(hyper.otel.MetricsConfig { token })
+    hyper.otel.Spans.Live("todos")
+    hyper.otel.Plugin(hyper.otel.Config {})
+    hyper.SocketPeers
+} { hyper.otel.sending(otel.OtlpHttpConfig.from_env()?) { hyper.serve(8080)? } }
 ```
 
-Keep this order. Compression comes after the ETag, so the tag is made from the original body. CORS comes after an auth plugin, because a preflight has no credentials and a browser hides a `401` without CORS headers from the page.
+Take out what you do not need, and keep the order of the rest:
+
+- Compression comes after the ETag, so the tag is made from the original body.
+- CORS comes after an auth plugin, because a preflight has no credentials, and a browser hides a `401` without CORS headers from the page.
+- The log comes after the IP filter, so it has the refused requests too.
+- The traces come after the log, so an event of the log has the id of its trace.
+- `hyper.SocketPeers` is the last one, because the others ask for the [address of the caller](api.md#the-address-of-the-caller).
 
 The folder `examples/plugins` holds an app with all of them.
 
@@ -139,3 +157,63 @@ layer MyChecks: hyper.health.Checks needs { Db } {
 The message goes to the log, and to the caller only with `expose: true`. A check with `required: false` never makes the app unready. The server answers one request at a time, so give each check a short timeout. The results are kept for `cache_ms` (1000).
 
 `hyper.health.Drain.begin()` makes `/readyz` answer `503`, so a load balancer sends no new requests before you stop.
+
+## IP filter
+
+`hyper.ip_filter` answers `403` to an address that has no access:
+
+```rust
+hyper.ip_filter.Plugin(hyper.ip_filter.Config { allow: .Some(["10.0.0.0/8", "::1"]), deny: ["10.0.0.66"] })
+```
+
+`deny` is read before `allow`. With `allow`, every other address is refused, and an empty list lets nobody in. A rule that is not an exact address or network stops the start.
+
+The address is [`hyper.client_ip`](api.md#the-address-of-the-caller). Without `hyper.SocketPeers` it is unknown, and an unknown address is refused.
+
+## Proxy
+
+`hyper.proxy` passes the requests below a prefix to another server, before your routes:
+
+```rust
+hyper.proxy.Plugin(hyper.proxy.Config { target: "http://10.0.0.7:9000/v2", prefix: "/files", strip_prefix: true })
+```
+
+| Field | Default | What it does |
+| --- | --- | --- |
+| `headers` | `[]` | Headers for the server, such as its key |
+| `scheme` | `http` | What `X-Forwarded-Proto` says. Write `https` when TLS ends in front of the app |
+| `timeout_ms` | `30000` | Then the caller gets `504` |
+| `max_bytes` | 32 MiB | A larger answer becomes `502` |
+
+- The headers of one connection stay here, and so do the `X-Forwarded-*` headers that the caller sent. The server gets the address that `hyper.client_ip` found.
+- A path that a server could read as another one, such as one with `..`, `%2f` or `%25`, gets `400`.
+- The plugin does no auth. The server behind it gets the cookies and the `Authorization` header of the caller.
+
+For a URL that a caller chose, use `hyper.proxy.forward(c, url)` in an operation. It takes only `https` and only public addresses, also when a name points to a private one. It keeps the cookies, `Authorization` and the address of the caller here.
+
+The whole answer is in memory before the caller gets it, so event streams and WebSockets do not pass. The server of Blood answers one request at a time, so a slow server behind the proxy holds up the others: keep `timeout_ms` low. Each request opens a new connection. The server sees `User-Agent: blood`, and the answer to a `HEAD` has `Content-Length: 0`.
+
+## Log
+
+`hyper.log` writes one event for each request to `std.Log`. A layer such as `log.Stderr` of Blood's `log` package says where it goes and in which format:
+
+```json
+{"level":"info","msg":"request","fields":{"status":200,"duration_us":180,"request_id":"my-id","method":"GET","operation":"todos_get","route":"/todos/{id}","ip":"192.0.2.9","caller":"ada","auth":"jwt"}}
+```
+
+An operation adds fields with `hyper.log.set(mut c, "plan", "pro")`, and reads the id with `hyper.log.request_id(c)`. The answer carries it in `X-Request-Id`. A plain id that the caller sent is kept, unless `trust_request_id` is `false`.
+
+The query, the body, the headers and the real path are never written, because they can hold secrets. A field with a name such as `password`, `token` or `cookie` gets the value `[redacted]`. A `4xx` is a warning and a `5xx` is an error.
+
+## Traces and metrics
+
+They are in a package of their own, `hyper_otel`, because it reads the environment.
+
+`hyper.otel.Plugin` makes one span for each request, with the name `GET /todos/{id}`. `hyper.otel.sending(config) { .. }` sends the spans to an OTLP collector from a second thread. `otel.OtlpHttpConfig.from_env()` reads the `OTEL_EXPORTER_OTLP_*` variables, and the default is `http://localhost:4318`.
+
+- It continues the trace in `traceparent`. Set `accept_traceparent: false` for a public API, because any caller could choose the id.
+- `ratio` is the part of the new traces that is recorded.
+- `hyper.otel.traceparent(c)` is the header for a request to another service. The proxy sends it by itself.
+- When the collector is away, a batch is tried again three times and then lost, with a warning in the log. A full queue drops new spans. A request never waits for the collector.
+
+`hyper.otel.Metrics` answers `/metrics` for Prometheus with the histogram `http_server_request_duration_seconds`, by method, route and status. It needs a `token` of 16 characters or more, or `open: true` when the network already keeps strangers out.

@@ -1,0 +1,56 @@
+/// `/metrics` for Prometheus: how many requests, how long they took, and how they ended.
+namespace hyper.otel
+
+pub struct MetricsConfig {
+    pub path: str = "/metrics",
+    /// Prometheus sends it as `Authorization: Bearer ..`. The numbers show which routes exist and who uses them how much.
+    pub token: str = "",
+    /// Answers everybody. Only when the network already keeps strangers out.
+    pub open: bool = false,
+}
+
+priv struct Numbers { all: metrics.Registry, seconds: metrics.HistogramVec }
+
+priv fn numbers(c: MetricsConfig) -> Numbers fails { hyper.BadConfig } {
+    if !c.open && c.token.len() < 16 { fail hyper.BadConfig { plugin: "metrics", reason: "write a `token` of 16 characters or more, or `open: true`" } }
+    if !c.path.starts_with("/") { fail hyper.BadConfig { plugin: "metrics", reason: "`path` starts with `/`" } }
+    let all = metrics.Registry.new()
+    let made = try all.histogram_vec("http_server_request_duration_seconds", "How long a request took.", ["http_request_method", "http_route", "http_response_status_code"], metrics.default_buckets())
+    match move made {
+        .Ok(seconds) => Numbers { all, seconds },
+        .Err(_) => {
+            metrics.Registry.close(move all)
+            fail hyper.BadConfig { plugin: "metrics", reason: "the registry refused the metric" }
+        },
+    }
+}
+
+priv fn close(move n: Numbers) {
+    let Numbers { all, seconds } = move n
+    metrics.HistogramVec.close(move seconds)
+    metrics.Registry.close(move all)
+}
+
+pub layer Metrics(move config: MetricsConfig): hyper.App needs { hyper.App, std.sys.Clock } fails { hyper.BadConfig } {
+    let kept: Numbers = numbers(config)?
+    defer close(move kept)
+
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        if c.method() is .Get && c.path() == config.path {
+            if !config.open && !std.crypto.ct_eq(std.bytes.of_str(c.req.bearer() ?? ""), std.bytes.of_str(config.token)) {
+                return hyper.problem(401, "unauthorized", "This needs the token of the metrics.").with_header("WWW-Authenticate", "Bearer")
+            }
+            return http.Response.text(200, kept.all.export_prometheus()).with_content_type(metrics.CONTENT_TYPE_PROMETHEUS).with_header("Cache-Control", "no-store")
+        }
+
+        let start: u64 = std.sys.Clock.now()
+        let answer = hyper.App.handle(mut c)
+        let end: u64 = std.sys.Clock.now()
+        // The pattern of the route, so a caller cannot make a new series with a new path.
+        let route: str = match c.req.route_pattern() { .Some(p) => p.to_owned(), .None => "" }
+        let took: f64 = (if end > start { end - start } else { 0 }).to_f64() / 1_000_000_000.0
+        kept.seconds.observe([http.method_name(c.method()), route, "${answer.status}"], took) ?? ()
+        answer
+    }
+    ..
+}

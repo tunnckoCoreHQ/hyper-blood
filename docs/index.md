@@ -12,6 +12,7 @@ You write one API definition in Blood. It gives the server, an OpenAPI document 
 Blood is a pre-alpha language and its cryptography is unaudited, so do not use this in production.
 
 - [Install](guide/install.md): how to add it to a project
+- [Coming from Hyper](guide/from-hyper.md): where each package of Hyper for Bun is
 - [Define an API](guide/api.md): operations, parameters, schemas, failures and plugins
 - [Typed clients](guide/clients.md): a client in TypeScript, Python, Go, Rust and Blood
 - [Store](guide/store.md): what plugins keep between requests
@@ -21,7 +22,7 @@ Blood is a pre-alpha language and its cryptography is unaudited, so do not use t
 - [Circuit breaker](guide/circuit.md): stop calling a service that fails
 - [OpenAPI and JSON Schema](guide/openapi.md): the schemas from your types
 - [llms.txt](guide/llms.md): the API in Markdown for language models
-- [HTTP plugins](guide/http-plugins.md): CORS, security headers, ETags, compression, timing and health probes
+- [HTTP plugins](guide/http-plugins.md): CORS, security headers, files, a proxy, compression, health probes, logs, traces and metrics
 - [Sign and verify tokens](guide/jose.md): JWT, JWS, JWK and JWKS
 - [Sign-in with JWT](guide/jwt.md): the caller from a bearer token
 - [Test an API](guide/testing.md): requests in memory, assertions, a check against the spec and a fuzzer

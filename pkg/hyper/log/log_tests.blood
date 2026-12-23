@@ -1,0 +1,82 @@
+namespace hyper.log
+
+@derive(hyper.Api)
+priv service Desk {
+    @hyper.get(path: "/reset/{code}")
+    fn reset(mut c: hyper.Ctx, code: str) -> http.Response
+}
+priv layer DeskLive: Desk {
+    fn reset(mut c: hyper.Ctx, code: str) -> http.Response {
+        set(mut c, "plan", "pro")
+        set(mut c, "refresh_Token", code)
+        http.Response.text(if code == "bad" { 500 } else { 200 }, request_id(c))
+    }
+}
+
+priv layer Known: hyper.App needs { hyper.App } {
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        c.principal = .Some(hyper.Principal { subject: "ada", scheme: "jwt" })
+        c.peer = "192.0.2.9"
+        hyper.App.handle(mut c)
+    }
+    ..
+}
+
+priv shareable service Lines {
+    fn all() -> str
+    fn add(line: str)
+}
+priv layer LinesLive: Lines {
+    let lines: std.sync.Shared<std.sync.Mutex<str>> = std.sync.Shared.new_mutex<str>("")
+    fn all() -> str { std.sync.Shared.with_mutex(lines, { l => l.clone() }) }
+    fn add(line: str) { std.sync.Shared.with_mutex(lines, { mut l => l.push(line) }) }
+}
+
+/// Keeps each event as `level msg key=value ..`.
+priv layer Kept: std.Log needs { std.Log, Lines } {
+    fn enabled(_level: std.log.Level, _target: str) -> bool { true }
+    fn emit(level: std.log.Level, _target: str, _ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) {
+        let line: str = "${level.as_str()} $msg"
+        for f in fields {
+            match f {
+                .Str(k, v) => line.push(" $k=$v"),
+                .Uint(k, v) => line.push(" $k=$v"),
+                _ => {},
+            }
+        }
+        line.push("\n")
+        Lines.add(line)
+    }
+    ..
+}
+
+test "one event for each request, without a secret" {
+    provide { std.Log.Null, LinesLive, Kept, std.sys.Clock.Fixed, std.sys.Random.Live, DeskLive, Desk.App, Plugin(Config {}), Known } {
+        let r = hyper.call(.Get, "/reset/hunter2?key=hunter3", "X-Request-Id: abc-1\r\nAuthorization: Bearer hunter4\r\n")
+        assert r.header("X-Request-Id") == .Some("abc-1") && std.bytes.to_str(r.body.as_bytes())? == "abc-1"
+        let line = Lines.all()
+        assert line == "info request status=200 duration_us=0 request_id=abc-1 method=GET operation=desk_reset route=/reset/{code} ip=192.0.2.9 caller=ada auth=jwt plan=pro refresh_Token=[redacted]\n"
+        assert !line.contains("hunter")
+    }
+}
+
+test "the status sets the level, and an unknown path is not written" {
+    provide { std.Log.Null, LinesLive, Kept, std.sys.Clock.Fixed, std.sys.Random.Live, DeskLive, Desk.App, Plugin(Config {}) } {
+        assert hyper.call(.Get, "/reset/bad").status == 500 && hyper.call(.Get, "/hunter2").status == 404
+        let lines = Lines.all()
+        assert lines.starts_with("error request") && lines.contains("\nwarn request") && !lines.contains("hunter")
+    }
+}
+
+test "an id that is not plain is replaced" {
+    provide { std.Log.Null, std.sys.Clock.Fixed, std.sys.Random.Live, DeskLive, Desk.App, Plugin(Config {}) } {
+        let long: str = std.text.repeat("a", 129)
+        for id in ["", "a b", "a\tlevel=x", "é", long] {
+            let got = hyper.call(.Get, "/", "X-Request-Id: $id\r\n").header("X-Request-Id") ?? ""
+            assert got != id && got.len() == 36
+        }
+    }
+    provide { std.Log.Null, std.sys.Clock.Fixed, std.sys.Random.Live, DeskLive, Desk.App, Plugin(Config { trust_request_id: false }) } {
+        assert hyper.call(.Get, "/", "X-Request-Id: abc\r\n").header("X-Request-Id") != .Some("abc")
+    }
+}

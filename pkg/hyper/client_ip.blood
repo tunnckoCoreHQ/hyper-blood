@@ -65,21 +65,54 @@ priv fn ci_plain(ip: str) -> str {
     if http.parse_ip(low).is_some() { low } else { "" }
 }
 
-/// Which socket the server works on. [[PeerNet]] notes it, and [[PeerApp]] asks for it.
+/// Which socket the server works on. [[PeerNet]] notes it, and [[PeerApp]] asks for it. Only a
+/// socket that the server accepted counts: a plugin that calls another server uses sockets too.
 pub shareable service PeerSlot {
+    fn accepted(fd: i32)
+    fn closed(fd: i32)
     fn note(fd: i32)
     fn current() -> i32
 }
 
+priv struct Peers { open: Set<i32>, now: i32 = -1 }
+
+priv fn no_peers() -> std.sync.Shared<std.sync.Mutex<Peers>> { std.sync.Shared.new_mutex<Peers>(Peers { open: Set.new() }) }
+
 pub layer PeerSlot.Live: PeerSlot {
-    let seen: std.sync.Shared<std.sync.Atomic<i32>> = std.sync.Shared.new(std.sync.Atomic.new<i32>(-1))
-    fn note(fd: i32) { std.sync.Shared.with(seen, { a => a.store(fd, .Relaxed) }) }
-    fn current() -> i32 { std.sync.Shared.with(seen, { a => a.load(.Relaxed) }) }
+    let seen: std.sync.Shared<std.sync.Mutex<Peers>> = no_peers()
+    fn accepted(fd: i32) { std.sync.Shared.with_mutex(seen, { mut p => let _ = p.open.insert(fd) }) }
+    fn closed(fd: i32) {
+        std.sync.Shared.with_mutex(seen, { mut p =>
+            let _ = p.open.remove(fd)
+            if p.now == fd { p.now = -1 }
+        })
+    }
+    fn note(fd: i32) {
+        std.sync.Shared.with_mutex(seen, { mut p =>
+            if p.open.contains(fd) { p.now = fd }
+        })
+    }
+    fn current() -> i32 { std.sync.Shared.with_mutex(seen, { p => p.now }) }
 }
 
 /// The network of the server, which notes the socket of each read and write. The server reads or
 /// writes the socket of a request right before it answers that request, all on one thread.
 pub layer PeerNet: std.sys.Net needs { std.sys.Net, PeerSlot } {
+    fn accept(listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } {
+        let fd = std.sys.Net.accept(listener)?
+        PeerSlot.accepted(fd.borrow().raw_fd())
+        fd
+    }
+    fn accept_nonblocking(listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } {
+        let fd = std.sys.Net.accept_nonblocking(listener)?
+        PeerSlot.accepted(fd.borrow().raw_fd())
+        fd
+    }
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } {
+        // Before the number is free, because the next socket can get it at once.
+        PeerSlot.closed(fd.borrow().raw_fd())
+        std.sys.Net.close(move fd)?
+    }
     fn recv_upto(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
         PeerSlot.note(fd.borrow().raw_fd())
         std.sys.Net.recv_upto(fd, mut into, max_bytes)?
