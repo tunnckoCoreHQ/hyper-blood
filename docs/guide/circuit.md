@@ -39,8 +39,10 @@ An answer with `500` or more is a failure. A `4xx` is a mistake of the caller an
 `hyper.circuit.run` guards a part of an operation. Every failure of the block counts:
 
 ```rust
-let times = hyper.circuit.Config.check(hyper.circuit.Config {})?
-let rate = hyper.circuit.run(times, "rates") { fetch_rate("EUR")? }?
+fn rate() -> f64 needs { hyper.store.Store, std.sys.Clock } fails { hyper.BadConfig, hyper.circuit.Open, BankDown } {
+    let times = hyper.circuit.Config.check(hyper.circuit.Config {})?
+    hyper.circuit.run(times, "rates") { fetch_rate("EUR")? }?
+}
 ```
 
 An open breaker fails with `hyper.circuit.Open`, which an operation can name in its `fails`. `hyper.circuit.trip(times, "rates")` opens a breaker and `hyper.circuit.reset("rates")` closes it.

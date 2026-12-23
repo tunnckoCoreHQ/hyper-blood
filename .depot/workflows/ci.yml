@@ -4,8 +4,8 @@ name: ci
 #
 #   scope    finds the release PR, which runs none of the jobs below. GitHub
 #            counts a skipped required job as passed.
-#   check    format, lints, types, the release setup, and the knowledge base in
-#            lat.md.
+#   check    format, lints, types, the release setup, the knowledge base in
+#            lat.md, and the examples of the docs.
 #   test     every test, with a Redis server.
 #
 # The branch rules require check and test. The queue tests the commit that
@@ -67,6 +67,8 @@ jobs:
       - name: Check the knowledge base
         working-directory: site
         run: pnpm lat
+      - name: Compile the examples of the docs
+        run: node tools/check-docs/check.mjs
 
   test:
     needs: scope

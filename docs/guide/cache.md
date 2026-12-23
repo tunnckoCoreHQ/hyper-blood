@@ -47,7 +47,7 @@ When an answer is older than `cache`, the next request runs the operation and wa
 ## Purge
 
 ```rust
-fn add(todo: NewTodo) -> Todo fails { hyper.store.Unavailable } {
+fn add(todo: NewTodo) -> Todo needs { Db, hyper.store.Store, std.sys.Random } fails { hyper.store.Unavailable } {
     let made = Db.insert(todo)
     hyper.cache.purge("todos")?
     made

@@ -51,6 +51,7 @@ An answer that names no audience is refused. Set `any_audience: true` only when 
 With DPoP (RFC 9449), a client proves with each request that it holds the key of its token. A stolen token alone is then of no use. Add `Dpop` after `Guard`. It needs a store, because a proof works once:
 
 ```rust
+hyper.oauth.resource.Tokens.Jwt("https://id.example", "https://api.example", false),
 hyper.oauth.resource.Guard(config),
 hyper.oauth.resource.Dpop("https://api.example"),
 ```

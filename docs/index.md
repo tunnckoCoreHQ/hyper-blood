@@ -23,6 +23,7 @@ Blood is a pre-alpha language and its cryptography is unaudited, so do not use t
 ## What one definition gives
 
 - [OpenAPI and JSON Schema](guide/openapi.md): the document, a docs page and the schemas
+- [MCP](guide/mcp.md): operations as tools for models, over HTTP and over standard input and output
 - [Typed clients](guide/clients.md): a client in the language of the caller
 - [Command line](guide/cli.md): the commands of your app, and a CLI for your API
 - [llms.txt](guide/llms.md): the API in Markdown for language models

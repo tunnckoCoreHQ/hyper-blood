@@ -17,6 +17,12 @@ pub service Todos {
     fn get(id: u64) -> Todo fails { TodoError }
 }
 
+pub layer TodosInMemory: Todos {
+    fn get(id: u64) -> Todo fails { TodoError } {
+        if id == 1 { Todo { id, title: "milk" } } else { fail .TodoMissing { id } }
+    }
+}
+
 pub fn main() fails { std.sys.IoError, http.RouteConflict } {
     provide { std.sys.Host, TodosInMemory, Todos.App } { hyper.serve(8080)? }
 }
@@ -59,7 +65,10 @@ A rule that these cannot say is a function. `message` is what the caller reads:
 ```rust
 fn is_sku(x: str) -> bool { if SKU is .Some(m) { regex.is_match(m, x) } else { false } }
 
-@hyper.Schema(valid: is_sku, message: "must look like ab-12") pub sku: str,
+@derive(hyper.Schema)
+pub struct Item {
+    @hyper.Schema(valid: is_sku, message: "must look like ab-12") pub sku: str,
+}
 ```
 
 `pattern` compiles its expression on each check. On a busy route, use a function with a matcher in a `const`, which Blood compiles at build time:

@@ -1,0 +1,199 @@
+// The names that a code block of the docs uses and does not write, such as `Todos` or `secret`.
+// An item goes before the block when the block uses its name. A blank line ends an item.
+// A top-level `let` goes into the test around the block, so it has no `pub` and no type to look up.
+
+@derive(hyper.Schema)
+pub struct Todo { pub id: u64, pub title: str, pub done: bool = false }
+
+@derive(hyper.Schema)
+pub struct NewTodo { pub title: str }
+
+@derive(hyper.Failure)
+pub enum TodoError {
+    /// There is no todo with this id.
+    @hyper.Failure(status: 404) TodoMissing { id: u64 },
+}
+
+@derive(hyper.Api)
+@hyper.api(title: "Todos", version: "1.0.0")
+pub service Todos {
+    @hyper.get(path: "/todos/{id}")
+    fn get(id: u64) -> Todo fails { TodoError }
+    @hyper.post(path: "/todos", status: 201)
+    fn add(todo: NewTodo) -> Todo
+}
+
+pub layer TodosInMemory: Todos {
+    fn get(id: u64) -> Todo fails { TodoError } { fail .TodoMissing { id } }
+    fn add(todo: NewTodo) -> Todo { Todo { id: 1, title: todo.title.clone() } }
+}
+
+@derive(hyper.Api)
+pub service Health {
+    @hyper.get(path: "/health")
+    fn health() -> str
+}
+
+pub layer HealthLive: Health { fn health() -> str { "ok" } }
+
+@derive(hyper.Api)
+pub service Payments {
+    @hyper.post(path: "/pay")
+    fn pay() -> str
+}
+
+pub layer PaymentsLive: Payments { fn pay() -> str { "paid" } }
+
+@derive(hyper.Api)
+pub service Site {
+    @hyper.get(path: "/")
+    fn home() -> str
+}
+
+pub layer SiteLive: Site { fn home() -> str { "hello" } }
+
+@derive(hyper.Api)
+pub service Hooks {
+    @hyper.post(path: "/hooks/stripe", auth: true)
+    @hyper.meta(webhook: "stripe")
+    fn paid(event: Event)
+}
+
+pub layer HooksLive: Hooks { fn paid(event: Event) {} }
+
+@derive(hyper.Api)
+pub service Notes {
+    @hyper.get(path: "/notes")
+    fn list() -> str
+}
+
+pub layer NotesLive: Notes { fn list() -> str { "" } }
+
+pub layer People: hyper.oauth.provider.Accounts {
+    fn signed_in(mut c: hyper.Ctx) -> Option<hyper.oauth.provider.Login> { .None }
+    fn sign_in(mut c: hyper.Ctx, ask: hyper.oauth.provider.Ask) -> http.Response { hyper.redirect("/login") }
+    fn page(mut c: hyper.Ctx, page: hyper.oauth.provider.Page) -> http.Response { hyper.oauth.provider.plain_page(page) }
+    fn sign_out(mut c: hyper.Ctx) {}
+    fn claims(subject: str, scopes: Vec<str>) -> Option<str> { .None }
+}
+
+@derive(hyper.Schema)
+pub struct Product { pub name: str }
+
+@derive(hyper.Schema)
+pub struct Order { pub id: u64 }
+
+@derive(hyper.Schema)
+pub struct Receipt { pub id: u64 }
+
+@derive(hyper.Schema)
+pub struct Event { pub id: str }
+
+@derive(hyper.Schema)
+pub struct Headline { pub text: str }
+
+@derive(hyper.Schema)
+pub struct Login { pub name: str, pub password: str }
+
+@derive(hyper.Schema)
+pub struct Session { pub id: str }
+
+@derive(hyper.Failure)
+pub enum BankDown {
+    /// The bank does not answer.
+    @hyper.Failure(status: 502) BankDown,
+}
+
+@derive(hyper.Failure)
+pub enum LoginError {
+    /// The name or the password is wrong.
+    @hyper.Failure(status: 401) WrongPassword,
+}
+
+pub struct User { pub id: str, pub scopes: Vec<str> }
+
+pub fn check_password(who: Login) -> User fails { LoginError } { fail .WrongPassword }
+
+pub service Users { fn of(provider: str, subject: str) -> Option<User> }
+
+pub shareable service Db {
+    fn ping() -> bool
+    fn clean()
+    fn insert(todo: NewTodo) -> Todo
+}
+
+pub layer DbLive: Db {
+    fn ping() -> bool { true }
+    fn clean() {}
+    fn insert(todo: NewTodo) -> Todo { Todo { id: 1, title: todo.title.clone() } }
+}
+
+pub shareable service Mail { fn send_report() }
+
+pub layer MailLive: Mail { fn send_report() {} }
+
+pub layer MyJobs: hyper.cron.Jobs {
+    fn list() -> Vec<hyper.cron.Job> { [] }
+    fn run(name: str) fails { hyper.cron.Failed } {}
+}
+
+pub service Rows {
+    fn next(id: u64) -> Option<str>
+    fn close(id: u64)
+}
+
+pub service Tokens { fn issue(claims: str) -> str fails { hyper.jose.Error } }
+
+pub fn fetch_calendar(token: str) -> str { token.clone() }
+
+pub fn fetch_rate(currency: str) -> f64 fails { BankDown } { fail .BankDown }
+
+pub fn read_rows() -> Vec<str> { [] }
+
+fn empty_request() -> hyper.Ctx fails { std.NotFound } {
+    let raw = std.bytes.Bytes.new()
+    raw.push_str("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    let scan: u64 = 0
+    let .Whole { req, .. } = http.next_request(raw.view_of(), mut scan, 65536) else { fail std.NotFound {} }
+    hyper.Ctx.new(http.Request.from_wire(req, move raw))
+}
+
+let c = empty_request()?
+
+let secret = "a secret that is only in this check"
+
+let password = "a password that is only in this check"
+
+let client_id = "my-app"
+
+let client_secret = "a secret that is only in this check"
+
+let token = "a token that is only in this check"
+
+let url = "https://api.example.com/calendar"
+
+let text = "{}"
+
+let json = "{}"
+
+let hash = hyper.oauth.provider.hash_secret("a secret that is only in this check")
+
+let room = "lobby"
+
+let private_jwk = "{}"
+
+let public_jwk = "{}"
+
+let jwk = "{}"
+
+let dpop_jwk = "{}"
+
+let want = hyper.jose.Expect { issuer: .None, audience: .None }
+
+let config = hyper.oauth.resource.Config { resource: "https://api.example", authorization_servers: ["https://id.example"] }
+
+let options = hyper.openapi.Options {}
+
+let clients: Vec<hyper.oauth.provider.Client> = []
+
+const SKU: Option<regex.Matcher> = .None
