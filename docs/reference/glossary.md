@@ -64,6 +64,9 @@ _Avoid_: Key ring, key store
 **Claim**:
 One member of the JSON that a token signs.
 _Avoid_: Field, attribute
+**Session**:
+What the store knows about one signed-in browser or visitor, under the hash of the id in its cookie.
+_Avoid_: Login, token
 
 **Stable release**:
 A version with the tag `v<version>`.
