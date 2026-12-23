@@ -1,0 +1,80 @@
+/// The keys that sign the tokens.
+namespace hyper.oauth.provider
+
+pub service Keys {
+    /// The algorithms that sign, the one for access tokens first.
+    fn algs() -> Vec<str>
+    /// Signs with the key of `alg`, or with the first one for `""`.
+    fn sign(claims: str, typ: str, alg: str) -> str fails { hyper.jose.Error }
+    /// The claims of a token that this provider signed.
+    fn verify(token: str, want: hyper.jose.Expect) -> hyper.jose.Claims fails { hyper.jose.Error }
+    /// The public keys as a JWKS document.
+    fn jwks() -> str
+}
+
+priv fn load_signers(jwks: Vec<str>) -> Vec<hyper.jose.Signer> fails { hyper.BadConfig } {
+    let out = Vec.new_linear<hyper.jose.Signer>()
+    errdefer wipe_signers(move out)
+    for text in jwks {
+        out.push_linear(load_signer(text)?)
+    }
+    out
+}
+
+priv fn load_signer(jwk: str) -> hyper.jose.Signer fails { hyper.BadConfig } {
+    hyper.jose.Signer.from_jwk(jwk) catch {
+        e => fail hyper.BadConfig { plugin: "oauth.provider", reason: "a signing key is refused: ${e.message()}" },
+    }
+}
+
+priv fn wipe_signers(move all: Vec<hyper.jose.Signer>) { all.drain_with({ move s => hyper.jose.Signer.wipe(move s) }) }
+
+/// The public keys of the signers, and the ones of `published`.
+priv fn all_keys(signers: Vec<hyper.jose.Signer>, published: str) -> hyper.jose.KeySet fails { hyper.BadConfig } {
+    if signers.len() == 0 { bad_config("there is no signing key")? }
+    let set = try { if published.is_empty() { hyper.jose.KeySet.new() } else { hyper.jose.KeySet.parse(published)? } } catch {
+        _ => fail hyper.BadConfig { plugin: "oauth.provider", reason: "`published` is not a JWKS document" },
+    }
+    let algs: Vec<str> = []
+    for i in 0..signers.len() {
+        let name = signers[i].alg().name()
+        if signers[i].alg().is_symmetric() { bad_config("a shared secret cannot sign tokens, because clients could sign them too")? }
+        if signers[i].kid().is_empty() { bad_config("a signing key needs a `kid`")? }
+        if algs.contains(name) { bad_config("two signing keys have the algorithm $name")? }
+        if set.pick(signers[i].alg(), signers[i].kid()).is_some() { bad_config("two keys have the same `kid`")? }
+        algs.push(name)
+        set.add(signers[i].verifier())
+    }
+    set
+}
+
+priv fn sign_with(signers: Vec<hyper.jose.Signer>, claims: str, typ: str, alg: str) -> str fails { hyper.jose.Error } {
+    for i in 0..signers.len() {
+        if alg.is_empty() || signers[i].alg().name() == alg { return hyper.jose.sign(signers[i], claims, typ)? }
+    }
+    fail .UnsupportedAlg
+}
+
+/// Signs with the private JWKs `signing`, one for each algorithm. The first one signs the access
+/// tokens. It also publishes and accepts the public keys of the JWKS document `published`.
+///
+/// To change a key without a failure at the clients: put the new one in `published`, then swap the
+/// two, and drop the old one when its last token has expired.
+pub layer Keys.Live(signing: Vec<str>, published: str): Keys needs { std.sys.Clock } fails { hyper.BadConfig } {
+    let signers: Vec<hyper.jose.Signer> = load_signers(signing)?
+    defer wipe_signers(move signers)
+    let set: hyper.jose.KeySet = all_keys(signers, published)?
+
+    fn algs() -> Vec<str> { alg_names(signers) }
+    fn sign(claims: str, typ: str, alg: str) -> str fails { hyper.jose.Error } { sign_with(signers, claims, typ, alg)? }
+    fn verify(token: str, want: hyper.jose.Expect) -> hyper.jose.Claims fails { hyper.jose.Error } {
+        set.verify_jwt(token, want, hyper.jose.now())?
+    }
+    fn jwks() -> str { set.to_json() }
+}
+
+priv fn alg_names(signers: Vec<hyper.jose.Signer>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..signers.len() { out.push(signers[i].alg().name()) }
+    out
+}

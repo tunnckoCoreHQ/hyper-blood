@@ -1,0 +1,137 @@
+/// The endpoints that clients and APIs call themselves.
+namespace hyper.oauth.provider
+
+priv fn token(s: Site, c: hyper.Ctx) -> http.Response needs { Parts } fails { hyper.oauth.Error, hyper.store.Unavailable, std.os.Errno, hyper.jose.Error } {
+    let f = form(c)?
+    let client = authenticate(s, c, f)?
+    let kind = f.need("grant_type")?
+    if !GRANT_TYPES.any({ x => x == kind }) {
+        fail hyper.oauth.Error.new("unsupported_grant_type", "This server does not know the grant type.")
+    }
+    if !client.grants.contains(kind) { fail hyper.oauth.Error.new("unauthorized_client", "The client may not use this grant type.") }
+
+    let made = match kind {
+        "authorization_code" => redeem(s, client, f)?,
+        "refresh_token" => rotate(s, client, f)?,
+        _ => own_tokens(s, client, f)?,
+    }
+    let o = Obj.new()
+    o.text("access_token", made.access)
+    o.text("token_type", "Bearer")
+    o.int("expires_in", s.config.access_seconds.to_i64())
+    o.text_if("refresh_token", made.refresh)
+    o.text_if("id_token", made.id_token)
+    o.text("scope", made.scope)
+    json(o.done())
+}
+
+/// Ends the grant of a token (RFC 7009), and with it every token of the grant. The answer is the
+/// same for a token that is unknown or of another client.
+priv fn revoke(s: Site, c: hyper.Ctx) -> http.Response needs { Parts } fails { hyper.oauth.Error, hyper.store.Unavailable } {
+    let f = form(c)?
+    let client = authenticate(s, c, f)?
+    let given = f.need("token")?
+    let found = match held_refresh(given)? {
+        .Some(h) => Option<Held>.Some(h),
+        .None => match live_token(s.config.issuer, given, audiences(s))? { .Some(l) => Option<Held>.Some(l.held), .None => Option<Held>.None },
+    }
+    if found is .Some(h) {
+        if h.grant.client == client.id { end_grant(h.id)? }
+    }
+    json("{}")
+}
+
+priv fn audiences(s: Site) -> Vec<str> {
+    let out: Vec<str> = [s.config.issuer.clone()]
+    for r in s.config.resources { out.push(r.clone()) }
+    out
+}
+
+/// The grant of a refresh token of any turn.
+priv fn held_refresh(token: str) -> Option<Held> needs { hyper.store.Store } fails { hyper.store.Unavailable } {
+    let parts = token.split(".")
+    if parts.len() != 3 { return .None }
+    let .Some(h) = load_grant(parts[0])? else { return .None }
+    if fits(parts[1], h.grant.family) { .Some(h) } else { .None }
+}
+
+/// Says whether a token is good (RFC 7662). A client sees its own tokens, and an API the tokens
+/// for the resources that it serves. Every other token is not active.
+priv fn introspect(s: Site, c: hyper.Ctx) -> http.Response needs { Parts } fails { hyper.oauth.Error, hyper.store.Unavailable } {
+    let f = form(c)?
+    let client = authenticate(s, c, f)?
+    if client.auth is .None { fail bad_client() }
+    let given = f.need("token")?
+    let o = Obj.new()
+
+    if held_refresh(given)? is .Some(h) {
+        let now = hyper.jose.now()
+        let good: bool = h.grant.client == client.id && fits(given.split(".")[2], h.grant.turn) && h.grant.until > now
+        if !good { return json("{\"active\":false}") }
+        o.raw("active", "true")
+        o.text("client_id", h.grant.client)
+        o.text("sub", h.grant.sub)
+        o.text("scope", h.grant.scope)
+        o.int("exp", h.grant.until)
+        return json(o.done())
+    }
+
+    let .Some(l) = live_token(s.config.issuer, given, audiences(s))? else { return json("{\"active\":false}") }
+    let serves: bool = l.claims.aud.any({ a => client.serves.contains(a) })
+    if l.held.grant.client != client.id && !serves { return json("{\"active\":false}") }
+    o.raw("active", "true")
+    o.text("token_type", "Bearer")
+    for m in hyper.jose.members(l.claims.json, 64) ?? [] { o.raw(m.name, m.raw) }
+    json(o.done())
+}
+
+priv fn bearer(c: hyper.Ctx) -> Option<str> {
+    let header = c.header("Authorization") ?? ""
+    if header.len() <= 7 || !header[0..header.floor_char_boundary(7)].eq_ignore_ascii_case("bearer ") { return .None }
+    .Some(header[7..].trim().clone())
+}
+
+/// The claims of the account (OpenID Connect Core §5.3), for a token that is for this server.
+priv fn userinfo(s: Site, c: hyper.Ctx) -> http.Response needs { Parts } fails { hyper.oauth.Error, hyper.store.Unavailable } {
+    let wrong = hyper.oauth.Error.new("invalid_token", "The access token is missing, wrong or expired.")
+    let .Some(given) = bearer(c) else { fail wrong }
+    let .Some(l) = live_token(s.config.issuer, given, [s.config.issuer.clone()])? else { fail wrong }
+    let scopes = l.claims.scopes()
+    if !scopes.contains("openid") { fail hyper.oauth.Error.new("insufficient_scope", "The access token has no scope openid.") }
+
+    let .Some(about) = Accounts.claims(l.held.grant.subject, scopes) else { fail wrong }
+    let o = Obj.new()
+    o.text("sub", l.held.grant.sub)
+    for m in hyper.jose.members(about, 256) ?? [] {
+        if m.name != "sub" { o.raw(m.name, m.raw) }
+    }
+    json(o.done())
+}
+
+// ── For the app itself ──────────────────────────────────────────────────────────────────────
+
+/// Lets the app that is also the provider take its own access tokens: a token for `audience` makes
+/// the caller known. Unlike an API somewhere else, it sees at once that a grant has ended.
+///
+/// The subject of a client that acts for itself is `client:` and its id, so that no client can take
+/// the name of an account.
+pub layer Tokens(issuer: str, audience: str): hyper.App needs { hyper.App, Keys, hyper.store.Store } {
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        if c.principal.is_none() {
+            if bearer(c) is .Some(given) {
+                let read = try live_token(issuer, given, [audience.clone()])
+                if read is .Err(_) { return hyper.problem(503, "store_unavailable", "The service is not ready. Try again.") }
+                if read is .Ok(.Some(l)) { c.principal = .Some(principal(l)) }
+            }
+        }
+        hyper.App.handle(mut c)
+    }
+    ..
+}
+
+priv fn principal(l: Live) -> hyper.Principal {
+    hyper.Principal {
+        subject: if l.held.grant.subject.is_empty() { "client:${l.held.grant.client}" } else { l.held.grant.subject.clone() },
+        scopes: l.claims.scopes(), scheme: "oauth", claims: l.claims.json.clone(),
+    }
+}

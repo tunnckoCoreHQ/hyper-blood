@@ -1,0 +1,135 @@
+---
+title: OAuth and OpenID provider
+description: Turn an app into an OAuth 2.1 server and an OpenID provider with hyper.oauth.provider
+---
+
+# OAuth and OpenID provider
+
+The plugin `hyper.oauth.provider.Provider` adds the endpoints of an OAuth 2.1 server and of an OpenID provider to your app. Your app keeps the accounts, the sign-in page and the session. The plugin never sees a password.
+
+> **Warning.** The cryptography of Blood is unaudited, and so is this package. Do not protect real accounts with it.
+
+The app in `examples/id` runs as it is, with a sign-in page and one API.
+
+```rust
+provide {
+    std.sys.Host
+    std.Log.Null
+    hyper.store.Memory(64 * 1024 * 1024)
+    NotesLive
+    Notes.App
+    People
+    hyper.oauth.provider.Clients.Fixed(clients)
+    hyper.oauth.provider.Keys.Live([private_jwk], "")
+    hyper.oauth.provider.Provider(hyper.oauth.provider.Config { issuer: "https://id.example" })
+} { hyper.serve(8080)? }
+```
+
+## Endpoints
+
+| Path | What it does |
+| --- | --- |
+| `/.well-known/openid-configuration` and `/.well-known/oauth-authorization-server` | Tell a client everything below |
+| `/oauth/authorize` | Starts a sign-in |
+| `/oauth/token` | Gives tokens for a code, a refresh token, or to the client itself |
+| `/oauth/userinfo` | The claims of the account |
+| `/oauth/jwks` | The public keys |
+| `/oauth/revoke` | Ends a sign-in at a client |
+| `/oauth/introspect` | Says whether a token is good |
+
+The field `prefix` of the config replaces `/oauth`.
+
+## Your accounts and pages
+
+Write a layer for the service `Accounts`:
+
+| Function | What it does |
+| --- | --- |
+| `signed_in(c)` | Reads your session, and gives the id of the account and the time of the sign-in |
+| `sign_in(c, ask)` | Shows your sign-in page or redirects to it. After the sign-in, send the browser to `ask.return_to` |
+| `page(c, page)` | Shows the consent page or an error. `plain_page(page)` answers with a page without a style |
+| `claims(subject, scopes)` | Gives what you know about the account as JSON. `.None` ends the tokens of an account that is gone |
+
+- The `auth_time` of a `Login` is when the person last gave the password or the passkey. It is not when the session was last used. The parameters `max_age` and `prompt=login` depend on it.
+- With `ask.prompt == "login"`, ask for the password again, also when somebody is signed in.
+- Your consent form posts the fields `ticket` and `decision` (`allow` or `deny`) to `ask.action`. Show `ask.destination`, because a client can call itself anything.
+- Give only the claims that the scopes allow. `email` is for the scope `email`.
+
+The plugin `hyper.csp` stops every form by default. Behind it, set `form-action` to `'self'` and the addresses of your clients. Do not set `referrer_policy` to `no-referrer`, because a browser then hides where the consent form comes from, and the answer is refused.
+
+## Clients
+
+```rust
+let clients = [
+    hyper.oauth.provider.Client { id: "web", name: "Web app", redirect_uris: ["https://app.example/cb"], auth: .Secret, secret_hash: hash },
+    hyper.oauth.provider.Client { id: "cli", name: "Tool", redirect_uris: ["http://127.0.0.1/cb"] },
+]
+```
+
+`Clients.Fixed` takes a list. To read them from a database, write your own layer for the service `Clients`.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `redirect_uris` | `[]` | Where the browser may go back to. The text must be the same. Only the port of a loopback address may differ |
+| `auth` | `.None` | `.None` is an app that cannot keep a secret. `.Secret` sends a secret. `.PrivateKey` signs a JWT |
+| `secret_hash` | `""` | `hash_secret(secret)`. Make the secret from 32 random bytes, because this hash is fast |
+| `jwks` | `""` | The public keys for `.PrivateKey` |
+| `grants` | code and refresh | `authorization_code`, `refresh_token`, `client_credentials` |
+| `scopes` | `[]` | The scopes that the client can get. Empty means all of them, but none for `client_credentials` |
+| `id_token_alg` | `""` | The algorithm of its ID tokens. Empty means the first signing key |
+| `trusted` | `false` | Skips the consent page. Only for your own apps |
+| `pairwise` | `false` | Gives the client subjects that no other client sees. Needs `pairwise_secret` in the config |
+| `serves` | `[]` | The resources that this client is the API of, so that it can introspect their tokens |
+
+## Signing keys
+
+`Keys.Live(signing, published)` takes private JWKs, one for each algorithm. The first one signs the access tokens. The page [Sign and verify tokens](jose.md) says how to make one.
+
+Many OpenID clients expect `RS256`. Add an RSA key and set `id_token_alg: "RS256"` on those clients. This package makes no RSA keys, so make it with another tool.
+
+To change a key:
+
+1. Put the public part of the new key in `published`, as a JWKS document, and wait an hour.
+2. Sign with the new key, and put the public part of the old one in `published`.
+3. Drop the old key when the longest of its tokens has expired.
+
+## Tokens for your APIs
+
+List each API in `resources`. A client asks for it with the parameter `resource`, and the token then works at that API only. An access token is a JWT, so an API elsewhere checks it with [the JWT plugin](jwt.md) and `typ: "at+jwt"`.
+
+When the API is in the same app, put `hyper.oauth.provider.Tokens(issuer, audience)` before `Provider`. It also sees at once that a sign-in was revoked. An API elsewhere sees it when the access token expires.
+
+A client that acts for itself has its own id as `sub`. The layer `Tokens` calls it `client:` and the id, so no client can pass for an account.
+
+A token for an API does not open `/oauth/userinfo`. A client with the scope `openid` gets one that does with `resource` set to the issuer.
+
+## Settings
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `scopes` | `openid profile email offline_access` | The scopes that exist. Others are left out of the tokens |
+| `access_seconds` | `900` | The life of an access token |
+| `id_seconds` | `3600` | The life of an ID token |
+| `refresh_seconds` | 30 days | How long an unused refresh token lives |
+| `grant_seconds` | 365 days | How long one sign-in can be refreshed |
+| `consent_seconds` | 90 days | How long a consent is remembered. `0` asks each time |
+| `tries` | `20` | The failed client authentications in a minute, for each address and client |
+| `starts` | `60` | The authorization requests in a minute from one address |
+
+The limits need [the address of the caller](api.md#the-address-of-the-caller). Without it, all callers share the count of failures of a client, and `starts` does nothing.
+
+## What it refuses
+
+- Every client needs PKCE with `S256`. There is no implicit flow and no password grant.
+- A code works once and for a minute. A second use ends the tokens of the first one.
+- A refresh token works once. When an old one comes back, all tokens of that sign-in end. A client that lost the answer to a refresh must therefore sign in again.
+- A client on a loopback address or with a scheme of its own gets the consent page each time, because any app can take its name.
+- An OpenID client gets a refresh token only with the scope `offline_access`.
+- Codes, refresh tokens and tickets are in the store as a hash only.
+
+## Limits
+
+- The answer goes back in the query only. There is no `form_post`, no request object and no `claims` parameter.
+- There is no DPoP and no mutual TLS, so whoever has an access token can use it.
+- A sign-out at your app does not reach the clients.
+- The store in memory drops old entries when it is full. A sign-in can then end early. Use [SQLite or Redis](store.md) for more than one process.

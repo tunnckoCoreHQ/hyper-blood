@@ -1,0 +1,95 @@
+/// What the app brings: who is signed in, the pages, and what is known about an account.
+namespace hyper.oauth.provider
+
+/// The sign-in that the browser has at the app.
+@derive(Eq, Show)
+pub struct Login {
+    /// The id of the account. It never changes and never goes to another account.
+    pub subject: str,
+    /// When the person last proved who they are, in seconds since 1970. Not when the session was last used.
+    pub auth_time: i64,
+    /// How strong the proof was, when the app says so.
+    pub acr: str = "",
+    /// How it was done, after RFC 8176: `pwd`, `otp`, `hwk`.
+    pub amr: Vec<str> = [],
+}
+
+/// What a client asks for, for the pages.
+@derive(Eq, Show)
+pub struct Ask {
+    pub client_id: str,
+    /// What the client calls itself. Nobody checked it when `verified` is `false`.
+    pub client_name: str,
+    /// `false` for a client that registered itself.
+    pub verified: bool,
+    /// Where the answer goes: the host, or the scheme of an app on the device. Show it.
+    pub destination: str,
+    pub scopes: Vec<str>,
+    pub resources: Vec<str>,
+    /// The account on the consent page.
+    pub subject: str = "",
+    /// `login`, `select_account` or `""`. With `login`, ask for the proof again, also when somebody is signed in.
+    pub prompt: str = "",
+    pub login_hint: str = "",
+    pub ui_locales: str = "",
+    pub acr_values: Vec<str> = [],
+    /// Where the browser goes after the sign-in: a path of this server.
+    pub return_to: str = "",
+    /// The consent form posts `ticket` and `decision` (`allow` or `deny`) here.
+    pub action: str = "",
+    pub ticket: str = "",
+}
+
+pub enum Page {
+    /// Asks the person. [[Ask.action]] and [[Ask.ticket]] say what the form sends.
+    Consent { ask: Ask },
+    /// The request is wrong, and the browser cannot go back to the client.
+    Refused { error: str, detail: str, status: u16 },
+}
+
+pub service Accounts {
+    /// Who is signed in, from the session of the app.
+    fn signed_in(mut c: hyper.Ctx) -> Option<Login>
+    /// Shows the sign-in page or goes to it. After the sign-in, the browser goes to `ask.return_to`.
+    fn sign_in(mut c: hyper.Ctx, ask: Ask) -> http.Response
+    /// [[plain_page]] answers every page without a style.
+    fn page(mut c: hyper.Ctx, page: Page) -> http.Response
+    /// What is known about the account, as a JSON object, for these scopes. `.None` when the
+    /// account is gone or locked, which also ends its tokens.
+    fn claims(subject: str, scopes: Vec<str>) -> Option<str>
+}
+
+priv fn hidden(mut b: http.HtmlBuf, name: str, value: str) {
+    b.void_elem("input", [("type", "hidden"), ("name", name.clone()), ("value", value.clone())])
+}
+
+/// A page without a style and without a script.
+pub fn plain_page(page: Page) -> http.Response {
+    let b = http.HtmlBuf.new()
+    b.raw("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Sign in</title></head><body><main>")
+    let status: u16 = 200
+    match page {
+        .Consent { ask } => {
+            b.elem("h1", [], "${ask.client_name} wants access to your account")
+            if !ask.verified { b.elem("p", [], "Nobody checked the name of this app. Continue only if you started this yourself.") }
+            b.elem("p", [], "You are signed in as ${ask.subject}. The answer goes to ${ask.destination}.")
+            b.open("ul", [])
+            for x in ask.scopes { b.elem("li", [], x) }
+            for x in ask.resources { b.elem("li", [], x) }
+            b.close("ul")
+            b.open("form", [("method", "post"), ("action", ask.action.clone())])
+            hidden(mut b, "ticket", ask.ticket)
+            b.elem("button", [("name", "decision"), ("value", "allow")], "Allow")
+            b.elem("button", [("name", "decision"), ("value", "deny")], "Deny")
+            b.close("form")
+        },
+        .Refused { error, detail, status: s } => {
+            status = s
+            b.elem("h1", [], "This sign-in cannot continue")
+            b.elem("p", [], detail)
+            b.elem("p", [], error)
+        },
+    }
+    b.raw("</main></body></html>")
+    http.Response.html(status, b.finish())
+}

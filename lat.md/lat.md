@@ -9,6 +9,7 @@ The documents for users are in [[docs/index.md]]. The glossary at [[docs/referen
 - [[store]]: what plugins keep between requests
 - [[jose]]: the keys and the tokens, and where RS256 comes from
 - [[oauth]]: what the OAuth client and provider share
+- [[oauth-provider]]: how the OAuth provider keeps a sign-in, and what it leaves to the app
 - [[sessions]]: how sessions, passwords, keys and webhooks find the caller
 - [[development]]: the conventions, the checks, and the merge
 - [[openapi]]: the OpenAPI document and JSON Schema

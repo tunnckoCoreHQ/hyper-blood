@@ -1,0 +1,107 @@
+/// An OpenID provider with one API behind it. It is a demo: the only password is `demo`.
+///
+///     ID_KEYS="$(cat ed25519.jwk)" blood run id.main
+namespace id
+
+const ISSUER: str = "http://localhost:8080"
+
+@derive(hyper.Api)
+@hyper.api(title: "Notes", version: "1.0.0")
+pub service Notes {
+    /// Who the token is for.
+    @hyper.get(path: "/api/me", scopes: "notes")
+    fn me(who: hyper.Principal) -> str
+
+    /// The sign-in page.
+    @hyper.get(path: "/login", hidden: true)
+    fn login(to: str) -> http.Response
+
+    @hyper.post(path: "/login", hidden: true)
+    @hyper.form(form)
+    fn enter(form: LoginForm) -> http.Response
+}
+
+@derive(hyper.Schema)
+pub struct LoginForm { pub name: str, pub password: str, pub to: str }
+
+pub layer NotesLive: Notes needs { hyper.store.Store, std.sys.Random, std.sys.Clock } {
+    fn me(who: hyper.Principal) -> str { who.subject.clone() }
+
+    fn login(to: str) -> http.Response {
+        let b = http.HtmlBuf.new()
+        b.raw("<!doctype html><title>Sign in</title><form method=\"post\" action=\"/login\"><input name=\"name\" placeholder=\"Name\"><input name=\"password\" type=\"password\">")
+        b.void_elem("input", [("type", "hidden"), ("name", "to"), ("value", hyper.oauth.local_path(to))])
+        b.raw("<button>Sign in</button></form>")
+        http.Response.html(200, b.finish())
+    }
+
+    fn enter(form: LoginForm) -> http.Response {
+        if form.password != "demo" || form.name.is_empty() || form.name.contains(" ") { return hyper.problem(403, "wrong_password", "The name or the password is wrong.") }
+        let made: Option<str> = try start_session(form.name)
+        let .Some(id) = made else { return hyper.problem(503, "not_ready", "The service is not ready.") }
+        // A real app adds `Secure`, which needs https.
+        http.Response.empty(303).with_header("Location", hyper.oauth.local_path(form.to)).with_header("Set-Cookie", "sid=$id; HttpOnly; SameSite=Lax; Path=/")
+    }
+}
+
+priv fn start_session(name: str) -> str needs { hyper.store.Store, std.sys.Random, std.sys.Clock } fails { std.os.Errno, hyper.store.Unavailable } {
+    let id = hyper.oauth.random_text()?
+    hyper.store.Store.set("session:${hyper.oauth.digest(id)}", "$name ${hyper.jose.now()}", 3_600_000)?
+    id
+}
+
+pub layer People: hyper.oauth.provider.Accounts needs { hyper.store.Store } {
+    fn signed_in(mut c: hyper.Ctx) -> Option<hyper.oauth.provider.Login> {
+        let id = http.Cookie.get(c.header("Cookie") ?? "", "sid") ?? ""
+        let kept = hyper.store.Store.get("session:${hyper.oauth.digest(id)}") ?? .None
+        let parts = (kept ?? "").split(" ")
+        if parts.len() != 2 { return .None }
+        .Some(hyper.oauth.provider.Login { subject: parts[0].clone(), auth_time: std.num.parse_i64(parts[1]) ?? 0, amr: ["pwd"] })
+    }
+    fn sign_in(mut c: hyper.Ctx, ask: hyper.oauth.provider.Ask) -> http.Response {
+        http.Response.empty(303).with_header("Location", login_address(ask.return_to))
+    }
+    fn page(mut c: hyper.Ctx, page: hyper.oauth.provider.Page) -> http.Response { hyper.oauth.provider.plain_page(page) }
+    fn claims(subject: str, scopes: Vec<str>) -> Option<str> {
+        .Some(if scopes.contains("email") { "{\"email\":${std.json.encode("$subject@example.com")},\"email_verified\":false}" } else { "{}" })
+    }
+}
+
+priv fn login_address(to: str) -> str {
+    let p = hyper.oauth.Params.new()
+    p.add("to", to)
+    p.onto("/login")
+}
+
+priv fn clients() -> Vec<hyper.oauth.provider.Client> {
+    [
+        hyper.oauth.provider.Client { id: "web", name: "Web app", redirect_uris: ["http://localhost:3000/cb"], auth: .Secret, secret_hash: hyper.oauth.provider.hash_secret("not-a-secret-because-it-is-in-the-repo"), id_token_alg: "RS256" },
+        hyper.oauth.provider.Client { id: "cli", name: "Tool", redirect_uris: ["http://127.0.0.1/cb"] },
+    ]
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict, hyper.BadConfig, hyper.store.Unavailable } {
+    let keys = provide { std.sys.Host } { std.sys.Env.var("ID_KEYS") ?? "" }
+    if keys.is_empty() {
+        provide { std.sys.Host } { std.sys.Stdio.eprintln("Set ID_KEYS to one private JWK per line.") }
+        return 1
+    }
+    let signing: Vec<str> = [k.clone() for k in keys.lines() if !k.is_empty()]
+    let config = hyper.oauth.provider.Config { issuer: ISSUER, scopes: ["openid", "email", "offline_access", "notes"], resources: ["$ISSUER/api"] }
+    provide {
+        std.sys.Host
+        std.Log.Null
+        hyper.store.Memory(64 * 1024 * 1024)
+        NotesLive
+        Notes.App
+        People
+        hyper.oauth.provider.Clients.Fixed(clients())
+        hyper.oauth.provider.Keys.Live(signing, "")
+        hyper.oauth.provider.Tokens(ISSUER, "$ISSUER/api")
+        hyper.oauth.provider.Provider(config)
+    } {
+        std.sys.Stdio.eprintln("$ISSUER/.well-known/openid-configuration")
+        hyper.serve(8080)?
+    }
+    0
+}
