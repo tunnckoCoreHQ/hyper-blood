@@ -1,0 +1,161 @@
+/// `llms.txt` and `llms-full.txt`: the API in Markdown for language models (llmstxt.org).
+namespace hyper.llms
+
+pub struct Link { pub title: str, pub url: str, pub description: str = "" }
+/// A part of your own, in Markdown.
+pub struct Section { pub title: str, pub content: str }
+
+pub struct Options {
+    /// The public address, such as `https://api.example.com`. The links are relative without it.
+    pub base_url: str = "",
+    /// How to sign in, in Markdown.
+    pub auth: str = "",
+    pub links: Vec<Link> = [],
+    pub sections: Vec<Section> = [],
+    /// Where [[Serve]] puts the index.
+    pub path: str = "/llms.txt",
+    /// Where [[Serve]] puts the full reference, or `""` for none.
+    pub full_path: str = "/llms-full.txt",
+}
+
+/// The index: one line for each operation that is not hidden.
+pub fn index(spec: hyper.Spec, options: Options) -> str {
+    let out = head(spec, options)
+    if !options.full_path.is_empty() || !options.links.is_empty() {
+        out.push("\n## Resources\n\n")
+        if !options.full_path.is_empty() {
+            out.push("- [Complete API reference](${base(options)}${options.full_path}): every parameter, body, response and type\n")
+        }
+        for l in options.links { out.push("- [${l.title}](${l.url})${after(": ", l.description)}\n") }
+    }
+    for g in hyper.openapi.groups_of(spec) {
+        out.push("\n## ${g.name}\n\n")
+        for e in g.endpoints {
+            out.push("- `${route(e)}`${after(": ", e.summary)}${if e.deprecated { " (deprecated)" } else { "" }}\n")
+        }
+    }
+    put_sections(mut out, options)
+    out
+}
+
+/// The full reference: every operation that is not hidden, and every type that they use.
+pub fn full(spec: hyper.Spec, options: Options) -> str {
+    let out = head(spec, options)
+    for g in hyper.openapi.groups_of(spec) {
+        out.push("\n## ${g.name}\n")
+        for e in g.endpoints { put_operation(mut out, e) }
+    }
+    let defs = hyper.openapi.defs_of(spec)
+    if !defs.is_empty() { out.push("\n## Types\n") }
+    for d in defs { put_def(mut out, d) }
+    put_sections(mut out, options)
+    out
+}
+
+priv fn base(options: Options) -> str {
+    let url = options.base_url.clone()
+    while url.ends_with("/") { url = url[0..url.len() - 1].clone() }
+    url
+}
+
+/// `text` after `lead`, or nothing when it is empty.
+priv fn after(lead: str, text: str) -> str { if text.is_empty() { "" } else { "$lead$text" } }
+
+priv fn route(e: hyper.Endpoint) -> str { "${e.method.name()} ${e.path}" }
+
+priv fn head(spec: hyper.Spec, options: Options) -> str {
+    let out: str = "# ${if spec.title.is_empty() { "API" } else { spec.title.clone() }}\n"
+    // Each line of a quote needs its own mark.
+    if !spec.description.is_empty() { out.push("\n> ${spec.description.replace("\n", "\n> ")}\n") }
+    out.push("\nVersion: ${spec.version}\n")
+    if !options.base_url.is_empty() { out.push("\nBase URL: `${base(options)}`\n") }
+    if !options.auth.is_empty() { out.push("\n## Authentication\n\n${options.auth}\n") }
+    out
+}
+
+priv fn put_sections(mut out: str, options: Options) {
+    for s in options.sections { out.push("\n## ${s.title}\n\n${s.content}\n") }
+}
+
+priv fn put_operation(mut out: str, e: hyper.Endpoint) {
+    out.push("\n### `${route(e)}`\n")
+    out.push(after("\n", e.summary))
+    if !e.summary.is_empty() { out.push("\n") }
+    if !e.description.is_empty() { out.push("\n${e.description}\n") }
+
+    let notes: Vec<str> = []
+    if e.deprecated { notes.push("Deprecated.") }
+    if !e.scopes.is_empty() { notes.push("Needs a caller with the scopes: ${std.text.join(e.scopes, ", ")}.") } else if e.auth { notes.push("Needs a known caller.") }
+    if e.tool { notes.push("MCP tool: `${e.id()}`.") }
+    if !notes.is_empty() { out.push("\n${std.text.join(notes, " ")}\n") }
+
+    if !e.params.is_empty() {
+        out.push("\nParameters:\n\n")
+        for p in e.params {
+            let what = hyper.openapi.value_text(hyper.internal.unwrap_maybe(p.ty), p.required, p.rules, p.default_json)
+            out.push("- `${p.wire}` (${p.at.name()}): $what${after(". ", p.doc)}\n")
+        }
+    }
+    if !e.body.media.is_empty() { out.push("\nBody: `${hyper.openapi.type_text(e.body.ty)}` as `${e.body.media}`\n") }
+
+    out.push("\nResponses:\n\n")
+    if e.reply.media.is_empty() { out.push("- ${e.status}: no body\n") } else {
+        out.push("- ${e.status}: `${hyper.openapi.type_text(e.reply.ty)}` as `${e.reply.media}`\n")
+    }
+    for f in hyper.openapi.failures_of(e) { out.push("- ${f.status} `${f.code}`${after(": ", f.message)}${after(" ", f.fix)}\n") }
+}
+
+priv fn put_def(mut out: str, d: hyper.Def) {
+    out.push("\n### ${d.name}\n")
+    if !d.doc.is_empty() { out.push("\n${d.doc}\n") }
+    match d.shape {
+        .Object { fields, .. } => put_fields(mut out, fields),
+        .Choice { variants } => {
+            out.push("\nOne of these strings:\n\n")
+            for v in variants { out.push("- `${v.name}`${after(": ", v.doc)}\n") }
+        },
+        .Union { tag, variants } => {
+            for v in variants {
+                let how: str = if !tag.is_empty() { "an object with `$tag` set to `${v.name}`" } else if v.fields.is_empty() { "the string `${v.name}`" } else { "an object with the one key `${v.name}`, which holds" }
+                out.push("\nVariant `${v.name}`, $how${if v.fields.is_empty() { "." } else { ":" }}${after(" ", v.doc)}\n")
+                put_fields(mut out, v.fields)
+            }
+        },
+        .Alias { ty } => { out.push("\nThe same as `${hyper.openapi.type_text(ty)}`.\n") },
+    }
+}
+
+priv fn put_fields(mut out: str, fields: Vec<hyper.Field>) {
+    if fields.is_empty() { return }
+    out.push("\n")
+    for f in fields {
+        out.push("- `${f.name}`: ${hyper.openapi.value_text(f.ty, f.required, f.rules, f.default_json)}${after(". ", f.doc)}\n")
+    }
+}
+
+priv const OWNER: str = "hyper.llms.Serve"
+priv const MARKDOWN: str = "text/markdown; charset=utf-8"
+
+priv fn index_of_app(options: Options) -> hyper.openapi.Fixed needs { hyper.App } { hyper.openapi.Fixed.new(index(hyper.App.spec(), options), MARKDOWN) }
+priv fn full_of_app(options: Options) -> hyper.openapi.Fixed needs { hyper.App } { hyper.openapi.Fixed.new(full(hyper.App.spec(), options), MARKDOWN) }
+
+/// Adds `/llms.txt` and `/llms-full.txt` to the app inside it. Everyone can read them, unless a
+/// plugin around this one refuses the request.
+pub layer Serve(options: Options): hyper.App needs { hyper.App } {
+    let short: hyper.openapi.Fixed = index_of_app(options)
+    let long: hyper.openapi.Fixed = full_of_app(options)
+
+    fn spec() -> hyper.Spec { hyper.App.spec() }
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        hyper.App.routes(mut b)?
+        hyper.internal.register(mut b, "", OWNER, 0, .Get, options.path, false, 0)?
+        if !options.full_path.is_empty() { hyper.internal.register(mut b, "", OWNER, 1, .Get, options.full_path, false, 0)? }
+    }
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        match hyper.internal.index_of(c, OWNER, 2) {
+            0 => short.answer(c),
+            1 => long.answer(c),
+            _ => hyper.App.handle(mut c),
+        }
+    }
+}

@@ -114,3 +114,13 @@ test "the document lists what the server answers with by itself" {
         assert listed.any({ f => f.status == r.status && f.code == problem.code })
     }
 }
+
+test "the policy of hyper.csp wins around the page, and the page keeps its own outside of it" {
+    provide { std.sys.Host, SmallLive, Small.App, hyper.csp.Plugin(hyper.csp.Config {}), Serve(Options {}) } {
+        assert hyper.call(.Get, "/docs").header("Content-Security-Policy") == .Some(page_policy())
+        assert hyper.call(.Get, "/hi?to=work").header("Content-Security-Policy") != .Some(page_policy())
+    }
+    provide { std.sys.Host, SmallLive, Small.App, Serve(Options {}), hyper.csp.Plugin(hyper.csp.Config {}) } {
+        assert !(hyper.call(.Get, "/docs").header("Content-Security-Policy") ?? "").contains("style-src 'sha256")
+    }
+}

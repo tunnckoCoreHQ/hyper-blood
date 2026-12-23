@@ -53,7 +53,9 @@ The other ways are `.Basic` and `.OpenId { url: ".." }`. There is none for the f
 
 The page is plain HTML. It has no script and loads nothing from another host, so it also has no form to try an operation. To do that, open `/openapi.json` in a tool such as Scalar or Swagger UI.
 
-The page sends its own `Content-Security-Policy`, which allows only its style. A policy that another plugin sets stays on the response, and a browser applies both.
+The page sends its own `Content-Security-Policy`, which allows only its style.
+
+Put `Serve` after `hyper.csp.Plugin` in `provide`, so that the page keeps this policy. In the other order the policy of `hyper.csp` replaces it, and the page then shows without its style unless your policy allows it.
 
 Everyone can read the document and the page. To close them, put a plugin that refuses the request around this one.
 

@@ -20,7 +20,11 @@ In a layer, a `let` can only be one direct call. That is why the plugin makes ea
 
 A page such as Scalar needs a script from a CDN and an inline script, and an app with a strict policy would have to open it for them. The page of this repo is plain HTML with one style, and its own policy names the hash of that style.
 
-The page never replaces the policy of the app. A browser applies every policy on a response, so the second one can only make the page stricter.
+The page adds its policy to its own response only, and it never removes one. A plugin around it has the last word: `hyper.csp` replaces the policy of the page with the one of the app.
+
+## Markdown for language models
+
+[[pkg/hyper/llms/llms.blood]] writes `llms.txt` from the same spec. It shares the words for types and limits, the grouping by tag and the serving code with the docs page, so the two say the same.
 
 ## What the document adds
 
