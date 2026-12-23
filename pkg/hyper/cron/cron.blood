@@ -1,0 +1,165 @@
+/// Jobs that run at a time. Each tick runs in one process, also when many processes have the same jobs.
+namespace hyper.cron
+
+@derive(Eq, Show)
+pub struct Job {
+    pub name: str,
+    /// `minute hour day month weekday`, `@daily` and the like, or `@every 30s`.
+    pub schedule: str,
+    /// The time zone of `schedule`, such as `Europe/Sofia`.
+    pub zone: str = "UTC",
+    /// How long a run counts as running when its process dies. Longer than the slowest run, or two can run at once.
+    pub max_run: str = "1h",
+}
+
+/// The run of a job went wrong. `why` goes to the log.
+@derive(Eq, Show)
+pub struct Failed { pub why: str }
+
+/// What the app writes: the jobs, and what each one does.
+pub shareable service Jobs {
+    fn list() -> Vec<Job>
+    fn run(name: str) fails { Failed }
+}
+
+/// How a tick ended.
+@derive(Copy, Eq, Show)
+pub enum Outcome {
+    Ran,
+    /// The job failed.
+    Broke,
+    /// Another process ran this tick.
+    Elsewhere,
+    /// The run before it still runs.
+    Busy,
+    /// The store is down, so nobody knows whether another process runs it.
+    NoStore,
+}
+
+enum When { Every(i64), At { cron: schedule.CronSchedule, fixed: bool } }
+
+pub struct Plan { pub name: str, priv when: When, priv zone: time.TimeZone, priv hold_ms: u64 }
+
+/// Where Linux and macOS keep the time zones.
+pub const ZONES: str = "/usr/share/zoneinfo"
+
+/// How late a tick may start, for example after the machine slept.
+const LATE_NS: i64 = 600_000_000_000
+/// How long the store knows that a tick ran. Longer than [[LATE_NS]].
+const CLAIM_MS: u64 = 3_600_000
+
+priv fn refuse(j: Job, why: str) -> hyper.BadConfig { hyper.BadConfig { plugin: "cron", reason: "the job `${j.name}`: $why" } }
+
+/// Reads the jobs, and refuses a wrong one. `zones` is the folder of the time zones.
+pub fn plans(jobs: Vec<Job>, zones: str = ZONES) -> Vec<Plan> needs { std.sys.Fs } fails { hyper.BadConfig } {
+    let out: Vec<Plan> = []
+    for j in jobs {
+        if j.name.is_empty() || out.any({ p => p.name == j.name }) { fail refuse(j, "the name is empty or taken") }
+        let hold_ms = hyper.store.duration_ms(j.max_run) ?? 0
+        if hold_ms == 0 { fail refuse(j, "`${j.max_run}` is not a time such as `1h`") }
+
+        let text = j.schedule.trim()
+        let when = if text.starts_with("@every ") {
+            let ms = hyper.store.duration_ms(text[7..]) ?? 0
+            if ms == 0 || ms > hyper.store.MAX_TTL_MS { fail refuse(j, "`$text` is not a time such as `@every 30s`") }
+            When.Every(ms.to_i64() * 1_000_000)
+        } else {
+            let cron = try { schedule.CronSchedule.parse(text)? } catch { e => fail refuse(j, "`$text` is not a schedule ($e)") }
+            let fields = text.split(" ")
+            // A job at a time of the day. One that repeats in the hour keeps its pace when the clock changes.
+            let fixed = text.starts_with("@") || (fields.len() > 1 && !fields[0].contains("*") && !fields[1].contains("*"))
+            When.At { cron, fixed: fixed && text != "@hourly" }
+        }
+        let zone = if j.zone == "UTC" { time.TimeZone.utc() } else {
+            try { time.load_from_dir(zones, j.zone)? } catch { _ => fail refuse(j, "the time zone `${j.zone}` is not in `$zones`") }
+        }
+        out.push(Plan { name: j.name.clone(), when, zone, hold_ms })
+    }
+    out
+}
+
+/// The first tick after `after_ns`, in nanoseconds since 1970. The ticks of `@every` count from 1970, so that every process has the same ones.
+///
+/// When the clock skips an hour, a job at a time in that hour runs right after it. When an hour comes twice, the job runs once.
+pub fn Plan.next(p: Plan, after_ns: i64) -> Option<i64> {
+    match p.when {
+        .Every(step) => (try ((after_ns / step) * step).checked_add(step)).ok(),
+        .At { cron, fixed } => cron.next_after_with_offset(
+            after_ns,
+            { ns => p.zone.offset_at(ns / 1_000_000_000).offset_secs },
+            if fixed { .ShiftForward } else { .Skip },
+            if fixed { .First } else { .Both },
+        ),
+    }
+}
+
+/// Runs the job now, unless it runs already.
+pub fn trigger(p: Plan) -> Outcome needs { Jobs, hyper.store.Store, std.sys.Random, std.Log } {
+    let lock = hyper.store.key("cron", ["run", p.name.clone()])
+    let held = try {
+        let mine = std.enc.hex_str(std.sys.Random.bytes(16)?)
+        if !hyper.store.Store.add(lock, mine, p.hold_ms)? { return .Busy }
+        mine
+    } catch {
+        hyper.store.Unavailable { why } => {
+            std.Log.error("a job did not run", [std.log.Field.Str("job", p.name), std.log.Field.Str("reason", why)])
+            return .NoStore
+        },
+        std.os.Errno { .. } => return .NoStore,
+    }
+
+    let done = try Jobs.run(p.name)
+    // Only the lock of this run. After `max_run` it can be the one of the next run.
+    let _ = (try hyper.store.Store.swap(lock, .Some(held), "", 1)).ok()
+    match done {
+        .Ok(_) => .Ran,
+        .Err(e) => {
+            std.Log.error("a job failed", [std.log.Field.Str("job", p.name), std.log.Field.Str("reason", e.why)])
+            .Broke
+        },
+    }
+}
+
+/// Runs the tick `at_ns` of the job, when no other process has it.
+pub fn tick(p: Plan, at_ns: i64) -> Outcome needs { Jobs, hyper.store.Store, std.sys.Random, std.Log } {
+    let claim = hyper.store.key("cron", ["tick", p.name.clone(), "$at_ns"])
+    let mine = try { hyper.store.Store.add(claim, "1", CLAIM_MS)? } catch {
+        hyper.store.Unavailable { why } => {
+            std.Log.error("a job did not run", [std.log.Field.Str("job", p.name), std.log.Field.Str("reason", why)])
+            return .NoStore
+        },
+    }
+    if mine { trigger(p) } else { .Elsewhere }
+}
+
+priv fn wall() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns }
+
+/// Waits for each tick of one job until the task is cancelled.
+priv fn follow(p: Plan) needs { Jobs, hyper.store.Store, std.sys.Clock, std.sys.Random, std.Log, std.tasks.Tasks } fails { std.tasks.Cancelled } {
+    let after = wall()
+    while p.next(after) is .Some(at) {
+        // Short waits, because the wall clock can jump and a machine can sleep.
+        while wall() < at { std.tasks.sleep(std.time.nanos(std.num.clamp<i64>(at - wall(), 1, 1_000_000_000).to_u64()))? }
+        if wall() - at < LATE_NS { let _ = tick(p, at) }
+        // The ticks that passed during the run are gone.
+        after = std.num.max<i64>(at, wall())
+    }
+}
+
+/// Runs the jobs until the task is cancelled. Each job has a task of its own, so a slow one delays no other.
+///
+///     scope {
+///         let jobs = fork { hyper.cron.run(plans) }
+///         hyper.serve(8080)?
+///         std.tasks.Task.cancel(move jobs)
+///     }
+pub fn run(plans: Vec<Plan>) needs { Jobs, hyper.store.Store, std.sys.Clock, std.sys.Random, std.Log, std.tasks.Tasks } {
+    scope {
+        let running: Vec<std.tasks.Task<(), std.tasks.Cancelled>> = Vec.new_linear()
+        for i in 0..plans.len() {
+            let one: std.tasks.Task<(), std.tasks.Cancelled> = fork { follow(plans[i])? }
+            running.push_linear(move one)
+        }
+        for one in move running { let _ = std.tasks.Task.join(move one).ok() }
+    }
+}

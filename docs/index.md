@@ -22,6 +22,7 @@ Blood is a pre-alpha language and its cryptography is unaudited, so do not use t
 - [Idempotency](guide/idempotency.md): a retry that runs once
 - [Cache](guide/cache.md): answers from the store
 - [Circuit breaker](guide/circuit.md): stop calling a service that fails
+- [Cron](guide/cron.md): jobs that run at a time, in one of many processes
 - [OpenAPI and JSON Schema](guide/openapi.md): the schemas from your types
 - [llms.txt](guide/llms.md): the API in Markdown for language models
 - [HTTP plugins](guide/http-plugins.md): CORS, security headers, files, a proxy, compression, health probes, logs, traces and metrics

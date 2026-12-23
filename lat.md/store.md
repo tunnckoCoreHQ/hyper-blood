@@ -46,3 +46,9 @@ A lock in the store picks that request. After a failure the lock stays, so the n
 A store cannot list its keys, so `purge` cannot delete by tag. Each tag has a random version instead, and an answer counts only with the versions that were there before its operation ran.
 
 A tag that the store dropped gets a new random version, never an old one, so an answer from before a purge cannot come back.
+
+### Cron claims each tick
+
+Each process computes the same ticks, and [[pkg/hyper/cron/cron.blood]] claims a tick with `add` on its time. So no process is the leader, and a process that dies takes no job with it.
+
+A second entry says that a run goes on, because a run can be longer than the time between two ticks. Without the store no job runs: a job that is left out has a next tick, and a job that ran everywhere cannot be taken back.
