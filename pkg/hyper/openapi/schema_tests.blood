@@ -1,0 +1,74 @@
+namespace hyper.openapi
+
+@derive(hyper.Schema)
+@hyper.Schema(rename_all: "snake_case")
+enum SampleKind {
+    Work,
+    /// Not work.
+    FreeTime,
+}
+
+@derive(hyper.Schema)
+@hyper.Schema(tag: "type")
+enum SampleShape { Circle { @hyper.Schema(min: 1) r: u32 }, Empty }
+
+@derive(hyper.Schema)
+enum SampleWrapped { Text { body: str }, Nothing }
+
+/// A thing.
+@derive(hyper.Schema)
+@hyper.Schema(deny_unknown_fields: true)
+struct SampleThing {
+    /// Its name.
+    @hyper.Schema(min_len: 1, max_len: 5, pattern: "^a", example: "\"abc\"") name: str,
+    @hyper.Schema(min: 1, max: 5) level: u8 = 3,
+    kind: Option<SampleKind>,
+    @hyper.Schema(max_len: 4) tags: Vec<str> = [],
+    counts: Map<str, i64>,
+    @hyper.Schema(format: "email") mail: Option<str>,
+    extra: std.json.Value,
+}
+
+fn def_text<T: hyper.Schema>(name: str) -> str fails { NotFound } {
+    let (_, defs) = hyper.describe<T>()
+    std.json.encode(def_schema(defs.find(name) ?? fail NotFound {}, defs, "#/$$defs/"))
+}
+
+test "plain types have the limits of their Blood type" {
+    let defs = hyper.Defs {}
+    assert std.json.encode(json_schema(.Bool, defs, "")) == r#"{"type":"boolean"}"#
+    assert std.json.encode(json_schema(.Int { bits: 8, signed: false }, defs, "")) == r#"{"type":"integer","format":"uint8","minimum":0,"maximum":255}"#
+    assert std.json.encode(json_schema(.Int { bits: 64, signed: false }, defs, "")) == r#"{"type":"integer","format":"uint64","minimum":0}"#
+    assert std.json.encode(json_schema(.Int { bits: 64, signed: true }, defs, "")) == r#"{"type":"integer","format":"int64"}"#
+    assert std.json.encode(json_schema(.Any, defs, "")) == "{}"
+    assert std.json.encode(json_schema(.Ref { name: "Gone" }, defs, "#/x/")) == "{}"
+}
+
+test "an object has its fields, rules, defaults and docs" {
+    let text = def_text<SampleThing>("SampleThing")?
+    assert text.starts_with(r##"{"description":"A thing.","type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":5,"pattern":"^a","description":"Its name.","examples":["abc"]},"level":{"type":"integer","format":"uint8","minimum":1,"maximum":5,"default":3},"kind":{"anyOf":[{"$ref":"#/$defs/SampleKind"},{"type":"null"}]}"##)
+    assert text.contains(r#""tags":{"type":"array","items":{"type":"string"},"maxItems":4}"#)
+    assert text.contains(r#""counts":{"type":"object","additionalProperties":{"type":"integer","format":"int64"}}"#)
+    assert text.contains(r#""mail":{"anyOf":[{"type":"string","format":"email"},{"type":"null"}]}"#)
+    assert text.contains(r#""extra":{}"#)
+    assert text.ends_with(r#""required":["name","counts","extra"],"additionalProperties":false}"#)
+}
+
+test "a choice and both kinds of union match what the codec writes" {
+    assert def_text<SampleKind>("SampleKind")? == r#"{"description":"- `free_time`: Not work.","type":"string","enum":["work","free_time"]}"#
+    let tagged = def_text<SampleShape>("SampleShape")?
+    assert std.json.encode<SampleShape>(.Circle { r: 2 }) == r#"{"type":"Circle","r":2}"#
+    assert tagged.contains(r#""properties":{"type":{"const":"Circle"},"r":{"type":"integer","format":"uint32","minimum":1,"maximum":4294967295}},"required":["type","r"]"#)
+    let wrapped = def_text<SampleWrapped>("SampleWrapped")?
+    assert std.json.encode<SampleWrapped>(.Text { body: "x" }) == r#"{"Text":{"body":"x"}}"#
+    assert std.json.encode<SampleWrapped>(.Nothing) == r#""Nothing""#
+    assert wrapped == r#"{"oneOf":[{"title":"Text","type":"object","properties":{"Text":{"type":"object","properties":{"body":{"type":"string"}},"required":["body"]}},"required":["Text"],"additionalProperties":false},{"title":"Nothing","const":"Nothing"}]}"#
+}
+
+test "a schema that stands alone holds only the types it reaches" {
+    let (ty, defs) = hyper.describe<SampleThing>()
+    let _ = hyper.Schema.describe<SampleShape>(mut defs)
+    let text = std.json.encode(whole_schema(ty, defs))
+    assert text.starts_with(r##"{"$ref":"#/$defs/SampleThing","$defs":{"SampleThing":"##)
+    assert text.contains(r#""SampleKind":{"#) && !text.contains("SampleShape")
+}

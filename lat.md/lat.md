@@ -7,6 +7,7 @@ The documents for users are in [[docs/index.md]]. The glossary at [[docs/referen
 - [[overview]]: what hyper-blood is for, and its parts
 - [[store]]: what plugins keep between requests
 - [[development]]: the conventions, the checks, and the merge
+- [[openapi]]: the OpenAPI document and JSON Schema
 - [[website]]: the site, its previews, and its deploys
 - [[release]]: the changesets, the nightly, and the stable release
 - [[adr]]: the decisions
