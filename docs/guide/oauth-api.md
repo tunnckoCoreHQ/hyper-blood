@@ -1,0 +1,65 @@
+---
+title: Take the tokens of an OAuth provider
+description: Protect an API with access tokens, and tell clients where to sign in
+---
+
+# Take the tokens of an OAuth provider
+
+The plugin `hyper.oauth.resource` takes the access tokens that an OAuth provider issued for your API. It also tells a client where to get one, which MCP clients need.
+
+> **Warning.** The cryptography of Blood is unaudited, and so is this package. Do not protect real accounts with it.
+
+## Tokens that are JWTs
+
+```rust
+provide {
+    http.Client.Host, TodosInMemory, Todos.App,
+    hyper.jose.Keys.Remote(hyper.jose.RemoteKeys { url: "https://id.example/jwks" }),
+    hyper.oauth.resource.Tokens.Jwt("https://id.example", "https://api.example", false),
+    hyper.oauth.resource.Guard(hyper.oauth.resource.Config {
+        resource: "https://api.example",
+        authorization_servers: ["https://id.example"],
+        scopes: ["todos:read", "todos:write"],
+    }),
+} { hyper.serve(8080)? }
+```
+
+The first two values of `Tokens.Jwt` are the issuer and the audience. A token must be an access token of RFC 9068: the type `at+jwt`, the issuer, the audience, a time to expire, `sub`, `client_id`, `iat` and `jti`.
+
+Some providers write the type `JWT` into their access tokens. For them, the third value is `true`. The API then checks only the issuer, the audience, the times and `sub`.
+
+## Tokens of any form
+
+`Tokens.Introspect` asks the provider about each token (RFC 7662). A revoked token stops at once, and each request with a token costs one request to the provider.
+
+```rust
+hyper.oauth.resource.Tokens.Introspect(hyper.oauth.resource.Introspection {
+    endpoint: "https://id.example/introspect",
+    issuer: "https://id.example",
+    audience: "https://api.example",
+    client_id: "my-api",
+    client_secret: secret,
+})
+```
+
+An answer that names no audience is refused. Set `any_audience: true` only when the provider serves nothing but this API.
+
+## What a request gets
+
+The caller is in `ctx.principal`, with its scopes and claims. A request without a token has no caller, and the routes with `auth` or `scopes` refuse it.
+
+| Case | Answer |
+| --- | --- |
+| No token, and the route needs a caller | `401` with the address of the metadata |
+| A wrong token, on any route | `401` with `error="invalid_token"` |
+| A scope is missing | `403` with `error="insufficient_scope"` and the scopes of the route |
+| The provider or its keys cannot be reached | `503` |
+
+The OpenAPI document names the provider as the way to sign in.
+
+The metadata of RFC 9728 is at `/.well-known/oauth-protected-resource`, followed by the path of `resource`. Every site may read it.
+
+## Limits
+
+- Only bearer tokens work. A token that is bound to a key (`cnf`, as with DPoP) is refused.
+- The answer of an introspection is not kept.

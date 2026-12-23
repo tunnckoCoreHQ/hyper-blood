@@ -1,0 +1,222 @@
+/// `hyper.oauth.resource`: an API that takes the access tokens of an OAuth provider, and says where
+/// a client gets one (RFC 9728).
+///
+///     provide {
+///         http.Client.Host, Todos.App,
+///         hyper.jose.Keys.Remote(.{ url: "https://id.example/jwks" }),
+///         hyper.oauth.resource.Tokens.Jwt("https://id.example", "https://api.example"),
+///         hyper.oauth.resource.Guard(.{ resource: "https://api.example", authorization_servers: ["https://id.example"] }),
+///     } { hyper.serve(8080)? }
+namespace hyper.oauth.resource
+
+pub struct Config {
+    /// The address of the API. It is the audience that a client asks a token for (RFC 8707).
+    pub resource: str,
+    /// The issuers where a client signs in.
+    pub authorization_servers: Vec<str>,
+    /// The scopes that a client may ask for.
+    pub scopes: Vec<str> = [],
+    pub name: str = "",
+    pub documentation: str = "",
+}
+
+/// Why a token does not name a caller.
+@derive(Eq, Show)
+pub enum Refused {
+    /// `why` reaches the caller, so it never quotes the token.
+    Invalid { why: str },
+    /// Nobody can tell right now whether the token is good.
+    Unavailable,
+}
+
+/// Decides who sent a token. [[Tokens.Jwt]] reads the token, and [[Tokens.Introspect]] asks the provider.
+pub service Tokens {
+    fn check(token: str) -> hyper.Principal fails { Refused }
+}
+
+priv fn invalid(why: str) -> Refused { Refused.Invalid { why: why.clone() } }
+
+/// Access tokens that are JWTs, after RFC 9068. The header must say `at+jwt`, so that an ID token
+/// never opens the API. `any_type` turns that off for a provider that does not write it.
+pub layer Tokens.Jwt(issuer: str, audience: str, any_type: bool): Tokens needs { hyper.jose.Keys, std.sys.Clock } {
+    fn check(token: str) -> hyper.Principal fails { Refused } {
+        let want = hyper.jose.Expect {
+            issuer: .Some(issuer.clone()), audience: .Some(audience.clone()), typ: if any_type { "" } else { "at+jwt" },
+            required: if any_type { ["sub"] } else { ["sub", "client_id", "iat", "jti"] },
+        }
+        let claims = try { hyper.jose.Keys.verify(token)?.claims(want, hyper.jose.now())? } catch {
+            hyper.jose.Error.Unavailable => fail .Unavailable,
+            e => fail invalid(e.message()),
+        }
+        caller(claims.json, claims.sub, claims.scopes())?
+    }
+}
+
+/// How to ask a provider about a token (RFC 7662).
+pub struct Introspection {
+    pub endpoint: str,
+    pub issuer: str,
+    /// The audience that the answer must name.
+    pub audience: str,
+    /// The client that the API is at the provider.
+    pub client_id: str,
+    pub client_secret: str,
+    /// Takes an answer that names no audience. Only when the provider serves nothing but this API.
+    pub any_audience: bool = false,
+    pub timeout_ms: u64 = 3_000,
+}
+
+/// Access tokens of any form. Each request asks the provider, so a revoked token stops at once.
+pub layer Tokens.Introspect(move config: Introspection): Tokens needs { http.Client, std.sys.Clock } fails { hyper.BadConfig } {
+    let _ready: bool = introspection_ok(config)?
+
+    fn check(token: str) -> hyper.Principal fails { Refused } {
+        if token.len() > hyper.jose.MAX_TOKEN_BYTES { fail invalid("The token is too large.") }
+        let answer = ask(config, token)?
+        judge(config, answer, hyper.jose.now())?
+    }
+}
+
+priv fn introspection_ok(c: Introspection) -> bool fails { hyper.BadConfig } {
+    if !hyper.oauth.is_safe_url(c.endpoint) { fail bad("the introspection endpoint must use https") }
+    if c.client_id.is_empty() || c.client_secret.is_empty() { fail bad("the introspection endpoint needs a client and its secret") }
+    true
+}
+
+priv fn bad(reason: str) -> hyper.BadConfig { hyper.BadConfig { plugin: "oauth.resource", reason: reason.clone() } }
+
+priv fn ask(c: Introspection, token: str) -> str needs { http.Client } fails { Refused } {
+    let form = hyper.oauth.Params.new()
+    form.add("token", token)
+    form.add("token_type_hint", "access_token")
+    let most = c.timeout_ms
+    let req = try {
+        http.ClientRequest.post(c.endpoint)
+            .with_header("Authorization", hyper.oauth.basic(c.client_id, c.client_secret))?
+            .with_header("Accept", "application/json")?
+            .with_text_body(form.encode())
+            .with_header("Content-Type", "application/x-www-form-urlencoded")?
+            .with_timeout(http.ClientTimeout { connect_ms: most, headers_ms: most, total_ms: most, idle_ms: most })
+            .with_max_response_bytes(65_536)
+    } catch { _ => fail .Unavailable }
+    let r = http.Client.execute(req) catch { _ => fail .Unavailable }
+    if r.status != 200 { fail .Unavailable }
+    r.text() catch { _ => fail .Unavailable }
+}
+
+/// Reads the answer as claims, with the same checks that a JWT gets.
+priv fn judge(c: Introspection, json: str, now: i64) -> hyper.Principal fails { Refused } {
+    let ms = hyper.jose.members(json, 256) catch { _ => fail .Unavailable }
+    let active: bool = ms.any({ m => m.name == "active" && m.raw == "true" })
+    if !active { fail invalid("The token is not active.") }
+
+    let names_audience: bool = ms.any({ m => m.name == "aud" })
+    if !names_audience && !c.any_audience { fail invalid("The token names no audience.") }
+    let names_issuer: bool = ms.any({ m => m.name == "iss" })
+    let want = hyper.jose.Expect {
+        issuer: if names_issuer { .Some(c.issuer.clone()) } else { .None },
+        audience: if names_audience { .Some(c.audience.clone()) } else { .None },
+        require_exp: false,
+    }
+    // The provider answered over TLS, so there is no signature, and the algorithm says nothing.
+    let answer = hyper.jose.Jws { header: hyper.jose.Header { alg: .EdDSA }, payload: std.bytes.of_str(json) }
+    let claims = answer.claims(want, now) catch { e => fail invalid(e.message()) }
+    let subject = if claims.sub.is_empty() { claims.text("client_id") ?? "" } else { claims.sub.clone() }
+    if subject.is_empty() { fail invalid("The token names no caller.") }
+    caller(json, subject, claims.scopes())?
+}
+
+/// A token with `cnf` belongs to a key, and whoever sends it must prove that key. This API reads
+/// bearer tokens only, so it refuses the token and does not ignore the key (RFC 9449 §7.2).
+priv fn caller(json: str, subject: str, scopes: Vec<str>) -> hyper.Principal fails { Refused } {
+    let ms = hyper.jose.members(json, 256) catch { _ => fail invalid("The token is malformed.") }
+    if ms.any({ m => m.name == "cnf" }) { fail invalid("The token is bound to a key, and only bearer tokens work here.") }
+    hyper.Principal { subject: subject.clone(), scopes: scopes.clone(), scheme: "oauth", claims: json.clone() }
+}
+
+/// Sets the caller from `Authorization: Bearer`, serves the metadata of the API, and names that
+/// metadata in each `401` and `403`, so that a client such as an MCP client finds the sign-in.
+///
+/// A request without a token goes on without a caller, and the routes with `auth` or `scopes`
+/// refuse it. When a plugin outside of this one found the caller already, the header is left alone.
+pub layer Guard(move config: Config): hyper.App needs { hyper.App, Tokens } fails { hyper.BadConfig } {
+    let ready: Ready = prepared(config)?
+
+    fn spec() -> hyper.Spec {
+        let s = hyper.App.spec()
+        s.add_scheme(hyper.Scheme {
+            name: "oauth",
+            proof: .OAuth { metadata: hyper.oauth.metadata_url(config.authorization_servers[0]), scopes: [(x.clone(), x.clone()) for x in config.scopes] },
+        })
+        s.add_failure(hyper.FailureSpec { status: 401, code: "invalid_token", message: "The access token is not valid.", fix: "Send a valid token." })
+        s.add_failure(hyper.FailureSpec { status: 503, code: "auth_unavailable", message: "Sign-in cannot be checked right now.", fix: "Try again shortly." })
+        s
+    }
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        hyper.App.routes(mut b)?
+        b.add(.Get, ready.path, metadata_route())?
+    }
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        if c.route() == metadata_route() { return described(ready) }
+        if c.principal is .None {
+            if c.req.bearer() is .Some(token) {
+                match (try Tokens.check(token)) {
+                    .Ok(who) => c.principal = .Some(who.clone()),
+                    .Err(.Unavailable) => return hyper.problem(503, "auth_unavailable", "Sign-in cannot be checked right now.", "Try again shortly.").with_header("Retry-After", "5"),
+                    .Err(.Invalid { why }) =>
+                        return hyper.problem(401, "invalid_token", why, "Send a valid token.")
+                            .with_header("WWW-Authenticate", challenge(ready, "invalid_token", why, "")),
+                }
+            }
+        }
+        let answer = hyper.App.handle(mut c)
+        if answer.header("WWW-Authenticate").is_some() { return answer }
+        if answer.status == 401 { return answer.with_header("WWW-Authenticate", challenge(ready, "", "", scopes_of(c.route()))) }
+        if answer.status == 403 && c.principal is .Some(who) {
+            let needed = scopes_of(c.route())
+            let lacks: bool = needed.split(" ").any({ s => !s.is_empty() && !who.scopes.contains(s) })
+            if lacks { return answer.with_header("WWW-Authenticate", challenge(ready, "insufficient_scope", "", needed)) }
+        }
+        answer
+    }
+    ..
+}
+
+struct Ready { url: str, path: str, json: str }
+
+priv fn metadata_route() -> u32 { hyper.route_id("hyper.oauth.resource", 0) }
+
+priv fn prepared(c: Config) -> Ready fails { hyper.BadConfig } {
+    if !hyper.oauth.is_issuer(c.resource) { fail bad("the resource is an https address without a query") }
+    if c.authorization_servers.is_empty() { fail bad("name at least one authorization server") }
+    for s in c.authorization_servers {
+        if !hyper.oauth.is_issuer(s) { fail bad("the authorization server $s is not an https address") }
+    }
+    let url = hyper.oauth.resource_url(c.resource)
+    let host: u64 = (url.find("://") ?? 0) + 3
+    let path: u64 = url.find_from("/", host) ?? 0
+    let doc = hyper.oauth.ResourceMetadata {
+        resource: c.resource.clone(), authorization_servers: c.authorization_servers.clone(), scopes_supported: c.scopes.clone(),
+        bearer_methods_supported: ["header"], resource_name: c.name.clone(), resource_documentation: c.documentation.clone(),
+    }
+    Ready { path: url[path..].clone(), json: std.json.encode(doc), url }
+}
+
+/// Public by design: a client in a browser reads it before it has a token.
+priv fn described(r: Ready) -> http.Response {
+    http.Response { status: 200, content_type: "application/json", headers: "", body: http.Body.Text(r.json.clone()) }
+        .with_header("Cache-Control", "public, max-age=3600").with_header("Access-Control-Allow-Origin", "*")
+}
+
+priv fn scopes_of(route: u32) -> str needs { hyper.App } {
+    match hyper.App.spec().by_route(route) { .Some(e) => std.text.join(e.scopes, " "), .None => "" }
+}
+
+priv fn challenge(r: Ready, error: str, why: str, scopes: str) -> str {
+    let parts: Vec<str> = []
+    if !error.is_empty() { parts.push("error=\"$error\"") }
+    if !why.is_empty() { parts.push("error_description=\"${hyper.oauth.plain(why)}\"") }
+    if !scopes.is_empty() { parts.push("scope=\"${hyper.oauth.plain(scopes)}\"") }
+    parts.push("resource_metadata=\"${r.url}\"")
+    "Bearer ${std.text.join(parts, ", ")}"
+}
