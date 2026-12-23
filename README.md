@@ -82,4 +82,4 @@ You need Blood 0.0.19 and Clang 16 or newer. It is tested on Linux only. On NixO
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE), and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for Hyper and Blood.
