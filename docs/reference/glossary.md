@@ -72,6 +72,14 @@ _Avoid_: Login, token
 The server that signs a person in and issues tokens, with OAuth or OpenID Connect.
 _Avoid_: Identity provider, authorization server
 
+**Grant**:
+One sign-in of one person at one client, with every token that comes from it.
+_Avoid_: Authorization, token family
+
+**Resource**:
+An API that an access token is for, named by its URL.
+_Avoid_: Audience, scope
+
 **Stable release**:
 A version with the tag `v<version>`.
 _Avoid_: Production release, latest
