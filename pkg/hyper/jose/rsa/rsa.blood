@@ -1,0 +1,74 @@
+/// RSASSA-PKCS1-v1_5 signatures (RFC 8017 §8.2.1): only the padding and the check of the result.
+/// The arithmetic is in `taken.blood`.
+namespace hyper.jose.rsa
+
+/// Why a key is refused or a signature isn't given. It says no more, because more would be about the secret.
+@derive(Copy, Eq, Show)
+pub struct Refused {}
+
+/// A checked private key in the packed form of `pkg/tls`. Wipe it.
+pub fn pack(n: [u8], e: [u8], d: [u8], p: [u8], q: [u8], dp: [u8], dq: [u8], qi: [u8]) -> std.bytes.Bytes fails { Refused } {
+    let cache = std.bytes.Bytes.new()
+    defer cache.zeroize()
+    if !rsa_private_validate(n, e, d, p, q, dp, dq, qi, mut cache) { fail Refused {} }
+
+    let k = n.len()
+    let out = std.bytes.Bytes.with_capacity(rsa_secret_len(k))
+    out.push_u16_be(k.to_u16())
+    out.push_bytes(n)
+    for _ in e.len()..8 { out.push_byte(0) }
+    out.push_bytes(e)
+    for part in [d, p, q, dp, dq, qi] { rsa_push_slot(mut out, part, k) }
+    out.push_bytes(cache.view_of())
+    out
+}
+
+/// Signs a digest with a key of [[pack]]. The signature is verified before it's given, because one
+/// wrong signature of the CRT gives the private key away (Boneh, DeMillo and Lipton 1997).
+pub fn sign(secret: [u8], hash: tls.HashAlg, digest: [u8]) -> Vec<u8> fails { Refused } {
+    if !rsa_secret_wellformed(secret) || digest.len() != hash.len() { fail Refused {} }
+    let k = rsa_secret_k(secret)
+    let em: [u8; 512] = [0; 512]
+    encode(hash, digest, mut em[0..k])
+
+    // The seed only blinds, and the operation mixes the whole secret into it.
+    let seed: [u8; 32] = [0; 32]
+    defer std.mem.volatile_zero(mut seed)
+    let sha = std.crypto.Sha256.new()
+    sha.update("hyper.jose rsa pkcs1 blind seed")
+    sha.update(secret)
+    sha.update(digest)
+    sha.finish_into_wipe(mut seed)
+    let sig = rsa_crt_sign(secret, em[0..k], seed) catch { _ => fail Refused {} }
+
+    let check: [u8; 512] = [0; 512]
+    let n = rsa_secret_n(secret)
+    let good: bool = match rsa_exponent(rsa_secret_e(secret)) {
+        .Some(e) => {
+            rsa_ct_pub_modpow_into(sig.view_of(), e, n, mut check[0..k])
+            std.crypto.ct_eq_fixed(check[0..k], em[0..k])
+        },
+        .None => false,
+    }
+    std.mem.volatile_zero(mut check)
+    if !good {
+        std.crypto.Wipe.wipe_in_place(mut sig)
+        fail Refused {}
+    }
+    sig
+}
+
+/// EMSA-PKCS1-v1_5-ENCODE (RFC 8017 §9.2): 0x00 0x01, 0xff bytes, 0x00, the DigestInfo. A key has
+/// 256 bytes or more and a DigestInfo at most 83, so the padding is far over its least 8 bytes.
+priv fn encode(hash: tls.HashAlg, digest: [u8], mut em: [u8]) {
+    let info = rsa_digest_info(hash)
+    let len = em.len()
+    let digest_at = len - digest.len()
+    let info_at = digest_at - info.len()
+    for i in 0..len { em[i] = 0xff }
+    em[0] = 0x00
+    em[1] = 0x01
+    em[info_at - 1] = 0x00
+    let _ = std.slice.copy_bytes(mut em[info_at..digest_at], info)
+    let _ = std.slice.copy_bytes(mut em[digest_at..len], digest)
+}

@@ -38,7 +38,7 @@ if (command === "check") {
     if (payload.sub !== "ada") throw new Error(`${alg}: wrong sub`)
     seen.add(alg!)
   }
-  const missing = algs.filter((a) => !seen.has(a) && !a.startsWith("RS"))
+  const missing = algs.filter((a) => !seen.has(a))
   if (missing.length > 0) throw new Error(`no token for ${missing}`)
   console.log(`jose accepts ${seen.size} tokens of Blood: ${[...seen]}`)
 }

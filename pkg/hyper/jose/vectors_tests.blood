@@ -27,8 +27,8 @@ test "the signatures of RFC 7515, 7520 and 8037" {
             let k = Key.from_jwk(c.jwk, alg)?
             let r = try verify(k, c.jws)
             assert r.is_ok()
-            if c.alg == "HS256" || c.alg == "EdDSA" {
-                // These two are the same in every implementation, so signing gives the RFC's bytes.
+            if c.alg == "HS256" || c.alg == "EdDSA" || c.alg == "RS256" {
+                // These are the same in every implementation, so signing gives the RFC's bytes.
                 let s = Signer.from_jwk(c.jwk, alg)?
                 defer Signer.wipe(move s)
                 let cut = c.jws.split(".")
@@ -132,10 +132,6 @@ test "tokens for jose for JavaScript" {
     provide { std.sys.SystemFs } {
         let cases: Vec<JsCase> = std.json.decode(data("jose.json")?)?
         for c in cases {
-            if c.alg.starts_with("RS") {
-                assert (try refused_signer(c.jwk)) is .Err(.BadKey { .. })
-                continue
-            }
             let s = Signer.from_jwk(c.jwk)?
             defer Signer.wipe(move s)
             let token = sign(s, r#"{"iss":"https://blood.example","aud":"api","sub":"ada","exp":4000000000}"#)?
@@ -148,4 +144,45 @@ test "tokens for jose for JavaScript" {
 /// A signer that must not come to life.
 priv fn refused_signer(jwk: str, alg: Option<Alg> = .None) fails { Error } {
     Signer.wipe(Signer.from_jwk(jwk, alg)?)
+}
+
+/// `jwk` with the first characters of one member changed.
+priv fn damaged(jwk: str, member: str) -> str fails { std.NotFound } {
+    let at = jwk.find("\"$member\":")? + member.len() + 3
+    let from = jwk.find_from("\"", at)? + 9
+    "${jwk[0..from]}${if jwk[from..from + 1] == "A" { "B" } else { "A" }}${jwk[from + 1..jwk.len()]}"
+}
+
+test "an RSA key with one wrong part never signs" {
+    provide { std.sys.SystemFs } {
+        let cases: Vec<JsCase> = std.json.decode(data("jose.json")?)?
+        for c in cases {
+            if c.alg != "RS256" { continue }
+            for member in ["n", "d", "p", "q", "dp", "dq", "qi"] {
+                assert (try refused_signer(damaged(c.jwk, member)?)) is .Err(.BadKey { .. })
+            }
+        }
+    }
+}
+
+test "a fault in the private operation gives no signature" {
+    provide { std.sys.SystemFs } {
+        let cases: Vec<JsCase> = std.json.decode(data("jose.json")?)?
+        let p = read_jwk(cases[3].jwk, "sign")?
+        let part: Vec<Vec<u8>> = []
+        for name in ["n", "e", "d", "p", "q", "dp", "dq", "qi"] { part.push(jwk_bytes(p, name)?) }
+        let packed = hyper.jose.rsa.pack(
+            part[0].view_of(), part[1].view_of(), part[2].view_of(), part[3].view_of(), part[4].view_of(), part[5].view_of(), part[6].view_of(), part[7].view_of(),
+        )?.into_vec()
+        let digest: [u8; 32] = [7; 32]
+        assert (try hyper.jose.rsa.sign(packed.view_of(), .Sha256, digest)).is_ok()
+        // The last byte of `dp`, `dq` and `qi`, behind the length, `n`, `e` and the parts before it.
+        for slot in 3u64..6 {
+            let at = 2 + 256 + 8 + 256 * (slot + 1) - 1
+            packed[at] ^= 2
+            assert (try hyper.jose.rsa.sign(packed.view_of(), .Sha256, digest)) is .Err(_)
+            packed[at] ^= 2
+        }
+        assert (try hyper.jose.rsa.sign(packed.view_of(), .Sha256, digest)).is_ok()
+    }
 }

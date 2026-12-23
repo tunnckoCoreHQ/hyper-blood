@@ -14,11 +14,15 @@ The compiler refuses a program that drops a signer without a wipe. A key that ve
 
 An RSA signer also keeps the checked form of its key. Loading one proves both primes, which takes two seconds in a build without optimization, so no function takes a JWK and signs in one step.
 
-## Why RS256 only verifies
+## RS256 comes from a copy
 
-The RSA private operation of `pkg/tls` is private to that package. Its public functions pad with PSS, so a PKCS#1 v1.5 signature is out of reach.
+The RSA private operation of `pkg/tls` is private to that package, and its public functions sign with PSS only. OpenID Connect requires `RS256`, so the folder `pkg/hyper/jose/rsa` has a copy.
 
-The other way is a second private RSA in this repo, with its own blinding and constant time. That is more unaudited cryptography, and issuers can use `EdDSA`, `ES256` or `PS256`.
+The script `take.ts` writes [[pkg/hyper/jose/rsa/taken.blood]] from the commit in `package.lock`. It changes names and no arithmetic, and `take.ts check` proves that. CI does not run it.
+
+When Blood gets a new version, run the script again. When `pkg/tls` exports a PKCS#1 v1.5 signature, delete the folder.
+
+The file [[pkg/hyper/jose/rsa/rsa.blood]] adds only the padding, and verifies each signature before it leaves. One wrong signature would give the private key away.
 
 ## Signatures of ECDSA
 

@@ -94,13 +94,17 @@ To publish your keys, add `signer.verifier()` to a set and answer with `set.to_j
 | `EdDSA` with Ed25519 | Yes | Yes |
 | `ES256`, `ES384` | Yes | Yes |
 | `PS256`, `PS384`, `PS512` | Yes | Yes |
-| `RS256`, `RS384`, `RS512` | Yes | No |
+| `RS256`, `RS384`, `RS512` | Yes | Yes |
 
 ## Limits
 
-- `RS256`, `RS384` and `RS512` cannot sign. The RSA of Blood signs with PSS only.
 - There is no `ES512`, because Blood has no P-521.
-- RSA keys have 2048 to 4096 bits, and an exponent of 65537 or more. RSA keys are not generated here.
+- RSA keys have 2048 to 4096 bits, and an exponent of 65537 or more. RSA keys are not generated here. This command makes one with [`jose`](https://github.com/panva/jose) for JavaScript, in a folder with that package:
+
+  ```sh
+  bun -e 'import * as j from "jose"; const k = await j.generateKeyPair("RS256", { extractable: true }); console.log(JSON.stringify({ ...await j.exportJWK(k.privateKey), alg: "RS256", kid: "1" }))'
+  ```
+
 - A private key loads from a JWK and not from PEM.
 - A token has at most 16 KiB.
 - Encrypted tokens (JWE) and the JSON form of JWS are not supported.
