@@ -129,7 +129,7 @@ priv fn change(mut c: hyper.Ctx, key: str, value: Option<str>) {
 pub fn set(mut c: hyper.Ctx, key: str, value: str) { change(mut c, key, .Some(value.clone())) }
 pub fn remove(mut c: hyper.Ctx, key: str) { change(mut c, key, .None) }
 
-/// Signs the caller in, under a new id. The values of a session without a subject stay, and the values of another subject do not.
+/// Signs the caller in, under a new id. It counts only when the answer of the operation is below 400. The values of a session without a subject stay, and the values of another subject do not.
 pub fn sign_in(mut c: hyper.Ctx, subject: str, scopes: Vec<str> = []) {
     if subject.is_empty() { return }
     let live = live_of(c)
@@ -143,7 +143,7 @@ pub fn sign_in(mut c: hyper.Ctx, subject: str, scopes: Vec<str> = []) {
     c.principal = .Some(hyper.Principal { subject: subject.clone(), scopes: scopes.clone(), scheme: "session" })
 }
 
-/// Changes the scopes of the signed-in caller, under a new id.
+/// Changes the scopes of the signed-in caller, under a new id. Like [[sign_in]], it counts only when the operation goes well.
 pub fn set_scopes(mut c: hyper.Ctx, scopes: Vec<str>) {
     let live = live_of(c)
     let subject = if live.act is .SignIn { live.subject.clone() } else { match live.record { .Some(r) => r.subject.clone(), .None => "" } }
@@ -208,7 +208,13 @@ pub fn end_all(subject: str, except: str = "") -> u64 needs { hyper.store.Store 
 
 // ── The store ───────────────────────────────────────────────────────────────────────────────
 
-priv fn key_of(id: str) -> str { "session:id:${hyper.auth.digest(id)}" }
+/// The id of a visitor starts with this, and is one character longer than the other ids.
+const VISITOR: str = "v"
+const ID_LEN: u64 = 43
+
+/// Anybody can start sessions as a visitor. So their keys start with a word of their own, and a store that is
+/// full drops them before it drops a person who is signed in.
+priv fn key_of(id: str) -> str { "${if id.len() > ID_LEN { "visitor" } else { "session" }}:id:${hyper.auth.digest(id)}" }
 priv fn index_key(subject: str) -> str { "session:of:${hyper.auth.digest(subject)}" }
 
 priv fn record_of(text: Option<str>) -> Option<Record> {
@@ -280,7 +286,7 @@ priv fn random_text(bytes: u64) -> str needs { std.sys.Random } fails { hyper.st
 
 /// Writes a session under a new id, which only the cookie of the answer holds.
 priv fn write_new(r: Record, now: u64, config: Config) -> str needs { hyper.store.Store, std.sys.Random } fails { hyper.store.Unavailable } {
-    let id = random_text(32)?
+    let id = "${if r.subject.is_empty() { VISITOR } else { "" }}${random_text(32)?}"
     if !hyper.store.Store.add(key_of(id), std.json.encode(r), std.num.max(ttl(r, now, config), 1))? { fail hyper.store.Unavailable { why: "a new session id was taken" } }
     id
 }
@@ -308,7 +314,7 @@ priv fn cookie_line(config: Config, name: str, value: str, max_age: u64, http_on
 priv fn load(c: hyper.Ctx, config: Config) -> Live needs { hyper.store.Store, std.sys.Clock } fails { hyper.store.Unavailable } {
     let .Some(id) = http.cookie_str_opt(c.req.wire(), c.req.rx.view_of(), cookie_name(config, config.cookie)) else { return Live {} }
     let none = Live { cookie: true }
-    if id.len() != 43 { return none }
+    if id.len() != ID_LEN && !(id.len() == ID_LEN + 1 && id.starts_with(VISITOR)) { return none }
 
     let key = key_of(id)
     let .Some(r) = record_of(hyper.store.Store.get(key)?) else { return none }
@@ -496,6 +502,10 @@ pub layer Sessions(config: Config): hyper.App needs { hyper.App, hyper.store.Sto
         if answer.status >= 500 {
             if !(after.act is .SignOut) && !after.everywhere { return answer }
             after.act = Act.SignOut
+        }
+        // The operation refused the request, so it lets nobody in, whatever it called before.
+        if answer.status >= 400 && after.act is .SignIn | .Scopes {
+            after = Live { act: if after.everywhere { Act.SignOut } else { Act.Stay }, changes: [], fresh: false, ..after.clone() }
         }
 
         let outcome = try { commit(c, after, config)? } catch {
