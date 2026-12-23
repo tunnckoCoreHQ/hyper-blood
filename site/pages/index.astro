@@ -1,9 +1,211 @@
 ---
+import { Code } from "astro:components";
 import PageLayout from "blume/components/layout/PageLayout.astro";
 import data from "blume:data";
+import benchmarks from "../../docs/guide/benchmarks.md?raw";
+import example from "../../examples/todos/main.blood?raw";
 
 const { config } = data;
-const action = "inline-flex h-11 items-center rounded-xl px-5 text-[0.9375rem] font-semibold";
+const theme = "gruvbox-dark-hard";
+const lede = "You write one API definition in Blood. You get the server, OpenAPI, MCP tools, a CLI and typed clients in 15 languages.";
+const repo = "https://github.com/tunnckoCoreHQ/hyper-blood";
+const action = "inline-flex h-11 items-center rounded-lg px-5 text-[0.9375rem] font-semibold";
+const link = "text-foreground underline decoration-accent/60 underline-offset-4 hover:decoration-accent";
+const h2 = "text-3xl leading-tight font-bold tracking-[-0.025em] text-balance sm:text-4xl";
+const wrap = "mx-auto w-[min(100%_-_2rem,81rem)] sm:w-[min(100%_-_3rem,81rem)]";
+
+// The definition is the file of the example, so it cannot differ from what the example runs.
+const definition = example.slice(example.indexOf("/// Something to do."), example.indexOf("\n\npub layer"));
+
+// Marks each phrase in a block of code. A phrase that is not there any more fails the build.
+const marks = (code: string, phrases: string[], failure?: string) => ({
+  preprocess() {
+    this.options.decorations = [...phrases, ...(failure ? [failure] : [])].map((phrase) => {
+      const start = code.indexOf(phrase);
+      if (start < 0) throw new Error(`The landing page marks "${phrase}", which is not in the code.`);
+      return { start, end: start + phrase.length, properties: { class: phrase === failure ? "failure" : "from-definition" } };
+    });
+  },
+});
+
+// Each output is what the built example printed for the command above it.
+const outputs = [
+  {
+    title: "A server that checks its input",
+    text: "A request that breaks a rule never reaches your code. The answer lists every problem, with a path and a code for programs.",
+    href: "/docs/guide/api",
+    guide: "Define an API",
+    command: `curl -s localhost:8080/todos --json '{"title":""}' | jq`,
+    lang: "json",
+    marks: ["at least 1"],
+    output: `{
+  "title": "Bad Request",
+  "status": 400,
+  "detail": "The request does not match the schema.",
+  "code": "validation_failed",
+  "fix": "Correct the fields in \`issues\`.",
+  "issues": [
+    {
+      "path": "body.title",
+      "code": "too_short",
+      "message": "must have at least 1 characters"
+    }
+  ]
+}`,
+  },
+  {
+    title: "A CLI for the API",
+    text: "Parameters become arguments and flags. A list is a table on a terminal and JSON in a pipe.",
+    href: "/docs/guide/cli",
+    guide: "Command line",
+    command: "todos call todos list",
+    lang: "text",
+    marks: [],
+    output: `ID  TITLE  DONE
+1   milk   false
+2   bread  false`,
+    next: {
+      command: "todos call todos get 7",
+      marks: ["There is no todo with this id."],
+      failure: "error:",
+      output: "error: There is no todo with this id. (404 todo_missing)",
+    },
+  },
+  {
+    title: "MCP tools for models",
+    text: "An operation is a tool when its definition says so. The doc comments tell the model what it does.",
+    href: "/docs/guide/mcp",
+    guide: "Tools over MCP",
+    command: `echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' \\
+  | todos mcp | jq '.result.tools[1] | {name, description, inputSchema}'`,
+    lang: "json",
+    marks: ["One todo.", "The id of the todo."],
+    output: `{
+  "name": "todos_get",
+  "description": "One todo.",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "The id of the todo."
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "additionalProperties": false
+  }
+}`,
+  },
+  {
+    title: "Typed clients",
+    text: "The types, the doc comments and the failures of the server, as source files that you can read.",
+    href: "/docs/guide/clients",
+    guide: "Typed clients",
+    command: "todos client typescript && bun use.ts",
+    file: "use.ts",
+    code: `import { Client, TodoMissingError } from "./todos.ts"
+
+const api = new Client({ baseUrl: "http://localhost:8080" })
+
+const todo = await api.todos.add({ body: { title: "eggs" } })
+console.log(todo)
+
+try {
+  await api.todos.get({ id: 7n })
+} catch (error) {
+  if (error instanceof TodoMissingError) {
+    console.log(error.status, error.message)
+  }
+}`,
+    lang: "text",
+    marks: ["There is no todo with this id."],
+    failure: "404",
+    output: `./todos.ts
+{
+  id: 3n,
+  title: "eggs",
+  done: false,
+}
+404 There is no todo with this id.`,
+  },
+  {
+    title: "OpenAPI 3.1",
+    text: "The server also has the document at /openapi.json and a page to read it at /docs.",
+    href: "/docs/guide/openapi",
+    guide: "OpenAPI and JSON Schema",
+    command: "todos openapi | jq .components.schemas.NewTodo",
+    lang: "json",
+    marks: [`"minLength": 1`, `"maxLength": 200`, "What to do."],
+    output: `{
+  "type": "object",
+  "properties": {
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "description": "What to do."
+    }
+  },
+  "required": [
+    "title"
+  ]
+}`,
+  },
+];
+
+const languages = ["TypeScript", "Python", "Go", "Rust", "Blood", "Ruby", "PHP", "C#", "Java", "Kotlin", "Swift", "Dart", "Elixir", "C", "curl"];
+
+const inside: [string, [string, string, string][]][] = [
+  ["Who calls", [
+    ["Sign in with a provider", "oauth-sign-in", "Google, GitHub, Microsoft, Apple and any OpenID provider"],
+    ["An OAuth provider of your own", "oauth-provider", "your app signs people in for other apps"],
+    ["Protect an API with OAuth", "oauth-api", "take the tokens of a provider, with DPoP"],
+    ["Sessions", "sessions", "a cookie that other sites cannot use"],
+    ["JWT", "jwt", "the caller from a bearer token"],
+    ["API keys and passwords", "sign-in", "callers with a key or with Basic authentication"],
+    ["Webhooks", "webhooks", "check the signature of another service"],
+  ]],
+  ["State", [
+    ["Store", "store", "in memory, in a SQLite file or in Redis"],
+    ["Rate limits", "rate-limit", "how many requests a caller sends"],
+    ["Idempotency", "idempotency", "a retry that runs once"],
+    ["Cache", "cache", "answers from the store"],
+    ["Circuit breaker", "circuit", "stop calling a service that fails"],
+    ["Cron", "cron", "jobs that run at a time, in one of many processes"],
+  ]],
+  ["Server", [
+    ["Live answers", "live", "server-sent events and streams"],
+    ["WebSockets", "sockets", "messages to one caller or to a room"],
+    ["HTTP plugins", "http-plugins", "CORS, security headers, files, a proxy, compression, logs, traces and metrics"],
+    ["Configuration", "config", "typed, and checked once when the app starts"],
+    ["Tests", "testing", "requests in memory, and a fuzzer for every operation"],
+    ["llms.txt", "llms", "the API in Markdown for language models"],
+  ]],
+];
+
+// The numbers come from the first table of the guide. A cell there has the median in bold, or one plain value.
+const rows = benchmarks.split("\n").filter((line) => line.startsWith("| ")).slice(0, 6)
+  .map((line) => line.split("|").slice(1, -1).map((cell) => (/\*\*(.+?)\*\*/.exec(cell)?.[1] ?? cell).trim()));
+const columns = ["Plaintext, 16 at once", "JSON", "p99", "Memory"].map((name) => {
+  const at = rows[0].indexOf(name);
+  if (at < 0) throw new Error(`docs/guide/benchmarks.md has no column "${name}".`);
+  return at;
+});
+const bench = rows.filter((row) => !row[0].startsWith("---") && !row[0].startsWith("`pkg/http`")).slice(1);
+if (bench.length !== 4) throw new Error("The first table of docs/guide/benchmarks.md has other rows than the landing page shows.");
+const notes: Record<string, string> = {
+  "`hyper.serve`": "one thread",
+  "`hyper.run`": "a worker for each operation",
+  "`hyper.run`, `quick`": "no worker for this route",
+};
+
+const install = `blood new todos && cd todos
+blood pkg add github:tunnckoCoreHQ/hyper-blood --path pkg/hyper --branch master
+# put the lines that it prints into package.blood, then:
+blood pkg lock`;
 ---
 
 <PageLayout
@@ -20,12 +222,254 @@ const action = "inline-flex h-11 items-center rounded-xl px-5 text-[0.9375rem] f
   ogEnabled={config.og.enabled}
   page={{ title: config.title, description: config.description }}
 >
-  <section class="mx-auto w-[min(100%_-_3rem,81rem)] py-20 lg:py-32">
-    <h1 class="text-[clamp(2.5rem,7vw,4.75rem)] leading-[1.02] font-bold tracking-[-0.035em]">{config.title}</h1>
-    <p class="mt-6 max-w-[60ch] text-lg leading-relaxed text-muted-foreground text-pretty">{config.description}</p>
+  <section class={`${wrap} pt-14 pb-16 sm:pt-20 lg:pt-28 lg:pb-24`}>
+    <p class="mb-4 text-lg font-semibold text-accent sm:text-xl">A web framework for Blood</p>
+    <h1 class="text-[clamp(2.375rem,6.4vw,4.75rem)] leading-[1.03] font-bold tracking-[-0.035em] text-balance">
+      <span class="sm:block">Write your API once.</span> <span class="sm:block">Get the rest.</span>
+    </h1>
+    <p class="mt-6 max-w-[56ch] text-lg leading-relaxed text-muted-foreground text-pretty">{lede}</p>
     <div class="mt-8 flex flex-wrap gap-3">
-      <a class={`${action} bg-accent text-accent-foreground`} href="/docs">Read the docs</a>
-      <a class={`${action} border border-border`} href="https://github.com/tunnckoCoreHQ/hyper-blood">GitHub</a>
+      <a class={`${action} bg-action text-action-foreground`} href="#install">Install</a>
+      <a class={`${action} border border-border hover:border-muted-foreground`} href="/docs">Read the docs</a>
+      <a class={`${action} border border-border hover:border-muted-foreground`} href={repo}>GitHub</a>
+    </div>
+    <p class="mt-8 max-w-[62ch] border-s-2 border-(--failure) ps-4 leading-relaxed text-pretty">
+      <strong class="font-semibold text-(--failure)">Not for production.</strong> Blood is a pre-alpha language, and its cryptography and TLS are unaudited. The sign-in parts build on them. A runtime trap in a handler ends the whole server.
+    </p>
+  </section>
+
+  <section class="border-t border-border py-16 lg:py-24" aria-labelledby="todos">
+    <div class={wrap}>
+      <h2 class={h2} id="todos">One definition, five outputs</h2>
+      <p class="mt-4 max-w-[62ch] leading-relaxed text-muted-foreground text-pretty">
+        This is <a class={link} href={`${repo}/blob/master/examples/todos/main.blood`}>the Todos example</a>, and next to it what its program prints. The <span class="from-definition text-foreground">marked words</span> in an output come from the marked words in the definition.
+      </p>
+
+      <div class="mt-10 grid gap-x-10 gap-y-14 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+        <div>
+          <div class="definition">
+            <p class="mb-3 font-mono text-sm text-muted-foreground">examples/todos/main.blood</p>
+            <Code
+              class="landing-code"
+              code={definition}
+              lang="rust"
+              theme={theme}
+              transformers={[marks(definition, [
+                "min_len: 1",
+                "max_len: 200",
+                "What to do.",
+                "There is no todo with this id.",
+                "One todo.",
+                "The id of the todo.",
+              ])]}
+            />
+          </div>
+        </div>
+
+        <ol class="m-0 grid list-none gap-14 p-0">
+          {outputs.map((item) => (
+            <li>
+              <h3 class="text-xl font-semibold tracking-[-0.01em]">{item.title}</h3>
+              <p class="mt-2 mb-4 max-w-[58ch] leading-relaxed text-muted-foreground text-pretty">
+                {item.text} <a class={link} href={item.href}>{item.guide}</a>
+              </p>
+              {item.code && (
+                <>
+                  <p class="mb-2 font-mono text-sm text-muted-foreground">{item.file}</p>
+                  <Code class="landing-code" code={item.code} lang="ts" theme={theme} />
+                </>
+              )}
+              <div class={`terminal ${item.code ? "mt-3" : ""}`}>
+                <pre class="command" tabindex="0"><code>{item.command}</code></pre>
+                <Code class="landing-code" code={item.output} lang={item.lang} theme={theme} transformers={[marks(item.output, item.marks, item.failure)]} />
+                {item.next && (
+                  <>
+                    <pre class="command" tabindex="0"><code>{item.next.command}</code></pre>
+                    <Code class="landing-code" code={item.next.output} lang="text" theme={theme} transformers={[marks(item.next.output, item.next.marks, item.next.failure)]} />
+                  </>
+                )}
+              </div>
+              {item.file && (
+                <p class="mt-4 leading-relaxed text-muted-foreground">Also for {languages.slice(1, -1).join(", ")} and {languages.at(-1)}.</p>
+              )}
+            </li>
+          ))}
+        </ol>
+      </div>
     </div>
   </section>
+
+  <section class="border-t border-border py-16 lg:py-24" aria-labelledby="inside">
+    <div class={wrap}>
+      <h2 class={h2} id="inside">What is inside</h2>
+      <p class="mt-4 max-w-[62ch] leading-relaxed text-muted-foreground text-pretty">
+        A plugin adds its failures to the spec, so the OpenAPI document and the clients know them too.
+      </p>
+      <div class="mt-10 grid gap-x-12 gap-y-12 md:grid-cols-2 lg:grid-cols-3">
+        {inside.map(([group, items]) => (
+          <div>
+            <h3 class="border-b border-border pb-3 text-xl font-semibold tracking-[-0.01em]">{group}</h3>
+            <ul class="m-0 mt-4 grid list-none gap-4 p-0">
+              {items.map(([name, page, text]) => (
+                <li>
+                  <a class={`${link} font-medium`} href={`/docs/guide/${page}`}>{name}</a>
+                  <span class="mt-1 block text-[0.9375rem] leading-relaxed text-muted-foreground text-pretty">{text}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <section class="border-t border-border py-16 lg:py-24" aria-labelledby="speed">
+    <div class={`${wrap} grid gap-x-16 gap-y-8 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]`}>
+      <div>
+        <h2 class={h2} id="speed">Measured against Hyper on Bun</h2>
+        <p class="mt-4 max-w-[58ch] leading-relaxed text-muted-foreground text-pretty">
+          The benchmark of Hyper itself, on one laptop, with 7 server processes. Plaintext and JSON are requests per second, and plaintext sends 16 requests at once on each connection. The clear win is there and in the memory. JSON is about even.
+        </p>
+        <p class="mt-4 max-w-[58ch] leading-relaxed text-muted-foreground text-pretty">
+          <strong class="font-semibold text-(--failure)">hyper.run is slower than Hyper on every route.</strong> It hands each operation to a worker, so that a slow one does not hold up the others. A route with <code class="font-mono text-[0.9em]">quick: true</code> runs without the worker.
+        </p>
+        <p class="mt-4"><a class={link} href="/docs/guide/benchmarks">All numbers, and how they were measured</a></p>
+      </div>
+      <table class="bench">
+        <thead>
+          <tr>
+            <th scope="col">Server</th>
+            {columns.map((at) => <th scope="col">{rows[0][at].replace(", 16 at once", "")}</th>)}
+          </tr>
+        </thead>
+        <tbody>
+          {bench.map((row) => (
+            <tr class={row[0] === "`hyper.run`" ? "slower" : undefined}>
+              <th scope="row">
+                <span class={row[0].startsWith("`") ? "font-mono" : undefined}>{row[0].replaceAll("`", "")}</span>
+                {notes[row[0]] && <small>{notes[row[0]]}</small>}
+              </th>
+              {columns.map((at) => <td>{row[at]}</td>)}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="border-t border-border py-16 lg:py-24" aria-labelledby="install">
+    <div class={`${wrap} grid gap-x-16 gap-y-8 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]`}>
+      <div>
+        <h2 class={h2} id="install">Install</h2>
+        <p class="mt-4 max-w-[58ch] leading-relaxed text-muted-foreground text-pretty">
+          You need <a class={link} href="https://blood-lang.org">Blood</a> 0.0.19 and Clang 16 or newer. It is tested on Linux only.
+        </p>
+        <p class="mt-4 max-w-[58ch] leading-relaxed text-muted-foreground text-pretty">
+          Blood gives a package from outside no access by default, so you approve each one. <a class={link} href="/docs/guide/install">The install page</a> has the whole file and the first run.
+        </p>
+      </div>
+      <Code class="landing-code self-start" code={install} lang="sh" theme={theme} />
+    </div>
+    <p class={`${wrap} mt-16 leading-relaxed text-muted-foreground text-pretty`}>
+      <span class="block max-w-[68ch]"><a class={link} href="https://github.com/pontusab/hyper">Hyper</a> by Pontus Abrahamsson and Midday Labs is the framework that this one follows: its features, its safe defaults and the behavior in its tests. This is an independent rebuild for another language, and it shares no code with it.</span>
+    </p>
+  </section>
 </PageLayout>
+
+<style is:global>
+  .landing-code,
+  .command {
+    margin: 0;
+    border: 1px solid var(--color-border);
+    border-radius: 0.5rem;
+    background: var(--color-code) !important;
+    padding: 1rem;
+    overflow-x: auto;
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    line-height: 1.55;
+    tab-size: 2;
+  }
+
+  .landing-code:focus-visible,
+  .command:focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+
+  .terminal {
+    border: 1px solid var(--color-border);
+    border-radius: 0.5rem;
+    background: var(--color-code);
+  }
+
+  .terminal > pre {
+    border: 0;
+  }
+
+  .terminal > .landing-code {
+    padding-top: 0;
+  }
+
+  .command code::before {
+    content: "$ ";
+    color: var(--color-accent);
+  }
+
+  .from-definition {
+    border-radius: 0.2em;
+    background: color-mix(in oklab, var(--color-accent) 16%, transparent);
+    box-shadow: 0 0 0 0.12em color-mix(in oklab, var(--color-accent) 16%, transparent);
+  }
+
+  .failure,
+  .failure * {
+    color: var(--failure) !important;
+  }
+
+  /* The definition stays in view while its outputs go past, when the window is tall enough for all of it. */
+  @media (min-width: 64rem) and (min-height: 54rem) {
+    .definition {
+      position: sticky;
+      top: 5rem;
+    }
+  }
+
+  .bench {
+    width: 100%;
+    align-self: start;
+    border-collapse: collapse;
+    font-size: clamp(0.8125rem, 0.7rem + 0.5vw, 1rem);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .bench :is(th, td) {
+    padding: 0.8rem 0 0.8rem 0.6rem;
+    border-bottom: 1px solid var(--color-border);
+    text-align: end;
+    vertical-align: baseline;
+    font-weight: 400;
+    white-space: nowrap;
+  }
+
+  .bench :is(th, td):first-child {
+    padding-inline-start: 0;
+    text-align: start;
+    white-space: normal;
+  }
+
+  .bench thead th {
+    color: var(--color-muted-foreground);
+  }
+
+  .bench small {
+    display: block;
+    color: var(--color-muted-foreground);
+    font-size: 0.8em;
+  }
+
+  /* It loses in each column but the last one, the memory. */
+  .bench .slower td:not(:last-child) {
+    color: var(--failure);
+  }
+</style>

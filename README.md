@@ -2,7 +2,7 @@
 
 [![depot ci](https://badgen.net/github/checks/tunnckoCoreHQ/hyper-blood/master?label=depot%20ci&icon=https://depot.dev/favicon-dark/favicon.svg)](https://github.com/tunnckoCoreHQ/hyper-blood/commits/master)
 
-[Hyper](https://hyperjs.ai) for [Blood](https://blood-lang.org). You write one API definition, and it gives the server, OpenAPI, MCP tools, a CLI and typed clients.
+**A web framework for [Blood](https://blood-lang.org).** Write your API once. Get the rest: the server, OpenAPI, MCP tools, a CLI and typed clients. It follows [Hyper](https://hyperjs.ai) for Bun.
 
 > [!WARNING]
 > **Do not use this in production.** Blood is a pre-alpha language, and its cryptography and TLS are unaudited. The sign-in parts of this library build on them. A runtime trap in a handler ends the whole server process.

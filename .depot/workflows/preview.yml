@@ -18,6 +18,7 @@ on:
     # Everything that the site shows.
     paths:
       - docs/**
+      - examples/todos/main.blood
       - site/**
       - .depot/version.sh
       - .depot/actions/build-site/**
