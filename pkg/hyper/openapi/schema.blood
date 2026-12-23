@@ -92,10 +92,10 @@ pub fn def_schema(def: hyper.Def, defs: hyper.Defs, ref_prefix: str) -> std.json
     m.finish()
 }
 
-/// Each named type that `ty` reaches, itself included, in the order of `defs`.
-pub fn reached(ty: hyper.Type, defs: hyper.Defs) -> Vec<hyper.Def> {
+/// Each named type that `types` reach, themselves included, in the order of `defs`.
+pub fn reached(types: Vec<hyper.Type>, defs: hyper.Defs) -> Vec<hyper.Def> {
     let names: Vec<str> = []
-    reach_type(ty, defs, mut names)
+    for ty in types { reach_type(ty, defs, mut names) }
     [d.clone() for d in defs.items if names.contains(d.name)]
 }
 
@@ -103,7 +103,7 @@ pub fn reached(ty: hyper.Type, defs: hyper.Defs) -> Vec<hyper.Def> {
 pub fn whole_schema(ty: hyper.Type, defs: hyper.Defs) -> std.json.Value {
     let m = Members.new()
     put_type(mut m, ty, hyper.Rules {}, defs, "#/$$defs/")
-    put_defs(mut m, reached(ty, defs), defs)
+    put_defs(mut m, reached([ty.clone()], defs), defs)
     m.finish()
 }
 
