@@ -1,0 +1,36 @@
+namespace hyper.store
+
+test "two lists of parts never share a key, and a key has one length" {
+    assert key("a", ["b", "c"]) != key("a", ["bc"]) && key("a", ["b", "c"]) != key("a", ["b", "c", ""])
+    assert key("a", ["b"]) == key("a", ["b"]) && key("a", ["b"]) != key("x", ["b"])
+    assert key("a", [std.text.repeat("x", 100000)]).len() == 66
+}
+
+test "a time has a unit, and a bare number is seconds" {
+    assert duration_ms("500ms") == .Some(500) && duration_ms("10s") == .Some(10000) && duration_ms(" 5 m ") == .Some(300000)
+    assert duration_ms("1h") == .Some(3600000) && duration_ms("2d") == .Some(172800000) && duration_ms("60") == .Some(60000)
+    for bad in ["", "m", "1w", "-1s", "1.5s", "s1", "99999999999999999999s", "18446744073709551615d"] { assert duration_ms(bad) == .None }
+}
+
+/// Answers with what [[Answer]] made of an answer with every kind of header.
+layer Round: hyper.App {
+    fn spec() -> hyper.Spec { hyper.Spec {} }
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {}
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        c.set_header("X-Old", "1")
+        c.set_header("X-New", "2")
+        c.set_header("set-cookie", "a=1")
+        let r = http.Response.bytes(201, [0, 255, 13, 10]).with_added_header("Set-Cookie", "b=2").with_added_header("Link", "a").with_added_header("Link", "b: c")
+        let text = std.json.encode(Answer.of(c, r, 1))
+        c.reply_headers.clear()
+        try { std.json.decode<Answer>(text)?.response() } catch { std.json.Bad { .. } => http.Response.empty(500) }
+    }
+}
+
+test "an answer comes back byte for byte, without its cookies" {
+    provide { Round } {
+        let back = hyper.call(.Get, "/")
+        assert back.status == 201 && back.body.as_bytes().eq([0, 255, 13, 10]) && back.content_type == "application/octet-stream"
+        assert back.headers == "Link: a\r\nLink: b: c\r\nX-New: 2\r\n"
+    }
+}

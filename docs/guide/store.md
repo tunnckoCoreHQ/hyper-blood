@@ -60,3 +60,9 @@ An entry that is larger than the whole store is refused.
 - With a `maxmemory-policy` other than `noeviction`, Redis also drops entries when it is full.
 
 The app does not start when the file or the server cannot be opened.
+
+## Keys and times for your own plugin
+
+- `hyper.store.key("cart", [c.path(), id])` makes a key from parts of any length and content. Two lists of parts never give the same key.
+- `hyper.store.duration_ms("5m")` reads a time, or gives `.None`.
+- `hyper.store.caller(c)` is one short text for each caller: a hash of the subject, else of the credentials in the request, else `""`.
