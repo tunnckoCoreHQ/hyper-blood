@@ -32,6 +32,9 @@ service Site {
     fn logout_all(mut c: hyper.Ctx)
     @hyper.post(path: "/broken")
     fn broken(mut c: hyper.Ctx) fails { Broke }
+    /// Signs in or changes the scopes, and then refuses the request.
+    @hyper.post(path: "/refused/{kind}")
+    fn refused(mut c: hyper.Ctx, kind: str) -> http.Response
     /// Another request changes the session while this one runs.
     @hyper.post(path: "/race/{kind}")
     fn race(mut c: hyper.Ctx, kind: str)
@@ -60,6 +63,13 @@ layer SiteLive: Site needs { hyper.store.Store } {
     }
     fn logout_all(mut c: hyper.Ctx) { sign_out_everywhere(mut c) }
     fn broken(mut c: hyper.Ctx) fails { Broke } { set(mut c, "k", "lost"); sign_in(mut c, "eve"); fail Broke {} }
+    fn refused(mut c: hyper.Ctx, kind: str) -> http.Response {
+        set(mut c, "k", "lost")
+        if kind == "sign-in" { sign_in(mut c, "eve", ["admin"]) }
+        if kind == "scopes" { set_scopes(mut c, ["admin"]) }
+        if kind == "everywhere" { sign_out_everywhere(mut c); sign_in(mut c, "eve") }
+        hyper.problem(401, "wrong_code", "The second factor is wrong.")
+    }
     fn race(mut c: hyper.Ctx, kind: str) {
         let live = live_of(c)
         if kind == "count" {
@@ -493,5 +503,46 @@ test "sessions live in Redis" {
         let url = std.sys.Env.var("HYPER_REDIS_URL") ?? ""
         if url.is_empty() { return }
         provide { hyper.store.Redis(url), SiteLive, Site.App, Sessions(Config {}) } { sign_in_twice()? }
+    }
+}
+
+test "a sign-in or new scopes count only when the operation goes well" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}) } {
+        let stranger = Jar {}
+        let r = send(mut stranger, .Post, "/refused/sign-in")
+        assert r.status == 401 && cookies(r).is_empty() && who(mut stranger) == "nobody"
+        assert (sessions_of("eve") ?? []).is_empty()
+
+        let jar = Jar {}
+        login(mut jar)
+        let id = jar.session.clone()
+        for kind in ["sign-in", "scopes"] {
+            assert cookies(send(mut jar, .Post, "/refused/$kind")).is_empty()
+            assert jar.session == id && who(mut jar) == "ada session" && send(mut jar, .Get, "/admin").status == 403 && text(send(mut jar, .Get, "/value/k")) == "-"
+        }
+
+        // A refusal without a sign-in keeps its values, such as a count of wrong codes.
+        let _ = send(mut jar, .Post, "/refused/none")
+        assert text(send(mut jar, .Get, "/value/k")) == "lost"
+
+        let other = Jar {}
+        login(mut other)
+        let _ = send(mut jar, .Post, "/refused/everywhere")
+        assert who(mut jar) == "nobody" && who(mut other) == "nobody"
+    }
+}
+
+test "a flood of visitors does not end the session of a person" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(100_000), SiteLive, Site.App, Sessions(Config {}) } {
+        let (jar, early) = (Jar {}, Jar {})
+        let _ = send(mut early, .Post, "/value/a/1")
+        login(mut jar)
+        for _ in 0..500 {
+            let stranger = Jar {}
+            assert send(mut stranger, .Post, "/value/a/1").status == 204 && text(send(mut stranger, .Get, "/value/a")) == "1"
+        }
+        assert who(mut jar) == "ada session"
+        // The store did fill up.
+        assert text(send(mut early, .Get, "/value/a")) == "-"
     }
 }

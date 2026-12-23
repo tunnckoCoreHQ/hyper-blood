@@ -14,11 +14,19 @@ A session with a subject is live only while the list of that subject names it. T
 
 One write ends every session of a subject, also one that a slow request writes again. And when the store loses the list, the sessions end instead of staying out of reach of a sign-out.
 
+## A visitor has another kind of id
+
+Anybody can start a session as a visitor, and the memory store drops entries by kind when it is full. So the id of a visitor starts with `v`, and its key in the store starts with `visitor` and not with `session`.
+
+The mark is in the id because the plugin must know the key before it reads the entry. Nobody gains from changing it: the hash under the other word names no session.
+
 ## Changes go over the newest state
 
 The operation runs on a copy, and [[pkg/hyper/session/session.blood]] writes the changed keys over what the store holds then, with a compare and set. A key that the operation read and another request changed is a conflict.
 
 A new id first closes the old one with a compare and set, so no request can write under the old id after that. The state of the session is in `ctx.vars` between the plugin and the operation, because the core knows no plugins.
+
+A sign-in is dropped when the answer is `400` or more. An operation that signs in and then finds a wrong second factor would else let the caller in with its refusal. A sign-out holds also then, because ending a session is the safe side.
 
 ## The cookie is set when the id changes
 

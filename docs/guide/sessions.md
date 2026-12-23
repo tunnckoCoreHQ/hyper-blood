@@ -38,6 +38,8 @@ fn login(mut c: hyper.Ctx, who: Login) -> str fails { LoginError } {
 
 A session with a subject makes the [caller](api.md#access), so `auth: true` and `scopes` work. The first `set` starts a session for a visitor too, and its values stay after the sign-in. The values of one subject never go to another one.
 
+`sign_in` and `set_scopes` count only when the operation goes well. After an answer of `400` or more, nobody is signed in, and the values that it set are lost. So an operation can call `sign_in` first and refuse the request afterwards.
+
 These functions do nothing without the plugin `Sessions`.
 
 ## The sessions of a person
@@ -97,4 +99,4 @@ Put `Sessions` after a plugin that caches or compresses.
 
 A request with a session cookie gets `503`, and so does a sign-in. Other requests go on.
 
-`Memory` drops the entries that nobody used for the longest time when it is full. A dropped session is signed out.
+`Memory` drops the entries that nobody used for the longest time when it is full. A dropped session is signed out. The sessions of visitors have a share of their own, so a flood of visitors drops other visitors first and not the people who are signed in.
