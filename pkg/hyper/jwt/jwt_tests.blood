@@ -104,3 +104,15 @@ test "keys that cannot be fetched are 503, not 401" {
         assert r.header("Retry-After") is .Some("5")
     }
 }
+
+test "the spec says how callers sign in, and every failure that the plugin answers with" {
+    provide { std.sys.Clock.Fixed, hyper.jose.Keys.Fixed(keys()?), Notes.Live, Notes.App, Bearer(Options { expect: hyper.jose.Expect { issuer: .None, audience: .None, leeway: 0 } }) } {
+        let spec = hyper.App.spec()
+        assert spec.schemes == [hyper.Scheme { name: "jwt", proof: .Bearer { format: "JWT" } }]
+        for e in spec.endpoints {
+            for code in ["invalid_token", "token_expired", "auth_unavailable"] { assert e.failures.any({ f => f.code == code }) }
+        }
+        assert text_of(ask(.Get, "/me", "Bearer ${token("{\"sub\":\"ada\",\"exp\":0}")?}")).contains("\"token_expired\"")
+        assert text_of(ask(.Get, "/me", "Bearer a.b.c")).contains("\"invalid_token\"")
+    }
+}

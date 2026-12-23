@@ -14,7 +14,12 @@ pub struct Options {
 ///
 /// When a plugin outside of this one found the caller already, the header is left alone.
 pub layer Bearer(move options: Options): hyper.App needs { hyper.App, hyper.jose.Keys, std.sys.Clock } {
-    fn spec() -> hyper.Spec { hyper.App.spec() }
+    fn spec() -> hyper.Spec {
+        let s = hyper.App.spec()
+        s.add_scheme(hyper.Scheme { name: "jwt", proof: .Bearer { format: "JWT" } })
+        for f in [invalid(), expired(), unavailable()] { s.add_failure(f) }
+        s
+    }
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { hyper.App.routes(mut b)? }
     fn handle(mut c: hyper.Ctx) -> http.Response {
         if c.principal is .None {
@@ -62,11 +67,16 @@ priv fn needed_scopes(route: u32, who: hyper.Principal) -> Option<str> needs { h
 
 priv fn challenge(realm: str) -> str { "Bearer realm=\"${realm.replace("\\", "").replace("\"", "")}\"" }
 
-/// RFC 6750 §3: `401 invalid_token`, or `503` when nobody can tell whether the token is good.
+/// The token is wrong in a way that a new sign-in may repair. The detail says which.
+priv fn invalid() -> hyper.FailureSpec { hyper.FailureSpec { status: 401, code: "invalid_token", message: "The token is not valid.", fix: "Send a valid token." } }
+priv fn expired() -> hyper.FailureSpec { hyper.FailureSpec { status: 401, code: "token_expired", message: "The token has expired.", fix: "Get a new token." } }
+/// Nobody can tell whether the token is good.
+priv fn unavailable() -> hyper.FailureSpec { hyper.FailureSpec { status: 503, code: "auth_unavailable", message: "Sign-in cannot be checked right now.", fix: "Try again shortly." } }
+
+/// RFC 6750 §3: `401 invalid_token`, or `503`.
 priv fn refusal(e: hyper.jose.Error, realm: str) -> http.Response {
-    if e is .Unavailable {
-        return hyper.problem(503, "auth_unavailable", "Sign-in cannot be checked right now.", "Try again shortly.").with_header("Retry-After", "5")
-    }
-    hyper.problem(401, e.code(), e.message(), "Send a valid token.")
+    if e is .Unavailable { return unavailable().response().with_header("Retry-After", "5") }
+    let f = if e is .Expired { expired() } else { invalid() }
+    hyper.problem(f.status, f.code, e.message(), f.fix)
         .with_header("WWW-Authenticate", "${challenge(realm)}, error=\"invalid_token\", error_description=\"${e.message()}\"")
 }
