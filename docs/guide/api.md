@@ -143,7 +143,7 @@ layer Limit: hyper.App needs { hyper.App } {
 
 `hyper.client_ip(c)` is the IP address of the caller, or `""` when it is unknown. It never reads a header by default, because any client can send `X-Forwarded-For`.
 
-`hyper.SocketPeers` reads the address from the socket. It asks the C library, so `package.blood` needs `ffi: Ffi {}`:
+`hyper.SocketPeers` reads the address from the socket. It asks the C library, so the package of your app needs the line `ffi: Ffi {}` beside its `name`:
 
 ```rust
 provide { std.sys.Host, std.os.Libc, TodosInMemory, Todos.App, hyper.SocketPeers } { hyper.serve(8080)? }

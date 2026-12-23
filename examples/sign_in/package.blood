@@ -3,7 +3,7 @@ Package {
     entry: "sign_in.main"
     ffi: Ffi {}
     deps: [
-        Dep { name: "hyper", source: .Path { path: "../../pkg/hyper" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "hyper", source: .Path { path: "../../pkg/hyper" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty], allow_ffi: true }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
 }

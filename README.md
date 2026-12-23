@@ -35,11 +35,7 @@ The whole app is in [`examples/todos`](examples/todos/main.blood).
 
 ## Install
 
-```sh
-blood pkg add github:tunnckoCoreHQ/hyper-blood --path pkg/hyper --branch master
-```
-
-The page [Install](docs/guide/install.md) has the rest.
+The page [Install](docs/guide/install.md) has the `package.blood` for a new project.
 
 ## Credit
 

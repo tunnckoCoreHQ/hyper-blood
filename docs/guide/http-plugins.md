@@ -207,7 +207,20 @@ The query, the body, the headers and the real path are never written, because th
 
 ## Traces and metrics
 
-They are in a package of their own, `hyper_otel`, because it reads the environment.
+They are in a package of their own, `hyper_otel`, so an app without traces does not fetch OpenTelemetry. Add these lines to the `package.blood` of [Install](install.md), then run `blood pkg lock`:
+
+```rust
+deps: [
+    Dep {
+        name: "hyper_otel"
+        source: .Git { url: "https://github.com/tunnckoCoreHQ/hyper-blood.git", branch: "master", path: "pkg/hyper_otel" }
+        caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty]
+    }
+    Dep { name: "otel", source: .Blood, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
+]
+```
+
+`hyper` and `hyper_otel` have to be at the same commit. When you add `hyper_otel` later, run `blood pkg update hyper` first.
 
 `hyper.otel.Plugin` makes one span for each request, with the name `GET /todos/{id}`. `hyper.otel.sending(config) { .. }` sends the spans to an OTLP collector from a second thread. `otel.OtlpHttpConfig.from_env()` reads the `OTEL_EXPORTER_OTLP_*` variables, and the default is `http://localhost:4318`.
 

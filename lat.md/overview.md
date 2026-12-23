@@ -9,7 +9,7 @@ The folder `site` builds the landing page and the docs from `docs`. The other pa
 | Part | What it is |
 | --- | --- |
 | `pkg/hyper` | The library. The core at the top level, and one folder for each plugin and output. |
-| `pkg/hyper_otel` | Traces and metrics, in a package of its own because of what it may read. |
+| `pkg/hyper_otel` | Traces and metrics, in a package of its own so that an app without them does not fetch OpenTelemetry. |
 | `examples` | Small apps that run, with their tests. |
 | `docs` | The documents for users and their agents. |
 | `site` | The site, which publishes `docs` under `/docs`. |
@@ -35,6 +35,8 @@ The core is small, and every output and plugin reads it. The decision is in [[00
 The server of `pkg/http` does not tell an app who connected. The layer `PeerNet` therefore wraps the network of the server and notes the socket of each read and write.
 
 This is sound because the server is one thread, and it reads or writes the socket of a request right before it answers that request. It is not sound for TLS, where the server can answer from bytes that it already holds. So the address stays unknown there.
+
+Outside this repo, `pkg/hyper` gets only what its `caps` and the app both name, and Blood checks the whole package. Inside the workspace Blood does not check that, so a missing entry shows only in a project outside.
 
 Blood refuses a library that provides `std.os.Libc` by itself, so the app grants it. Without that grant the address is unknown, and never a guess from a header.
 

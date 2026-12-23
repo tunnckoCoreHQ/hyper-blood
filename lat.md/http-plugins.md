@@ -42,6 +42,8 @@ The plugin refuses `%2f` and `%25` in a path. The server behind it can decode on
 
 ## Why OpenTelemetry is its own package
 
-`pkg/otel` reads the environment, and Blood asks every app that depends on it for that capability. In `pkg/hyper` each user would have to grant it, with or without traces.
+Blood fetches every package that `pkg/hyper` names, and each app approves what it may do. So an app without traces does not get `pkg/otel` and `pkg/metrics`.
+
+`hyper_otel` names `hyper` without a source. Blood refuses a path in a package that it fetched, and finds a member of the same repo by its name.
 
 The spans leave on a second thread, because the server answers one request at a time and a slow collector would stop it. The metrics are in the same package and not in `health`: both plugins measure the same request, and a probe has to stay open while the metrics do not.
