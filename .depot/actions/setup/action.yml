@@ -1,5 +1,5 @@
 name: Set up Blood
-description: Blood in the version that workspace.blood pins, checked against its SHA-256, and Clang.
+description: Blood in the version that workspace.blood pins, checked against its SHA-256, Clang, and the packages of package.lock.
 
 runs:
   using: composite
@@ -22,3 +22,7 @@ runs:
         tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
         echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
         "$RUNNER_TEMP/blood/blood" --version
+    # A fresh checkout has no copy of the packages that package.lock pins.
+    - name: Fetch the packages
+      shell: bash
+      run: blood pkg fetch

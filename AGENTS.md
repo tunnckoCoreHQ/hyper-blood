@@ -16,6 +16,7 @@ Run all of these before you report a change as done. CI runs the same commands.
 
 ```sh
 nix develop            # Blood and Clang, in any shell without them
+blood pkg fetch        # once in a new checkout
 blood check
 blood lint
 blood test
