@@ -27,6 +27,7 @@ The core is small, and every output and plugin reads it. The decision is in [[00
 - [[pkg/hyper/client_ip.blood]] is the address of the caller.
 - [[pkg/hyper/env.blood]] reads the configuration of an app from the environment.
 - [[pkg/hyper/reply.blood]] is what holds for every answer. [[pkg/hyper/server.blood]] listens and stops.
+- [[pkg/hyper/workers.blood]] runs the operations on threads beside the one that has the sockets.
 - [[pkg/hyper/live.blood]] keeps an answer open, for events and for a body in parts.
 - [[pkg/hyper/socket.blood]] runs the WebSockets in a task beside the server, because a connection that `pkg/http` hands over leaves its loop.
 
@@ -34,7 +35,9 @@ The core is small, and every output and plugin reads it. The decision is in [[00
 
 The server of `pkg/http` does not tell an app who connected. The layer `PeerNet` therefore wraps the network of the server and notes the socket of each read and write.
 
-This is sound because the server is one thread, and it reads or writes the socket of a request right before it answers that request. It is not sound for TLS, where the server can answer from bytes that it already holds. So the address stays unknown there.
+Without workers this is sound, because one thread reads or writes the socket of a request right before it answers that request. It is not sound for TLS, where the server can answer from bytes that it already holds. So the address stays unknown there.
+
+With workers, the thread of the sockets asks `App.peer` when the head of the first request of a connection is there, and keeps the answer for that connection. A worker cannot ask, because the server has read other sockets by then.
 
 Outside this repo, `pkg/hyper` gets only what its `caps` and the app both name, and Blood checks the whole package. Inside the workspace Blood does not check that, so a missing entry shows only in a project outside.
 
@@ -42,9 +45,20 @@ Blood refuses a library that provides `std.os.Libc` by itself, so the app grants
 
 ### Two ways to serve
 
-A port goes through `http.serve_with`, which uses `io_uring` on Linux. A Unix socket and answers that stay open go through `http.BoundServer`, because only that one has them.
+A port without workers goes through `http.serve_with`, which uses `io_uring` on Linux. Workers, a Unix socket and answers that stay open go through `http.BoundServer`, because only that one has them.
 
 The first way was about 1.7 times as fast as the `epoll` way with signal support in a rough measurement. It does not watch signals, so `hyper.run` looks for one every 100 ms.
+
+### Operations on workers
+
+One thread has the sockets and a `http.WorkerPool` runs the operations, so a slow one does not stop the server.
+
+Blood lets only a `shareable service` cross to a thread, and every layer of it must have state that two threads can use. So `hyper.App`, each API and each service that a plugin needs are shareable. The compiler then finds a layer with unsafe state, and no test has to.
+
+- One server for each core on the same port was the other way. It keeps a layer on one thread, but a slow operation still stops the connections of its server, and each server would have its own `store.Memory`.
+- A worker cannot upgrade a connection, and an event can get lost when a worker subscribes. So a route with `stream: true` stays on the thread of the sockets.
+- A path without a route also goes to a worker, because a plugin such as the proxy can answer it slowly. `WkFront` adds a route for every path, and the worker then finds out again whether it is `404` or `405`.
+- An app provides `std.tasks.PoolTasks` itself, because Blood refuses a library that starts threads on its own. `hyper.serve` stays without it, for the shortest start.
 
 ## Limits of Blood
 

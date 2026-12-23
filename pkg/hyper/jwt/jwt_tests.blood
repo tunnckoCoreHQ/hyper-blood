@@ -2,7 +2,7 @@ namespace hyper.jwt
 
 @derive(hyper.Api)
 @hyper.api(title: "Notes", version: "1.0.0")
-service Notes {
+shareable service Notes {
     @hyper.get(path: "/open")
     fn open(who: Option<hyper.Principal>) -> str
     @hyper.get(path: "/me", auth: true)

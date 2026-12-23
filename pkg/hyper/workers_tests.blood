@@ -1,0 +1,122 @@
+namespace hyper
+
+@derive(Api)
+shareable service Mill {
+    @hyper.get(path: "/fast") fn fast() -> str
+    @hyper.get(path: "/slow/{ms}") fn slow(ms: u64) -> str
+    @hyper.post(path: "/count") fn count() -> u64
+    @hyper.get(path: "/forgot") fn forgot(mut c: Ctx) -> http.Response
+    @hyper.get(path: "/live", stream: true) fn live(mut c: Ctx) -> http.Response
+}
+layer MillLive: Mill needs { std.sys.Clock, hyper.store.Store } {
+    fn fast() -> str { "fast" }
+    fn slow(ms: u64) -> str { std.sys.Clock.sleep(std.time.millis(ms.to_i64())); "slow" }
+    fn count() -> u64 { let (n, _) = hyper.store.Store.incr("n", 1, 0) ?? (0, 0); n }
+    fn forgot(mut c: Ctx) -> http.Response { c.subscribe("t"); events(mut c, []) }
+    fn live(mut c: Ctx) -> http.Response { events(mut c, [Event { data: "one" }]) }
+}
+
+/// Sends the server the signal to stop.
+shareable service Stop { fn now(); fn asked() -> bool }
+layer StopLive: Stop {
+    let flag: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
+    fn now() { flag.store(true, .SeqCst) }
+    /// True once, because the server reads signals until there is none.
+    fn asked() -> bool { let (_, was) = flag.compare_exchange(true, false, .SeqCst, .SeqCst); was }
+}
+layer Signalled: std.sys.Signals needs { std.sys.Signals, Stop } {
+    fn poll_fd(_w: view std.sys.SignalWatcher) -> Option<std.os.BorrowedFd> { .None }
+    fn try_recv(_w: std.sys.SignalWatcher) -> Option<std.sys.Signal> { if Stop.asked() { .Some(.Term) } else { .None } }
+    ..
+}
+
+/// The status of one request, or 0 when nobody answers.
+fn hit(port: u16, method: http.Method, path: str) -> u16 needs { http.Client } {
+    match (try http.Client.execute(http.ClientRequest.new(method, "http://127.0.0.1:$port$path"))) { .Ok(r) => r.status, .Err(_) => 0 }
+}
+
+/// Waits until the server listens.
+fn up(port: u16) needs { http.Client, std.sys.Clock } {
+    for _ in 0..200 {
+        if hit(port, .Get, "/fast") == 200 { return }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+}
+
+const PORT_FAST: u16 = 18471
+const PORT_FULL: u16 = 18472
+
+/// How many of 100 counted requests, 4 at a time, came back before a request of 2 seconds did.
+fn before_the_slow_one() -> u64 needs { http.Client, std.sys.Clock, std.tasks.Tasks } {
+    let slow_done = std.sync.Atomic.new<bool>(false)
+    let early = std.sync.Atomic.new<u64>(0)
+    let four: Vec<u64> = [0, 1, 2, 3]
+    scope {
+        let slow = fork { let got = hit(PORT_FAST, .Get, "/slow/2000"); slow_done.store(true, .SeqCst); got }
+        std.sys.Clock.sleep(std.time.millis(50))
+        std.tasks.par_for(four, { _ =>
+            for _ in 0..25 {
+                if hit(PORT_FAST, .Post, "/count") == 200 && !slow_done.load(.SeqCst) { let _ = early.fetch_add(1, .SeqCst) }
+            }
+        })
+        assert slow.join_ok() == 200
+    }
+    early.load(.SeqCst)
+}
+
+fn sv_test(port: u16, workers: u64, queue: u64) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    run(Serve { port, workers, queue }) catch {
+        std.sys.IoError { kind, .. } => fail std.sys.io(kind, "serve"),
+        _ => fail std.sys.io(.Invalid, "two routes conflict"),
+    }
+}
+
+test "a slow operation does not hold up the fast ones, and the state is right" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, StopLive, Signalled, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), hyper.store.Memory(100000), MillLive, Mill.App } {
+        scope {
+            let caller = fork {
+                up(PORT_FAST)
+                let early = before_the_slow_one()
+                let plain: Vec<u16> = [hit(PORT_FAST, .Get, "/nope"), hit(PORT_FAST, .Delete, "/fast"), hit(PORT_FAST, .Options, "/fast"), hit(PORT_FAST, .Get, "/forgot"), hit(PORT_FAST, .Get, "/live")]
+                Stop.now()
+                (early, plain)
+            }
+            let served: bool = (try sv_test(PORT_FAST, 4, 1000)).is_ok()
+            let (early, plain) = caller.join_ok()
+            assert served && early == 100 && plain == [404, 405, 204, 500, 200]
+        }
+        assert (hyper.store.Store.get("n")?) == .Some("100")
+    }
+}
+
+test "a full server answers 503 at once" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, StopLive, Signalled, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), hyper.store.Memory(100000), MillLive, Mill.App } {
+        scope {
+            let caller = fork {
+                up(PORT_FULL)
+                let five: Vec<u64> = [0, 1, 2, 3, 4]
+                let seen: Vec<u16> = std.tasks.par_map(five, { _ => hit(PORT_FULL, .Get, "/slow/500") })
+                Stop.now()
+                seen
+            }
+            let served: bool = (try sv_test(PORT_FULL, 1, 1)).is_ok()
+            let seen = caller.join_ok()
+            seen.sort()
+            assert served && seen == [200, 200, 503, 503, 503]
+        }
+    }
+}
+
+test "the operations and the paths of plugins go to the workers, and a stream does not" {
+    provide { std.sys.Host, hyper.store.Memory(1000), MillLive, Mill.App, hyper.mcp.Mcp(hyper.mcp.Options {}), hyper.dev_mcp.DevMcp(hyper.dev_mcp.Options { enabled: true }) } {
+        let router = wk_router()?
+        assert goes_to_worker(router, route_id("hyper.mcp", 0)) && goes_to_worker(router, route_id("hyper.dev_mcp", 0))
+        let own = App.spec().endpoints
+        assert own.len() == 5
+        for e in own { assert goes_to_worker(router, e.route) != e.path.contains("live") }
+    }
+}
+
+fn goes_to_worker(router: http.Router, id: u32) -> bool {
+    match router.policy(id) { .Some(p) => p.body_plan is .Worker { .. }, .None => false }
+}

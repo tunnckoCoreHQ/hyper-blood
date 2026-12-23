@@ -17,7 +17,7 @@ struct Config {
 }
 
 pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict } {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         match move (try hyper.env<Config>()) {
             .Ok(config) => {
                 provide { TodosInMemory, Todos.App } { hyper.run(hyper.Serve { port: config.port })? }

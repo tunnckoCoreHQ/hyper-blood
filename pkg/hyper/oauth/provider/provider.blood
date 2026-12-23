@@ -133,7 +133,7 @@ const ENTER_CODE: u32 = 15
 priv fn route(index: u32) -> u32 { hyper.route_id("hyper.oauth.provider", index) }
 
 priv fn add(mut b: http.RouterBuilder, method: http.Method, path: str, index: u32) fails { http.RouteConflict } {
-    b.add(method, path, route(index), http.RoutePolicy { max_body: .Some(65536) })?
+    b.add(method, path, route(index), hyper.worker_route(65536))?
 }
 
 priv fn add_routes(s: Site, mut b: http.RouterBuilder) fails { http.RouteConflict } {

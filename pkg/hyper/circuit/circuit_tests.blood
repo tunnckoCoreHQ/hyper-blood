@@ -1,7 +1,7 @@
 namespace hyper.circuit
 
 @derive(hyper.Api)
-service Bank {
+shareable service Bank {
     @hyper.get(path: "/pay/{status}")
     @hyper.meta(circuit: "bank")
     fn pay(status: u16) -> http.Response

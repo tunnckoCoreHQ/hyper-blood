@@ -1,7 +1,7 @@
 namespace hyper.health
 
 @derive(hyper.Api)
-priv service Empty {
+priv shareable service Empty {
     @hyper.get(path: "/hi")
     fn hi() -> str
 }

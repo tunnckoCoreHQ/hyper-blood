@@ -15,7 +15,7 @@ pub layer DevMcp(move options: Options): hyper.App needs { hyper.App } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         hyper.App.routes(mut b)?
         if options.enabled {
-            b.add(.Post, options.path, hyper.route_id("hyper.dev_mcp", 0), http.RoutePolicy { max_body: .Some(65536) })?
+            b.add(.Post, options.path, hyper.route_id("hyper.dev_mcp", 0), hyper.worker_route(65536))?
         }
     }
     fn handle(mut c: hyper.Ctx) -> http.Response {

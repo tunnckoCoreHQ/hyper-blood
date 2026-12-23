@@ -9,7 +9,7 @@ priv struct Row {
 }
 
 @derive(hyper.Api)
-priv service Rows {
+priv shareable service Rows {
     @hyper.post(path: "/rows")
     fn echo(row: Row) -> Row
     @hyper.get(path: "/text")

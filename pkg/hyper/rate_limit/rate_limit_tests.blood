@@ -1,7 +1,7 @@
 namespace hyper.rate_limit
 
 @derive(hyper.Api)
-service Shop {
+shareable service Shop {
     @hyper.get(path: "/a")
     fn a() -> str
     @hyper.post(path: "/login")
@@ -22,7 +22,7 @@ layer ShopLive: Shop {
 }
 
 @derive(hyper.Api)
-service Wrong {
+shareable service Wrong {
     @hyper.get(path: "/w")
     @hyper.meta(rate_limit: "10 per minute")
     fn w() -> str
@@ -87,7 +87,7 @@ test "a limit by address does not start over with another account" {
 }
 
 @derive(hyper.Api)
-service Vague {
+shareable service Vague {
     @hyper.get(path: "/v")
     @hyper.meta(rate_limit: "2/1m", rate_by: "ip")
     fn v() -> str
@@ -95,7 +95,7 @@ service Vague {
 layer VagueLive: Vague { fn v() -> str { "v" } }
 
 @derive(hyper.Api)
-service Alone {
+shareable service Alone {
     @hyper.get(path: "/v")
     @hyper.meta(rate_by: "address")
     fn v() -> str

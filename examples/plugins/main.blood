@@ -15,7 +15,7 @@ pub enum NoteError {
 
 @derive(hyper.Api)
 @hyper.api(title: "Notes", version: "1.0.0")
-pub service Notes {
+pub shareable service Notes {
     /// Every note.
     @hyper.get(path: "/notes")
     fn list(mut c: hyper.Ctx) -> Vec<Note>

@@ -1,7 +1,7 @@
 namespace hyper.static_files
 
 @derive(hyper.Api)
-priv service Site {
+priv shareable service Site {
     @hyper.get(path: "/route.txt")
     fn route() -> str
 }

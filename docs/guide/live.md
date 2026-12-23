@@ -5,7 +5,9 @@ description: Server-sent events, and a body that is made while it is sent
 
 # Events and streams
 
-An answer can stay open. Write `stream: true` on the route, and start the server with `hyper.run_live`.
+An answer can stay open. Write `stream: true` on the route, and start the server with `hyper.run_live`. Without `stream: true` the caller gets `500`, and the problem says what is missing.
+
+An operation with `stream: true` runs on the thread that reads and writes every socket, so it must return quickly. The others run on [workers](server.md#slow-operations).
 
 ## Events
 
@@ -13,7 +15,7 @@ The caller subscribes to a topic, and `hyper.publish` sends to everybody who did
 
 ```rust
 @derive(hyper.Api)
-pub service News {
+pub shareable service News {
     @hyper.get(path: "/news", stream: true)
     fn news(mut c: hyper.Ctx) -> http.Response
 
@@ -30,7 +32,7 @@ pub layer NewsLive: News needs { http.SseHub } {
 }
 
 pub fn main() fails { std.sys.IoError, http.RouteConflict } {
-    provide { std.sys.Host, http.SseHub.Memory(http.SseHubConfig {}), hyper.Source.None, NewsLive, News.App } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.SseHub.Memory(http.SseHubConfig {}), hyper.Source.None, NewsLive, News.App } {
         hyper.run_live(hyper.Serve { port: 3000 })?
     }
 }
@@ -67,6 +69,6 @@ You choose the `id`, and it must be different for each open body. `closed` runs 
 ## Limits
 
 - **The hub is in one process.** With more than one server, an event reaches only the callers of the server that published it.
-- **`pull` must not wait.** The server is one thread, so a slow `pull` stops every caller. Answer `.Wait` when nothing is ready.
+- **`pull` must not wait.** It runs on the thread of the sockets, so a slow `pull` stops every caller. Answer `.Wait` when nothing is ready.
 - **An event has no `retry` field.** The browser decides how long it waits before it connects again.
-- **`run_live` does not use `io_uring`.** An app without streams is faster with `hyper.run`.
+- **`run_live` does not use `io_uring`.** Nor does `hyper.run`, except with `workers: 0`.

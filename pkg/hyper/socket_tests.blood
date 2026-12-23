@@ -42,7 +42,7 @@ test "a broken peer gets the close code for what it did" {
 }
 
 @derive(Api)
-service Talk { @hyper.get(path: "/ws", stream: true) fn ws(mut c: Ctx) -> http.Response }
+shareable service Talk { @hyper.get(path: "/ws", stream: true) fn ws(mut c: Ctx) -> http.Response }
 layer TalkLive: Talk { fn ws(mut c: Ctx) -> http.Response { upgrade(mut c, "room", ["https://ok.test"]) } }
 
 test "a handshake needs the right headers and the right origin" {

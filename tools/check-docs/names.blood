@@ -16,7 +16,7 @@ pub enum TodoError {
 
 @derive(hyper.Api)
 @hyper.api(title: "Todos", version: "1.0.0")
-pub service Todos {
+pub shareable service Todos {
     @hyper.get(path: "/todos/{id}")
     fn get(id: u64) -> Todo fails { TodoError }
     @hyper.post(path: "/todos", status: 201)
@@ -29,7 +29,7 @@ pub layer TodosInMemory: Todos {
 }
 
 @derive(hyper.Api)
-pub service Health {
+pub shareable service Health {
     @hyper.get(path: "/health")
     fn health() -> str
 }
@@ -37,7 +37,7 @@ pub service Health {
 pub layer HealthLive: Health { fn health() -> str { "ok" } }
 
 @derive(hyper.Api)
-pub service Payments {
+pub shareable service Payments {
     @hyper.post(path: "/pay")
     fn pay() -> str
 }
@@ -45,7 +45,7 @@ pub service Payments {
 pub layer PaymentsLive: Payments { fn pay() -> str { "paid" } }
 
 @derive(hyper.Api)
-pub service Site {
+pub shareable service Site {
     @hyper.get(path: "/")
     fn home() -> str
 }
@@ -53,7 +53,7 @@ pub service Site {
 pub layer SiteLive: Site { fn home() -> str { "hello" } }
 
 @derive(hyper.Api)
-pub service Hooks {
+pub shareable service Hooks {
     @hyper.post(path: "/hooks/stripe", auth: true)
     @hyper.meta(webhook: "stripe")
     fn paid(event: Event)
@@ -62,7 +62,7 @@ pub service Hooks {
 pub layer HooksLive: Hooks { fn paid(event: Event) {} }
 
 @derive(hyper.Api)
-pub service Notes {
+pub shareable service Notes {
     @hyper.get(path: "/notes")
     fn list() -> str
 }
@@ -114,7 +114,7 @@ pub struct User { pub id: str, pub scopes: Vec<str> }
 
 pub fn check_password(who: Login) -> User fails { LoginError } { fail .WrongPassword }
 
-pub service Users { fn of(provider: str, subject: str) -> Option<User> }
+pub shareable service Users { fn of(provider: str, subject: str) -> Option<User> }
 
 pub shareable service Db {
     fn ping() -> bool
@@ -137,12 +137,12 @@ pub layer MyJobs: hyper.cron.Jobs {
     fn run(name: str) fails { hyper.cron.Failed } {}
 }
 
-pub service Rows {
+pub shareable service Rows {
     fn next(id: u64) -> Option<str>
     fn close(id: u64)
 }
 
-pub service Tokens { fn issue(claims: str) -> str fails { hyper.jose.Error } }
+pub shareable service Tokens { fn issue(claims: str) -> str fails { hyper.jose.Error } }
 
 pub fn fetch_calendar(token: str) -> str { token.clone() }
 

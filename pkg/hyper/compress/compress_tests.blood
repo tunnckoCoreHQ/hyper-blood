@@ -1,7 +1,7 @@
 namespace hyper.compress
 
 @derive(hyper.Api)
-priv service Text {
+priv shareable service Text {
     @hyper.get(path: "/text")
     fn text(mut c: hyper.Ctx) -> http.Response
     @hyper.get(path: "/always")

@@ -2,7 +2,7 @@ namespace hyper.openapi
 
 @derive(hyper.Api)
 @hyper.api(title: "A <b> & c")
-service Small {
+shareable service Small {
     /// Says <script>alert(1)</script>.
     @hyper.get(path: "/hi")
     @hyper.docs(to: "Who \"it\" is for.")
@@ -83,7 +83,7 @@ test "limits in words" {
 }
 
 @derive(hyper.Api)
-service Locked { @hyper.post(path: "/in", scopes: "a") fn put(x: SamplePage) -> str }
+shareable service Locked { @hyper.post(path: "/in", scopes: "a") fn put(x: SamplePage) -> str }
 layer LockedLive: Locked { fn put(_x: SamplePage) -> str { "" } }
 layer Known: hyper.App needs { hyper.App } {
     fn spec() -> hyper.Spec { hyper.App.spec() }

@@ -45,7 +45,7 @@ pub struct Client {
     pub open: bool = false,
 }
 
-pub service Clients {
+pub shareable service Clients {
     fn find(id: str) -> Option<Client>
 }
 

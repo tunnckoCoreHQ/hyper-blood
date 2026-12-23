@@ -10,7 +10,7 @@ priv const APP: str = "https://app.example/cb"
 priv const SECRET: str = "0123456789abcdef0123456789abcdef"
 
 @derive(hyper.Api)
-priv service Notes {
+priv shareable service Notes {
     @hyper.get(path: "/me", scopes: "notes")
     fn me(who: hyper.Principal) -> str
 }

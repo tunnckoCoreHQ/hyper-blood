@@ -2,7 +2,7 @@
 ///
 ///     @derive(hyper.Api)
 ///     @hyper.api(prefix: "/v1", title: "Todos")
-///     pub service Todos {
+///     pub shareable service Todos {
 ///         /// Every todo, the newest first.
 ///         @hyper.get(path: "/todos", tool: true)
 ///         fn list(limit: Option<u32>) -> Vec<Todo>
@@ -147,10 +147,14 @@ pub fn hyper.internal.set_info(mut s: Spec, title: str, version: str, descriptio
 pub fn hyper.internal.app_spec() -> Spec needs { App } { App.spec() }
 
 pub fn hyper.internal.register(mut b: http.RouterBuilder, prefix: str, api_path: str, index: u32, method: http.Method, path: str, reads_body: bool, max_body: u64, stream: bool = false) fails { http.RouteConflict } {
-    let _ = http.internal.register_leaf(
-        mut b, method, http.internal.join_path(prefix, path), route_id(api_path, index), if stream { .Sse } else { .Reply }, .Strict,
-        if max_body == 0 { .None } else { .Some(max_body) }, if reads_body { .Buffer {} } else { .Discard },
-    )?
+    // Without workers, a server treats the plan `Worker` like a body in memory.
+    let own: http.BodyPlan = if reads_body { .Worker {} } else { .Worker { max_bytes: .Some(0) } }
+    let open: http.BodyPlan = if reads_body { .Buffer {} } else { .Discard }
+    b.add(method, http.internal.join_path(prefix, path), route_id(api_path, index), http.RoutePolicy {
+        route_kind: if stream { .Sse } else { .Reply },
+        max_body: if max_body == 0 { .None } else { .Some(max_body) },
+        body_plan: if stream { open } else { own },
+    })?
 }
 
 /// The index of the operation for the matched route, or `count` when the route is another owner's.

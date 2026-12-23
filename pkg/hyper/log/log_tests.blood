@@ -1,7 +1,7 @@
 namespace hyper.log
 
 @derive(hyper.Api)
-priv service Desk {
+priv shareable service Desk {
     @hyper.get(path: "/reset/{code}")
     fn reset(mut c: hyper.Ctx, code: str) -> http.Response
 }

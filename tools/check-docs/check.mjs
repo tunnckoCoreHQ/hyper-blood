@@ -86,13 +86,13 @@ function program(block, i) {
   const first = block.code.find((x) => x && !x.startsWith("//")) ?? ""
   let before = "", after = "", inTest = false
   if (/^@hyper\.(get|post|put|patch|delete|query)\(/.test(first)) {
-    before = "@derive(hyper.Api)\npub service Example {\n"
+    before = "@derive(hyper.Api)\npub shareable service Example {\n"
     after = "\n}"
   } else if (/^hyper\.(\w+\.)*[A-Z][\w.]*\(/.test(first)) {
     before = `provide {\n${BASE}, hyper.store.Memory(1024), TodosInMemory, Todos.App,\n`
     after = "\n} {}"
     inTest = true
-  } else if (!/^(pub |priv |@derive|layer |service |fn |test |const )/.test(first)) {
+  } else if (!/^(pub |priv |@derive|layer |shareable |service |fn |test |const )/.test(first)) {
     if (!/^(\s*)provide \{/m.test(code)) {
       before = `provide { ${BASE}, hyper.store.Memory(1024), TodosInMemory, Todos.App } {\n`
       after = "\n}"

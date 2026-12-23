@@ -65,7 +65,7 @@ pub enum OddError {
 
 @derive(hyper.Api)
 @hyper.api(prefix: "/odd")
-pub service Core {
+pub shareable service Core {
     /// Hard text: */ """ \u0041 #{x} ${x} $x `x` <b> & @x %s '''
     @hyper.get(path: "/get/{id}")
     @hyper.query_params(client: "c'l$$ient", call: "call", options: "options", body: "body", input: "input", v: "v", x: "x")

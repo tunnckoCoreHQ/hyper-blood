@@ -163,7 +163,7 @@ pub struct Account { pub subject: str, pub scopes: Vec<str> = [] }
 /// Finds or makes the account of a person. `.None` refuses the sign-in.
 ///
 /// Never look an account up by email alone: whoever gets the address at one provider would get the account of another.
-pub service Accounts {
+pub shareable service Accounts {
     fn find(who: Identity) -> Option<Account> fails { hyper.store.Unavailable }
 }
 

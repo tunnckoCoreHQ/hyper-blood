@@ -20,7 +20,7 @@ pub struct NewTodo {
 
 @derive(hyper.Api)
 @hyper.api(title: "Todos", version: "1.0.0")
-pub service Todos {
+pub shareable service Todos {
     /// Adds a todo.
     @hyper.post(path: "/todos", status: 201, tool: true)
     fn add(todo: NewTodo) -> Todo
