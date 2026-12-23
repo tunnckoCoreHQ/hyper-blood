@@ -32,7 +32,7 @@ The core is small, and every output and plugin reads it. The decision is in [[00
 
 The server of `pkg/http` does not tell an app who connected. The layer `PeerNet` therefore wraps the network of the server and notes the socket of each read and write.
 
-This is sound because the server is one thread, and it reads or writes the socket of a request right before it answers that request. It is not sound for TLS, where the server can answer from bytes that it already holds.
+This is sound because the server is one thread, and it reads or writes the socket of a request right before it answers that request. It is not sound for TLS, where the server can answer from bytes that it already holds. So the address stays unknown there.
 
 Blood refuses a library that provides `std.os.Libc` by itself, so the app grants it. Without that grant the address is unknown, and never a guess from a header.
 

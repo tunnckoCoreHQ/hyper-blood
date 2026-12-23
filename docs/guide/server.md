@@ -15,13 +15,15 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict } {
 }
 ```
 
-On `SIGINT` or `SIGTERM` it closes the port, gives the open requests 5 seconds to finish, and returns.
+On `SIGINT` or `SIGTERM` it takes no new request, gives the open ones 5 seconds to finish, closes the port, and returns.
 
 | Option | Default | What it does |
 | --- | --- | --- |
 | `port` | `8080` | The port |
 | `public` | `false` | Listens on every IPv4 address of the machine. A container needs it. |
 | `unix` | `""` | The path of a Unix socket, used in place of the port. The file must not exist yet. |
+| `cert`, `key` | `""` | The PEM files of the certificate chain and its key. With both, the server speaks HTTPS. |
+| `hsts_seconds` | `0` | Tells browsers for how long to use only HTTPS here. It needs `cert`. |
 | `max_body` | 1 MiB | The largest body. `max_body` on a route replaces it for that route. A larger one gets `413`. |
 | `request_ms` | `60000` | How long a whole request may take to arrive |
 | `progress_ms` | `10000` | The longest pause between two parts of a request. After it the caller gets `408`. |
@@ -30,6 +32,12 @@ On `SIGINT` or `SIGTERM` it closes the port, gives the open requests 5 seconds t
 | `drain_ms` | `5000` | How long the open requests may take after a signal |
 
 The head of a request has at most 8 KiB and 32 fields. A longer one gets `431`.
+
+## HTTPS
+
+With `cert` and `key` the server speaks TLS 1.3 with HTTP/1.1. The TLS and the cryptography of Blood are unaudited, so put a proxy such as Caddy in front of an app that matters.
+
+A wrong file stops the app before it listens, and the error names the file.
 
 ## What every answer carries
 

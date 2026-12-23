@@ -156,7 +156,7 @@ Behind a proxy, one more layer after `SocketPeers` says what to believe:
 | `hyper.TrustedProxies(1)` | One proxy in front of the app appends to `X-Forwarded-For`. Write the number of proxies. |
 | `hyper.TrustedHeader("CF-Connecting-IP")` | An edge always overwrites this header, and nobody reaches the app without it. |
 
-A wrong number of proxies lets a caller pick its own address. The socket gives IPv4 addresses only. Do not use `SocketPeers` on a server that speaks TLS itself: there it can name the wrong caller.
+A wrong number of proxies lets a caller pick its own address. The socket gives IPv4 addresses only. On a server that speaks TLS itself, the address stays unknown.
 
 `SocketPeers` turns off `io_uring` for the server, because `io_uring` does not pass the socket through a layer.
 
