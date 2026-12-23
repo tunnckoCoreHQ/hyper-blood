@@ -28,7 +28,7 @@ layer Round: hyper.App {
 }
 
 test "an answer comes back byte for byte, without its cookies" {
-    provide { Round } {
+    provide { Round, hyper.PlainHeaders } {
         let back = hyper.call(.Get, "/")
         assert back.status == 201 && back.body.as_bytes().eq([0, 255, 13, 10]) && back.content_type == "application/octet-stream"
         assert back.headers == "Link: a\r\nLink: b: c\r\nX-New: 2\r\n"
