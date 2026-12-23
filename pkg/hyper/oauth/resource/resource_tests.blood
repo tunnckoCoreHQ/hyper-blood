@@ -146,5 +146,28 @@ test "a token of a key opens the API only with the proof of that key" {
     }
 }
 
+test "the proofs of a stranger push no used proof out of the store" {
+    provide { std.sys.Random.Live, std.sys.Clock.Live, hyper.store.Memory(30_000) } {
+        let (s, k, stranger) = (key()?, key()?, key()?)
+        defer hyper.jose.Signer.wipe(move s)
+        defer hyper.jose.Signer.wipe(move k)
+        defer hyper.jose.Signer.wipe(move stranger)
+        let keys = hyper.jose.KeySet.new()
+        keys.add(s.verifier())
+        let bound = hyper.jose.sign(s, claims("\"scope\":", "\"cnf\":{\"jkt\":\"${k.verifier().thumbprint()}\"},\"scope\":"), "at+jwt")?
+        let me = "https://api.example/me"
+        provide { FilesLive, Files.App, hyper.jose.Keys.Fixed(keys), Tokens.Jwt(ISS, API, false), Guard(config()), Dpop(API) } {
+            let used = hyper.oauth.proof(k, "GET", me, bound)?
+            assert proved(bound, used).status == 200
+            for _ in 0..200 {
+                let r = proved("junk", hyper.oauth.proof(stranger, "GET", me, "junk")?)
+                assert r.status == 401 && challenge_of(r).contains("invalid_token") && challenge_of(r).contains("resource_metadata=")
+            }
+            for _ in 0..5 { assert proved(bound, hyper.oauth.proof(stranger, "GET", me, bound)?).status == 401 }
+            assert proved(bound, used).status == 401
+        }
+    }
+}
+
 priv fn key() -> hyper.jose.Signer needs { std.sys.Random } fails { hyper.jose.Error, std.os.Errno } { hyper.jose.Signer.from_jwk(hyper.jose.generate_jwk(.ES256)?)? }
 priv fn proved(token: str, proof: str) -> http.Response needs { hyper.App } { hyper.call(.Get, "/me", "Authorization: DPoP $token\r\nDPoP: $proof\r\n") }

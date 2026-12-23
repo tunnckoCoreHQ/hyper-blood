@@ -30,17 +30,18 @@ An operation can have a limit of its own, which counts beside the one of the app
 
 ```rust
 @hyper.post(path: "/login")
-@hyper.meta(rate_limit: "10/1m")
+@hyper.meta(rate_limit: "10/1m", rate_by: "address", auth_endpoint: true)
 fn login(form: Login) -> Session
 ```
+
+With `rate_by: "address"`, the limit counts the address also when the caller is signed in. Without it, a person with many accounts gets the tries of all of them. The key `auth_endpoint` tells [`todos security`](cli.md#the-security-check) that this operation is a sign-in, and the check then names what is missing.
 
 A limit that is not a limit, such as `10 per minute`, stops the start with `hyper.BadConfig`.
 
 ## Who is counted
 
-A known caller is counted by its subject. Everybody else is counted by the address from `hyper.client_ip`, and a whole `/64` of IPv6 is one caller.
+A known caller is counted by its subject, except by a limit with `rate_by: "address"`. Everybody else is counted by the address from `hyper.client_ip`, and a whole `/64` of IPv6 is one caller.
 
-- On a sign-in route, somebody who is signed in counts by their own account. A person with many accounts can so guess a password many times. Put a second plugin after the auth plugin, which counts every caller by address.
 - Put the plugin before the auth plugin in `provide`. The auth plugin then runs first, and the limit knows the caller.
 - Without `hyper.SocketPeers`, or a trusted header, the server does not start, because all callers would share one limit. Behind a proxy, add `hyper.TrustedProxies` or `hyper.TrustedHeader`, else all callers have the address of the proxy.
 

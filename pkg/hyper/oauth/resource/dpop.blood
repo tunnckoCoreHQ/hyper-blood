@@ -1,19 +1,25 @@
 /// Tokens that belong to a key (DPoP, RFC 9449) at an API.
 namespace hyper.oauth.resource
 
-/// Checks the proof of a request with `Authorization: DPoP`, for [[Guard]]. Put it after `Guard` in
-/// `provide`. `resource` is the address of the API that clients see: a proof names the address of
-/// its request, and behind a proxy the app does not know that address.
-pub layer Dpop(resource: str): hyper.App needs { hyper.App, hyper.store.Store, std.sys.Clock } fails { hyper.BadConfig } {
+/// Finds the caller of a request with `Authorization: DPoP`: it checks the proof and the token, and remembers
+/// the proof only when both are good. Put it after [[Guard]] in `provide`, which answers for a bad token.
+///
+/// `resource` is the address of the API that clients see: a proof names the address of its request, and
+/// behind a proxy the app does not know that address.
+pub layer Dpop(resource: str): hyper.App needs { hyper.App, Tokens, hyper.store.Store, std.sys.Clock } fails { hyper.BadConfig } {
     let origin: str = origin_of(resource)?
 
     fn handle(mut c: hyper.Ctx) -> http.Response {
-        if hyper.auth.credential(c, "DPoP") is .Some(token) {
+        if c.principal is .None && hyper.auth.credential(c, "DPoP") is .Some(token) {
             try {
                 let given = c.header("DPoP") ?? fail hyper.oauth.Error.new("invalid_dpop_proof", "the header DPoP is missing")
-                let p = hyper.oauth.check_proof(given, c.method().name(), "$origin${c.path()}", token)?
-                c.set(PROVEN, p.jkt)
+                let p = hyper.oauth.read_proof(given, c.method().name(), "$origin${c.path()}", token, hyper.jose.now())?
+                let who = admit(token, .Some(p.jkt.clone()))?
+                hyper.oauth.use_proof(p)?
+                c.principal = .Some(who)
             } catch {
+                Refused.Invalid { why } => c.set(REFUSED, why),
+                Refused.Unavailable => return unavailable(),
                 hyper.oauth.Error { error, error_description, .. } =>
                     return hyper.problem(401, "invalid_dpop_proof", "The DPoP proof is not valid.", "Send a new proof for this request.")
                         .with_header("WWW-Authenticate", "${proofs()}, error=\"$error\", error_description=\"$error_description\""),

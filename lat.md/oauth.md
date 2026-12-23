@@ -23,7 +23,7 @@ The audience of an assertion is the issuer and not the token endpoint. With the 
 - `oauth-open` holds what anybody can start: sign-ins on their way, tickets, pushed requests and device codes.
 - `oauth-count` holds the limits, and `oauth-client` the clients that registered themselves.
 - `oauth-ended` holds the ends of sessions. `oauth-used` holds the tokens that work once.
-- `oauth-dpop` holds the used proofs. A stranger can write them too, because the proof is checked before the token.
+- `oauth-dpop` holds the used proofs. A proof is written only after its token is accepted, so a stranger writes none.
 - `oauth` holds the grants and the consents.
 
 ## The hash for EdDSA
@@ -34,7 +34,7 @@ OpenID Connect names no hash for the `at_hash` of an `EdDSA` token. [[pkg/hyper/
 
 The proofs of DPoP are in [[pkg/hyper/oauth/dpop.blood]], for the client, the API and a provider. A proof works once, so its `jti` goes into the store.
 
-The plugin [[pkg/hyper/oauth/resource/dpop.blood]] stands apart from `Guard`, because only it needs a store. It checks the proof and passes the key on, and `Guard` compares that key with the token. So a missing plugin closes the API to such tokens, and never opens it.
+The plugin [[pkg/hyper/oauth/resource/dpop.blood]] stands apart from `Guard`, because only it needs a store. It also checks the token, and makes the caller. The order is the proof, the token, and then the store. Before that, a stranger with keys of their own could push used proofs out of a full store. `Guard` answers for a token that `Dpop` refused, because it knows the metadata of the API. A missing `Dpop` closes the API to such tokens, and never opens it.
 
 A client repeats a request only for the error `use_dpop_nonce`. Every other error can mean that the code or the refresh token is used up.
 

@@ -95,5 +95,6 @@ In a pipe, and with `--json`, the reply is on the standard output as it came. On
 | `sec-mcp-auth` | warning | A `tool: true` operation that changes data without `auth` |
 | `sec-csrf` | warning | An operation that changes data by a cookie and does not refuse other sites. `hyper.session` refuses them, and `csrf: "off"` turns that off. |
 | `sec-auth-rate` | failure | An operation with `@hyper.meta(auth_endpoint: true)` that never answers `429`. The key `rate_limit` needs the plugin `hyper.rate_limit`. |
+| `sec-auth-rate-by` | warning | A sign-in operation with a limit but without `rate_by: "address"`, where many accounts give many tries |
 
 It sees a plugin by the failures that the plugin adds to the spec. It does not see the size limits, because they are not there.

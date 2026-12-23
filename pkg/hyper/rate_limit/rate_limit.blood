@@ -21,7 +21,7 @@ pub struct Config {
 
 const LIMITED: hyper.FailureSpec = hyper.FailureSpec { status: 429, code: "rate_limited", message: "Too many requests." }
 
-struct Rule { limit: u64, window_ms: u64, name: str }
+struct Rule { limit: u64, window_ms: u64, name: str, by_address: bool = false }
 
 /// `10/1m`: ten requests in a minute.
 priv fn parse(text: str) -> Option<(u64, u64)> {
@@ -42,9 +42,14 @@ priv fn compile(config: Config) -> Map<u32, Rule> needs { hyper.App } fails { hy
         out.insert(http.NO_ROUTE, Rule { limit, window_ms, name: "app" })
     }
     for e in hyper.App.spec().endpoints {
+        let by = e.meta_of("rate_by")
+        if by is .Some(text) {
+            if text != "address" { fail hyper.BadConfig { plugin: "rate_limit", reason: "`$text` in `rate_by` on ${e.id()} is not `address`" } }
+            if e.meta_of("rate_limit") is .None { fail hyper.BadConfig { plugin: "rate_limit", reason: "`rate_by` on ${e.id()} needs a `rate_limit` of its own" } }
+        }
         if e.meta_of("rate_limit") is .Some(text) {
             let (limit, window_ms) = parse(text) ?? fail hyper.BadConfig { plugin: "rate_limit", reason: "`$text` on ${e.id()} is not a limit such as `10/1m`" }
-            out.insert(e.route, Rule { limit, window_ms, name: "${e.id()}" })
+            out.insert(e.route, Rule { limit, window_ms, name: "${e.id()}", by_address: by is .Some(_) })
         }
     }
     out
@@ -88,7 +93,7 @@ priv fn note(mut c: hyper.Ctx, t: Taken) {
     c.set_header("RateLimit-Reset", "${t.reset_s}")
 }
 
-/// Answers `429` with `Retry-After` when a caller sends too much. `@hyper.meta(rate_limit: "10/1m")` gives an operation a limit of its own, beside the one of the app.
+/// Answers `429` with `Retry-After` when a caller sends too much. `@hyper.meta(rate_limit: "10/1m")` gives an operation a limit of its own, beside the one of the app. With `rate_by: "address"`, that limit counts the address also for a known caller: a sign-in needs it, because one person can have many accounts.
 ///
 /// In `provide` it comes before the auth plugin, which then runs first, so that a known caller is counted by its subject.
 pub layer Plugin(move config: Config): hyper.App needs { hyper.App, hyper.store.Store } fails { hyper.BadConfig } {
@@ -111,7 +116,7 @@ pub layer Plugin(move config: Config): hyper.App needs { hyper.App, hyper.store.
         for id in [http.NO_ROUTE, c.route()] {
             let .Some(rule) = rules.get_view(id) else { continue }
             if id == http.NO_ROUTE && tight is .Some(_) { continue }
-            let t = try { take(config.algorithm, rule, caller)? } catch {
+            let t = try { take(config.algorithm, rule, if rule.by_address { address(c) } else { caller })? } catch {
                 hyper.store.Unavailable { .. } => {
                     if config.open_when_down { continue }
                     return hyper.store.down()
