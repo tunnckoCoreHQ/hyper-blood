@@ -1,0 +1,271 @@
+/// JSON Schema 2020-12 from the wire types of `hyper.Schema`. The OpenAPI document and the MCP
+/// tools read their schemas from here.
+namespace hyper.openapi
+
+/// A JSON object under construction. It takes its members, so a deep schema is not copied at each level.
+pub struct Members {
+    pub keys: buf<str>,
+    pub values: buf<std.json.Value>,
+}
+
+pub fn Members.new() -> Members { Members { keys: std.buf.new<str>(), values: std.buf.new<std.json.Value>() } }
+pub fn Members.put(mut m: Members, key: str, move value: std.json.Value) {
+    m.keys.push(key.clone())
+    m.values.push(move value)
+}
+pub fn Members.text(mut m: Members, key: str, value: str) { m.put(key, .Str { value: value.clone() }) }
+/// Adds `key` unless `value` is empty.
+pub fn Members.text_if(mut m: Members, key: str, value: str) {
+    if !value.is_empty() { m.text(key, value) }
+}
+/// Adds `key` when `flag` is true. OpenAPI and JSON Schema leave out what is false.
+pub fn Members.flag(mut m: Members, key: str, flag: bool) {
+    if flag { m.put(key, .Bool { value: true }) }
+}
+pub fn Members.finish(move m: Members) -> std.json.Value {
+    let Members { keys, values } = move m
+    .Object { keys, values }
+}
+
+pub fn list_of(move items: Vec<std.json.Value>) -> std.json.Value {
+    let out = std.buf.new<std.json.Value>()
+    for x in move items { out.push(move x) }
+    .List { items: out }
+}
+pub fn texts(items: Vec<str>) -> std.json.Value {
+    let out = std.buf.new<std.json.Value>()
+    for x in items { out.push(std.json.Value.Str { value: x.clone() }) }
+    .List { items: out }
+}
+
+/// The JSON Schema of `ty`. A named type is `{"$ref": "<ref_prefix><name>"}`, and [[def_schema]] with
+/// the same prefix gives what it points to: `#/components/schemas/` in OpenAPI, `#/$defs/` in a
+/// schema that stands alone. A name that `defs` does not hold accepts any value.
+pub fn json_schema(ty: hyper.Type, defs: hyper.Defs, ref_prefix: str) -> std.json.Value {
+    ruled_schema(ty, hyper.Rules {}, defs, ref_prefix)
+}
+
+/// The JSON Schema of `ty` with the limits of a field or a parameter.
+pub fn ruled_schema(ty: hyper.Type, rules: hyper.Rules, defs: hyper.Defs, ref_prefix: str) -> std.json.Value {
+    let m = Members.new()
+    put_type(mut m, ty, rules, defs, ref_prefix)
+    m.finish()
+}
+
+/// The JSON Schema of a field: its type, limits, description, default and example.
+pub fn field_schema(f: hyper.Field, defs: hyper.Defs, ref_prefix: str) -> std.json.Value {
+    let m = Members.new()
+    put_type(mut m, f.ty, f.rules, defs, ref_prefix)
+    put_notes(mut m, f.doc, f.default_json, f.example)
+    m.finish()
+}
+
+/// The JSON Schema of an object with `fields`. A `closed` object refuses every other key.
+pub fn object_schema(fields: Vec<hyper.Field>, closed: bool, defs: hyper.Defs, ref_prefix: str) -> std.json.Value {
+    let m = Members.new()
+    put_object(mut m, "", "", fields, closed, defs, ref_prefix)
+    m.finish()
+}
+
+/// The JSON Schema of a named type: what a `$ref` to it points to.
+pub fn def_schema(def: hyper.Def, defs: hyper.Defs, ref_prefix: str) -> std.json.Value {
+    let m = Members.new()
+    match def.shape {
+        .Object { fields, closed } => {
+            m.text_if("description", def.doc)
+            put_object(mut m, "", "", fields, closed, defs, ref_prefix)
+        },
+        .Choice { variants } => {
+            m.text_if("description", with_variants(def.doc, variants))
+            m.text("type", "string")
+            m.put("enum", texts([v.name.clone() for v in variants]))
+        },
+        .Union { tag, variants } => {
+            m.text_if("description", def.doc)
+            m.put("oneOf", list_of([variant_schema(v, tag, defs, ref_prefix) for v in variants]))
+        },
+        .Alias { ty } => {
+            m.text_if("description", def.doc)
+            put_type(mut m, ty, hyper.Rules {}, defs, ref_prefix)
+        },
+    }
+    m.finish()
+}
+
+/// Each named type that `ty` reaches, itself included, in the order of `defs`.
+pub fn reached(ty: hyper.Type, defs: hyper.Defs) -> Vec<hyper.Def> {
+    let names: Vec<str> = []
+    reach_type(ty, defs, mut names)
+    [d.clone() for d in defs.items if names.contains(d.name)]
+}
+
+/// The JSON Schema of `ty` as a document that stands alone: every type that it reaches is in `$defs`.
+pub fn whole_schema(ty: hyper.Type, defs: hyper.Defs) -> std.json.Value {
+    let m = Members.new()
+    put_type(mut m, ty, hyper.Rules {}, defs, "#/$$defs/")
+    put_defs(mut m, reached(ty, defs), defs)
+    m.finish()
+}
+
+/// Adds `$defs` with `items` to a schema whose references start with `#/$defs/`.
+pub fn put_defs(mut m: Members, items: Vec<hyper.Def>, defs: hyper.Defs) {
+    if items.is_empty() { return }
+    let inner = Members.new()
+    for d in items { inner.put(d.name, def_schema(d, defs, "#/$$defs/")) }
+    m.put("$$defs", inner.finish())
+}
+
+priv fn reach_type(ty: hyper.Type, defs: hyper.Defs, mut names: Vec<str>) {
+    match ty {
+        .List { item } => reach_type(std.Box.get(item), defs, mut names),
+        .Dict { value } => reach_type(std.Box.get(value), defs, mut names),
+        .Maybe { inner } => reach_type(std.Box.get(inner), defs, mut names),
+        .Ref { name } => {
+            if names.contains(name) { return }
+            let .Some(def) = defs.find(name) else { return }
+            names.push(name.clone())
+            match def.shape {
+                .Object { fields, .. } => { for f in fields { reach_type(f.ty, defs, mut names) } },
+                .Choice { .. } => {},
+                .Union { variants, .. } => {
+                    for v in variants { for f in v.fields { reach_type(f.ty, defs, mut names) } }
+                },
+                .Alias { ty: other } => reach_type(other, defs, mut names),
+            }
+        },
+        _ => {},
+    }
+}
+
+priv fn put_type(mut m: Members, ty: hyper.Type, rules: hyper.Rules, defs: hyper.Defs, ref_prefix: str) {
+    match ty {
+        .Any => {},
+        .Nothing => m.text("type", "null"),
+        .Bool => m.text("type", "boolean"),
+        .Int { bits, signed } => {
+            m.text("type", "integer")
+            m.text("format", if signed { "int$bits" } else { "uint$bits" })
+            put_range(mut m, bits, signed, rules)
+        },
+        .Float { bits } => {
+            m.text("type", "number")
+            m.text("format", if bits == 32 { "float" } else { "double" })
+            if rules.min is .Some(n) { m.put("minimum", .from_i64(n)) }
+            if rules.max is .Some(n) { m.put("maximum", .from_i64(n)) }
+        },
+        .Text => {
+            m.text("type", "string")
+            put_count(mut m, "minLength", "maxLength", rules)
+            m.text_if("pattern", rules.pattern)
+            m.text_if("format", rules.format)
+        },
+        .Bytes => {
+            m.text("type", "string")
+            m.text("format", "binary")
+        },
+        .List { item } => {
+            m.text("type", "array")
+            m.put("items", json_schema(std.Box.get(item), defs, ref_prefix))
+            put_count(mut m, "minItems", "maxItems", rules)
+        },
+        .Dict { value } => {
+            m.text("type", "object")
+            m.put("additionalProperties", json_schema(std.Box.get(value), defs, ref_prefix))
+            put_count(mut m, "minProperties", "maxProperties", rules)
+        },
+        .Maybe { inner } => {
+            let value = std.Box.get(inner)
+            if value is .Any { return }
+            m.put("anyOf", list_of([ruled_schema(value, rules, defs, ref_prefix), null_schema()]))
+        },
+        .Ref { name } => {
+            if defs.items.any({ d => d.name == name }) { m.text("$$ref", ref_prefix.concat(name)) }
+        },
+    }
+}
+
+priv fn null_schema() -> std.json.Value {
+    let m = Members.new()
+    m.text("type", "null")
+    m.finish()
+}
+
+/// The limits of the integer type, or the ones of `rules` where they are narrower. The upper limit
+/// of 64 bits is left out, because most readers of JSON hold it as a rounded float.
+priv fn put_range(mut m: Members, bits: u8, signed: bool, rules: hyper.Rules) {
+    let (low, high): (Option<i64>, Option<i64>) = match bits {
+        8 => if signed { (.Some(-128), .Some(127)) } else { (.Some(0), .Some(255)) },
+        16 => if signed { (.Some(-32768), .Some(32767)) } else { (.Some(0), .Some(65535)) },
+        32 => if signed { (.Some(-2147483648), .Some(2147483647)) } else { (.Some(0), .Some(4294967295)) },
+        _ => (if signed { .None } else { .Some(0) }, .None),
+    }
+    let min: Option<i64> = match (low, rules.min) { (.Some(a), .Some(b)) => .Some(std.num.max(a, b)), (a, .None) => a, (.None, b) => b }
+    let max: Option<i64> = match (high, rules.max) { (.Some(a), .Some(b)) => .Some(std.num.min(a, b)), (a, .None) => a, (.None, b) => b }
+    if min is .Some(n) { m.put("minimum", .from_i64(n)) }
+    if max is .Some(n) { m.put("maximum", .from_i64(n)) }
+}
+
+priv fn put_count(mut m: Members, min_key: str, max_key: str, rules: hyper.Rules) {
+    if rules.min_len is .Some(n) { m.put(min_key, .from_u64(n)) }
+    if rules.max_len is .Some(n) { m.put(max_key, .from_u64(n)) }
+}
+
+/// Adds `description`, `default` and `examples`. A default or an example that is not JSON is left out.
+pub fn put_notes(mut m: Members, doc: str, default_json: str, example: str) {
+    m.text_if("description", doc)
+    if !default_json.is_empty() {
+        if (try std.json.Value.parse(default_json)) is .Ok(v) { m.put("default", v) }
+    }
+    if !example.is_empty() {
+        if (try std.json.Value.parse(example)) is .Ok(v) { m.put("examples", list_of([v])) }
+    }
+}
+
+/// `tag` and `tag_value` add the key of a tagged union.
+priv fn put_object(mut m: Members, tag: str, tag_value: str, fields: Vec<hyper.Field>, closed: bool, defs: hyper.Defs, ref_prefix: str) {
+    let props = Members.new()
+    let required: Vec<str> = []
+    if !tag.is_empty() {
+        let name = Members.new()
+        name.text("const", tag_value)
+        props.put(tag, name.finish())
+        required.push(tag.clone())
+    }
+    for f in fields {
+        props.put(f.name, field_schema(f, defs, ref_prefix))
+        if f.required { required.push(f.name.clone()) }
+    }
+
+    m.text("type", "object")
+    m.put("properties", props.finish())
+    if !required.is_empty() { m.put("required", texts(required)) }
+    if closed { m.put("additionalProperties", .Bool { value: false }) }
+}
+
+/// One variant as the codec writes it: with its tag inside, as `{"Name": {..}}`, or as `"Name"`.
+priv fn variant_schema(v: hyper.Variant, tag: str, defs: hyper.Defs, ref_prefix: str) -> std.json.Value {
+    let m = Members.new()
+    m.text("title", v.name)
+    m.text_if("description", v.doc)
+    if !tag.is_empty() {
+        put_object(mut m, tag, v.name, v.fields, false, defs, ref_prefix)
+    } else if v.fields.is_empty() {
+        m.text("const", v.name)
+    } else {
+        let props = Members.new()
+        props.put(v.name, object_schema(v.fields, false, defs, ref_prefix))
+        m.text("type", "object")
+        m.put("properties", props.finish())
+        m.put("required", texts([v.name.clone()]))
+        m.put("additionalProperties", .Bool { value: false })
+    }
+    m.finish()
+}
+
+/// The description of a choice, with one line for each variant that has one.
+priv fn with_variants(doc: str, variants: Vec<hyper.Variant>) -> str {
+    let lines: Vec<str> = ["- `${v.name}`: ${v.doc}" for v in variants if !v.doc.is_empty()]
+    if lines.is_empty() { return doc.clone() }
+    let list = std.text.join(lines, "\n")
+    if doc.is_empty() { list } else { "$doc\n\n$list" }
+}
