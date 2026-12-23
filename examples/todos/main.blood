@@ -58,7 +58,7 @@ pub layer TodosInMemory: Todos {
 }
 
 pub fn main() fails { std.sys.IoError, http.RouteConflict } {
-    provide { std.sys.Host, TodosInMemory, Todos.App, hyper.openapi.Serve(hyper.openapi.Options {}) } {
+    provide { std.sys.Host, TodosInMemory, Todos.App, hyper.openapi.Serve(hyper.openapi.Options {}), hyper.llms.Serve(hyper.llms.Options {}) } {
         std.sys.Stdio.eprintln("http://localhost:8080/docs")
         hyper.serve(8080)?
     }

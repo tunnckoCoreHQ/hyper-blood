@@ -1,0 +1,163 @@
+namespace hyper.llms
+
+@derive(hyper.Schema)
+@hyper.Schema(rename_all: "lowercase")
+enum BookKind {
+    /// Made up.
+    Novel,
+    Manual,
+}
+
+/// A book.
+@derive(hyper.Schema)
+struct Book {
+    /// What is on the cover.
+    @hyper.Schema(min_len: 1, max_len: 80) title: str,
+    kind: BookKind = BookKind.Novel,
+    @hyper.Schema(min: 1, max: 5) stars: Option<u8>,
+}
+
+@derive(hyper.Schema)
+@hyper.Schema(tag: "type")
+enum Event { Sold { id: u64 }, Lost }
+
+@derive(hyper.Schema)
+struct Hush { word: str }
+
+@derive(hyper.Failure)
+enum BookError {
+    /// There is no such book.
+    @hyper.Failure(status: 404, fix: "List the books first.") BookMissing,
+}
+
+@derive(hyper.Api)
+@hyper.api(title: "Books", version: "1.2.0", description: "Every book.\nAnd more.")
+service Books {
+    /// One book.
+    ///
+    /// With its stars.
+    @hyper.get(path: "/books/{id}", tags: "books", tool: true)
+    @hyper.docs(id: "The id of the book.")
+    fn get(id: u64) -> Book fails { BookError }
+    @hyper.post(path: "/books", tags: "books", status: 201, scopes: "books:write")
+    fn add(book: Book) -> Book
+    /// What happened.
+    @hyper.get(path: "/events", deprecated: true)
+    fn events() -> Vec<Event>
+    @hyper.delete(path: "/books/{id}", tags: "books", auth: true)
+    fn remove(id: u64)
+    @hyper.get(path: "/hush", hidden: true)
+    fn hush() -> Hush
+}
+layer BooksLive: Books {
+    fn get(_id: u64) -> Book fails { BookError } { fail .BookMissing }
+    fn add(book: Book) -> Book { book.clone() }
+    fn events() -> Vec<Event> { [] }
+    fn remove(_id: u64) {}
+    fn hush() -> Hush { Hush { word: "x" } }
+}
+
+fn text_of(r: http.Response) -> str {
+    match r.body { .Text(t) => t.clone(), .Bytes(b) => std.bytes.to_str(b) ?? "", _ => "" }
+}
+
+test "the index has one line for each operation, by tag" {
+    assert index(Books.spec(), Options {}) == """
+# Books
+
+> Every book.
+> And more.
+
+Version: 1.2.0
+
+## Resources
+
+- [Complete API reference](/llms-full.txt): every parameter, body, response and type
+
+## books
+
+- `GET /books/{id}`: One book.
+- `POST /books`
+- `DELETE /books/{id}`
+
+## Operations
+
+- `GET /events`: What happened. (deprecated)
+
+"""
+}
+
+test "the base URL, the sign-in notes, the links and the sections are in both" {
+    let o = Options {
+        base_url: "https://api.example.com//", auth: "Send a token.",
+        links: [Link { title: "OpenAPI", url: "/openapi.json", description: "for tools" }, Link { title: "Blog", url: "https://example.com" }],
+        sections: [Section { title: "Limits", content: "Ten a second." }],
+    }
+    let short = index(Books.spec(), o)
+    assert short.contains("Base URL: `https://api.example.com`\n") && short.contains("](https://api.example.com/llms-full.txt)")
+    assert short.contains("- [OpenAPI](/openapi.json): for tools\n- [Blog](https://example.com)\n")
+    for t in [short, full(Books.spec(), o)] {
+        assert t.contains("\n## Authentication\n\nSend a token.\n") && t.ends_with("\n## Limits\n\nTen a second.\n")
+    }
+}
+
+test "the full reference says what an operation takes and answers" {
+    let text = full(Books.spec(), Options {})
+    assert text.contains("""
+### `GET /books/{id}`
+
+One book.
+
+With its stars.
+
+MCP tool: `books_get`.
+
+Parameters:
+
+- `id` (path): integer. The id of the book.
+
+Responses:
+
+- 200: `Book` as `application/json`
+- 404 `book_missing`: There is no such book. List the books first.
+- 400 `validation_failed`: The request does not match the schema. Correct the fields in `issues`.
+""")
+    assert text.contains("Needs a caller with the scopes: books:write.") && text.contains("Body: `Book` as `application/json`")
+    assert text.contains("Needs a known caller.") && text.contains("- 204: no body") && text.contains("- 200: `Event[]` as")
+}
+
+test "the full reference describes the types that it names" {
+    let text = full(Books.spec(), Options {})
+    assert text.contains("### Book\n\nA book.\n\n- `title`: string, 1 to 80 characters. What is on the cover.\n- `kind`: BookKind, optional")
+    assert text.contains("- `stars`: integer or null, optional, 1 to 5\n")
+    assert text.contains("One of these strings:\n\n- `novel`: Made up.\n- `manual`\n")
+    assert text.contains("Variant `Sold`, an object with `type` set to `Sold`:\n\n- `id`: integer\n") && text.contains("Variant `Lost`, an object with `type` set to `Lost`.\n")
+}
+
+test "a hidden operation and its types are in neither" {
+    for t in [index(Books.spec(), Options {}), full(Books.spec(), Options {})] { assert !t.contains("hush") && !t.contains("Hush") }
+}
+
+test "the files are served, and a caller that has one gets a 304" {
+    provide { BooksLive, Books.App, Serve(Options {}) } {
+        let short = hyper.call(.Get, "/llms.txt")
+        assert short.status == 200 && short.content_type == "text/markdown; charset=utf-8" && text_of(short) == index(Books.spec(), Options {})
+        assert text_of(hyper.call(.Get, "/llms-full.txt")) == full(Books.spec(), Options {})
+        assert hyper.call(.Get, "/llms.txt", "If-None-Match: ${short.header("ETag") ?? ""}\r\n").status == 304
+        assert hyper.call(.Post, "/llms.txt").status == 405
+        assert hyper.call(.Get, "/events").status == 200
+    }
+}
+
+test "the paths can move and the full reference can be off" {
+    provide { BooksLive, Books.App, Serve(Options { path: "/ai.txt", full_path: "" }) } {
+        assert !text_of(hyper.call(.Get, "/ai.txt")).contains("Resources")
+        assert hyper.call(.Get, "/llms.txt").status == 404 && hyper.call(.Get, "/llms-full.txt").status == 404
+    }
+}
+
+test "both plugins fit in one app" {
+    provide { BooksLive, Books.App, hyper.openapi.Serve(hyper.openapi.Options {}), Serve(Options {}) } {
+        for path in ["/openapi.json", "/docs", "/llms.txt", "/llms-full.txt"] { assert hyper.call(.Get, path).status == 200 }
+    }
+}
