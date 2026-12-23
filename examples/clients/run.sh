@@ -104,6 +104,33 @@ WORKSPACE
     blood build --dev check.main -o check.bin
     ./check.bin
     ;;
+  ruby)
+    cp "$here/checks/check.rb" .
+    with ruby -- ruby -wc shop.rb check.rb
+    with ruby -- ruby -w check.rb
+    ;;
+  php)
+    cp "$here/checks/check.php" .
+    with php phpstan -- phpstan analyse --no-progress --memory-limit 1G --level 9 shop.php
+    with php -- php -d error_reporting=-1 -d display_errors=1 check.php
+    ;;
+  csharp)
+    cp "$here/checks/check.cs" Program.cs
+    cat > check.csproj <<'PROJECT'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+</Project>
+PROJECT
+    export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 DOTNET_CLI_HOME=$work
+    with dotnet-sdk_10 -- dotnet run -maxcpucount:2
+    ;;
   *)
     echo "no check for $language" >&2
     exit 2

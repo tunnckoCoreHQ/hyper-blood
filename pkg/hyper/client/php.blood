@@ -1,0 +1,653 @@
+/// The PHP client: one file over `ext-curl` and `ext-json`, with types for PHPStan.
+namespace hyper.client
+
+priv const PHP_RESERVED: str = "Abstract And Array As Break Callable Case Catch Class Clone Const Continue Declare Default Do Echo Else Elseif Empty Enum Extends Final Finally Fn For Foreach Function Global Goto If Implements Include Instanceof Insteadof Interface Isset List Match Namespace New Or Print Private Protected Public Readonly Require Return Static Switch Throw Trait Try Unset Use Var While Xor Yield Self Parent Null True False Int Float Bool String Void Iterable Object Mixed Never this class __construct"
+priv const PHP_TYPES: str = "ApiException Auth Client Core Issue Request Response Closure RuntimeException Stringable stdClass Json"
+
+priv const PHP_RUNTIME: str = r#"
+/** One broken rule in the input. */
+final readonly class Issue
+{
+    public function __construct(public string $path, public string $code, public string $message)
+    {
+    }
+}
+
+/** Every failure that the server answers with. Each code has a subclass. */
+class ApiException extends \RuntimeException
+{
+    /**
+     * @param string $name the stable name of the failure, or "unknown"
+     * @param ?string $fix what the caller can do about it
+     * @param list<Issue> $issues
+     */
+    final public function __construct(
+        string $message,
+        public readonly int $status,
+        public readonly string $name,
+        public readonly ?string $fix = null,
+        public readonly array $issues = [],
+        public readonly string $body = '',
+    ) {
+        parent::__construct($message, $status);
+    }
+}
+
+/** The credentials of the caller. Those that are set go with every request. */
+final readonly class Auth
+{
+    /**
+     * @param ?array{string, string} $basic the name and the password
+     * @param array<string, string> $cookies
+     */
+    public function __construct(
+        #[\SensitiveParameter] public ?string $bearer = null,
+        #[\SensitiveParameter] public ?array $basic = null,
+        #[\SensitiveParameter] public ?string $apiKey = null,
+        public string $apiKeyHeader = 'X-API-Key',
+        #[\SensitiveParameter] public array $cookies = [],
+    ) {
+    }
+
+    /** @return array<string, string> */
+    public function __debugInfo(): array
+    {
+        return [];
+    }
+}
+
+/** What a transport gets. */
+final readonly class Request
+{
+    /**
+     * @param array<string, string> $headers
+     * @param float $timeout seconds until the request gives up, or 0 for no limit
+     */
+    public function __construct(
+        public string $method,
+        public string $url,
+        public array $headers,
+        public ?string $body,
+        public float $timeout,
+    ) {
+    }
+}
+
+/** What a transport gives back. The names of the headers are in lower case. */
+final readonly class Response
+{
+    /** @param array<string, string> $headers */
+    public function __construct(public int $status, public array $headers, public string $body)
+    {
+    }
+}
+
+/** @internal */
+final readonly class Json
+{
+    public static function parse(string $text): mixed
+    {
+        return json_decode($text, false, 512, JSON_THROW_ON_ERROR | JSON_BIGINT_AS_STRING);
+    }
+
+    public static function write(mixed $value): string
+    {
+        if (is_array($value) || $value instanceof \stdClass) {
+            $list = is_array($value) && array_is_list($value);
+            $out = [];
+            foreach ((array) $value as $name => $item) {
+                $out[] = $list ? self::write($item) : self::write((string) $name) . ':' . self::write($item);
+            }
+            return $list ? '[' . implode(',', $out) . ']' : '{' . implode(',', $out) . '}';
+        }
+        if ($value instanceof \Closure) {
+            return self::string($value());
+        }
+        return json_encode($value, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    }
+
+    /**
+     * The digits of an integer, which JSON holds without quotes.
+     *
+     * @return int|\Closure(): string
+     */
+    public static function digits(int|string $value): int|\Closure
+    {
+        if (is_string($value) && !preg_match('/^-?\d+$/D', $value)) {
+            throw new \InvalidArgumentException("$value is not an integer");
+        }
+        return is_int($value) ? $value : static fn (): string => $value;
+    }
+
+    /** An integer that PHP can't hold is a string of digits. */
+    public static function wide(mixed $value): int|string
+    {
+        return is_string($value) && preg_match('/^\d+$/D', $value) ? $value : self::int($value);
+    }
+
+    public static function int(mixed $value): int
+    {
+        return is_int($value) ? $value : throw self::wrong('an integer', $value);
+    }
+
+    public static function float(mixed $value): float
+    {
+        return is_int($value) || is_float($value) ? (float) $value : throw self::wrong('a number', $value);
+    }
+
+    public static function bool(mixed $value): bool
+    {
+        return is_bool($value) ? $value : throw self::wrong('true or false', $value);
+    }
+
+    public static function string(mixed $value): string
+    {
+        return is_string($value) ? $value : throw self::wrong('a string', $value);
+    }
+
+    public static function object(mixed $value): \stdClass
+    {
+        return $value instanceof \stdClass ? $value : throw self::wrong('an object', $value);
+    }
+
+    /**
+     * @template T
+     * @param \Closure(mixed): T $read
+     * @return list<T>
+     */
+    public static function list(mixed $value, \Closure $read): array
+    {
+        return is_array($value) ? array_map($read, array_values($value)) : throw self::wrong('a list', $value);
+    }
+
+    /**
+     * @template T
+     * @param \Closure(mixed): T $read
+     * @return array<string, T>
+     */
+    public static function map(mixed $value, \Closure $read): array
+    {
+        $out = [];
+        foreach ((array) self::object($value) as $name => $item) {
+            $out[$name] = $read($item);
+        }
+        return $out;
+    }
+
+    /** @param array<string, mixed> $fields */
+    public static function drop(array $fields, string ...$optional): \stdClass
+    {
+        return (object) array_filter($fields, static fn (mixed $x, string $name): bool => $x !== null || !in_array($name, $optional, true), ARRAY_FILTER_USE_BOTH);
+    }
+
+    public static function wrong(string $want, mixed $value): \UnexpectedValueException
+    {
+        return new \UnexpectedValueException("expected $want, got " . get_debug_type($value));
+    }
+}
+
+/** @internal */
+final readonly class Core
+{
+    /**
+     * @param Auth|\Closure(): Auth $auth
+     * @param array<string, string> $headers
+     * @param \Closure(Request): Response $transport
+     */
+    public function __construct(
+        private string $baseUrl,
+        private Auth|\Closure $auth,
+        private array $headers,
+        private float $timeout,
+        private \Closure $transport,
+    ) {
+    }
+
+    /**
+     * @param list<array{string, mixed}> $query
+     * @param list<array{string, mixed}> $headers
+     * @param list<array{string, mixed}> $cookies
+     */
+    public function send(
+        string $method,
+        string $path,
+        array $query = [],
+        array $headers = [],
+        array $cookies = [],
+        ?string $body = null,
+        ?string $media = null,
+    ): Response {
+        $auth = $this->auth instanceof \Closure ? ($this->auth)() : $this->auth;
+        $sent = $this->headers;
+        if ($auth->basic !== null) {
+            $sent['Authorization'] = 'Basic ' . base64_encode(implode(':', $auth->basic));
+        }
+        if ($auth->bearer !== null) {
+            $sent['Authorization'] = "Bearer {$auth->bearer}";
+        }
+        if ($auth->apiKey !== null) {
+            $sent[$auth->apiKeyHeader] = $auth->apiKey;
+        }
+        if ($media !== null) {
+            $sent['Content-Type'] = $media;
+        }
+        foreach ($headers as [$name, $value]) {
+            if ($value !== null) {
+                $sent[$name] = self::text($value);
+            }
+        }
+        $jar = $auth->cookies;
+        foreach ($cookies as [$name, $value]) {
+            if ($value !== null) {
+                $jar[$name] = self::text($value);
+            }
+        }
+        foreach ($jar as $name => $value) {
+            if (preg_match('/[\x00-\x20;,"\\\\\x7f]/', $value)) {
+                throw new \InvalidArgumentException("the cookie $name has a character that a cookie can't hold");
+            }
+        }
+        if ($jar !== []) {
+            $sent['Cookie'] = implode('; ', array_map(static fn (string $name, string $value): string => "$name=$value", array_keys($jar), $jar));
+        }
+        foreach ($sent as $name => $value) {
+            if (preg_match('/[\r\n\0]/', $value)) {
+                throw new \InvalidArgumentException("the header $name has a line break");
+            }
+        }
+
+        $search = self::pairs($query);
+        $url = rtrim($this->baseUrl, '/') . $path . ($search === '' ? '' : "?$search");
+        $reply = ($this->transport)(new Request($method, $url, $sent, $body, $this->timeout));
+        if ($reply->status < 200 || $reply->status >= 400) {
+            throw self::failure($reply);
+        }
+        return $reply;
+    }
+
+    /**
+     * @template T
+     * @param \Closure(mixed): T $read
+     * @return T
+     */
+    public function json(Response $reply, \Closure $read): mixed
+    {
+        try {
+            return $read(Json::parse($reply->body));
+        } catch (\JsonException | \UnexpectedValueException | \ValueError $error) {
+            throw new ApiException("the answer is not what the spec says: {$error->getMessage()}", $reply->status, 'invalid_response', body: $reply->body);
+        }
+    }
+
+    private static function failure(Response $reply): ApiException
+    {
+        $problem = json_decode($reply->body, true);
+        $problem = is_array($problem) ? $problem : [];
+        $string = static fn (mixed $value): ?string => is_string($value) && $value !== '' ? $value : null;
+        $name = $string($problem['code'] ?? null) ?? 'unknown';
+        $message = $string($problem['detail'] ?? null) ?? $string($problem['title'] ?? null) ?? "HTTP {$reply->status}";
+        $issues = [];
+        foreach (is_array($problem['issues'] ?? null) ? $problem['issues'] : [] as $x) {
+            if (is_array($x)) {
+                $issues[] = new Issue($string($x['path'] ?? null) ?? '', $string($x['code'] ?? null) ?? '', $string($x['message'] ?? null) ?? '');
+            }
+        }
+        $kind = FAILURES[$name] ?? ApiException::class;
+        return new $kind($message, $reply->status, $name, $string($problem['fix'] ?? null), $issues, $reply->body);
+    }
+
+    /** A value outside JSON: a string stays as it is. */
+    private static function text(mixed $value): string
+    {
+        return is_string($value) ? $value : Json::write($value);
+    }
+
+    /**
+     * A list repeats its key.
+     *
+     * @param list<array{string, mixed}> $pairs
+     */
+    public static function pairs(array $pairs): string
+    {
+        $out = [];
+        foreach ($pairs as [$name, $value]) {
+            foreach (is_array($value) ? $value : [$value] as $item) {
+                if ($item !== null) {
+                    $out[] = rawurlencode($name) . '=' . rawurlencode(self::text($item));
+                }
+            }
+        }
+        return implode('&', $out);
+    }
+
+    public static function form(\stdClass $fields): string
+    {
+        $pairs = [];
+        foreach ((array) $fields as $name => $value) {
+            $pairs[] = [(string) $name, $value];
+        }
+        return self::pairs($pairs);
+    }
+
+    /** One segment of a path. A URL drops "." and "..", so they would reach another operation. */
+    public static function segment(mixed $value): string
+    {
+        $text = self::text($value);
+        if (in_array($text, ['', '.', '..'], true)) {
+            throw new \InvalidArgumentException("a path parameter can't be \"$text\"");
+        }
+        return rawurlencode($text);
+    }
+
+    /** The rest of a path, which keeps its slashes. */
+    public static function rest(string $value): string
+    {
+        return implode('/', array_map(self::segment(...), explode('/', $value)));
+    }
+
+    /** The transport over curl. It follows no redirect, so the credentials never reach another host. */
+    public static function curl(Request $request): Response
+    {
+        if (!preg_match('~^https?://~i', $request->url) || $request->method === '') {
+            throw new \InvalidArgumentException('the base URL needs http:// or https://');
+        }
+        $headers = [];
+        $lines = array_map(static fn (string $name, string $value): string => $value === '' ? "$name;" : "$name: $value", array_keys($request->headers), $request->headers);
+        $curl = curl_init();
+        curl_setopt_array($curl, [
+            CURLOPT_URL => $request->url,
+            CURLOPT_CUSTOMREQUEST => $request->method,
+            CURLOPT_NOBODY => $request->method === 'HEAD',
+            CURLOPT_HTTPHEADER => [...$lines, 'Expect:'],
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_PATH_AS_IS => true,
+            CURLOPT_TIMEOUT_MS => (int) ($request->timeout * 1000),
+            CURLOPT_HEADERFUNCTION => static function (\CurlHandle $_, string $line) use (&$headers): int {
+                $pair = explode(':', $line, 2);
+                if (count($pair) === 2) {
+                    $headers[strtolower(trim($pair[0]))] = trim($pair[1]);
+                }
+                return strlen($line);
+            },
+        ]);
+        if ($request->body !== null) {
+            curl_setopt($curl, CURLOPT_POSTFIELDS, $request->body);
+        }
+        $body = curl_exec($curl);
+        if (!is_string($body)) {
+            throw new \RuntimeException(curl_error($curl), curl_errno($curl));
+        }
+        return new Response(curl_getinfo($curl, CURLINFO_RESPONSE_CODE), $headers, $body);
+    }
+}
+"#
+
+/// The type in PHP itself. `php_doc_type` has the parts that PHP can't say.
+priv fn php_type(p: Plan, ty: hyper.Type, optional: bool) -> str {
+    let plain: str = match ty {
+        .Any => return "mixed",
+        .Nothing => return "void",
+        .Bool => "bool",
+        // An unsigned integer of 64 bits can be larger than PHP's own.
+        .Int { bits, signed } => if bits == 64 && !signed { return if optional { "int|string|null" } else { "int|string" } } else { "int" },
+        .Float { .. } => "float",
+        .Text | .Bytes => "string",
+        .List { .. } | .Dict { .. } => "array",
+        .Maybe { inner } => return php_type(p, std.Box.get(inner), true),
+        .Ref { name } => p.type_id(name),
+    }
+    if optional { "?$plain" } else { plain }
+}
+
+priv fn php_doc_type(p: Plan, ty: hyper.Type) -> str {
+    match ty {
+        .List { item } => "list<${php_doc_type(p, std.Box.get(item))}>",
+        .Dict { value } => "array<string, ${php_doc_type(p, std.Box.get(value))}>",
+        .Maybe { inner } => "${php_doc_type(p, std.Box.get(inner))}|null",
+        _ => php_type(p, ty, false),
+    }
+}
+
+/// The expression that reads the parsed JSON `at`.
+priv fn php_read(p: Plan, ty: hyper.Type, at: str) -> str {
+    match ty {
+        .Bool => "Json::bool($at)",
+        .Int { bits, signed } => if bits == 64 && !signed { "Json::wide($at)" } else { "Json::int($at)" },
+        .Float { .. } => "Json::float($at)",
+        .Text => "Json::string($at)",
+        .List { item } => "Json::list($at, static fn (mixed $$x): ${php_type(p, std.Box.get(item), false)} => ${php_read(p, std.Box.get(item), "$$x")})",
+        .Dict { value } => "Json::map($at, static fn (mixed $$x): ${php_type(p, std.Box.get(value), false)} => ${php_read(p, std.Box.get(value), "$$x")})",
+        .Maybe { inner } => "($at === null ? null : ${php_read(p, std.Box.get(inner), at)})",
+        .Ref { name } => if p.is_text(ty) { "${p.type_id(name)}::from(Json::string($at))" } else { "${p.type_id(name)}::read($at)" },
+        _ => at.clone(),
+    }
+}
+
+/// The expression that makes `at` ready for `Json::write`.
+priv fn php_write(p: Plan, ty: hyper.Type, at: str) -> str {
+    match ty {
+        .Int { bits, signed } => if bits == 64 && !signed { "Json::digits($at)" } else { at.clone() },
+        .List { item } => {
+            let inner = php_write(p, std.Box.get(item), "$$x")
+            if inner == "$$x" { at.clone() } else { "array_map(static fn (${php_type(p, std.Box.get(item), false)} $$x): mixed => $inner, $at)" }
+        },
+        .Dict { value } => {
+            let inner = php_write(p, std.Box.get(value), "$$x")
+            if inner == "$$x" { "(object) $at" } else { "(object) array_map(static fn (${php_type(p, std.Box.get(value), false)} $$x): mixed => $inner, $at)" }
+        },
+        .Maybe { inner } => {
+            let write = php_write(p, std.Box.get(inner), at)
+            if write == at { write } else { "($at === null ? null : $write)" }
+        },
+        .Ref { .. } => if p.is_text(ty) { "$at->value" } else { "$at->write()" },
+        _ => at.clone(),
+    }
+}
+
+/// A PHP literal in single quotes, which reads nothing but `\\` and `\'`.
+priv fn php_lit(text: str) -> str { "'${text.replace("\\", "\\\\").replace("'", "\\'")}'" }
+
+priv fn php_class(p: Plan, mut c: Code, id: str, of: str, doc: str, fields: Vec<PlanField>, tag: str, name: str, nested: bool) {
+    c.line("")
+    c.doc(doc)
+    c.line("final readonly class $id${if of.is_empty() { "" } else { " extends $of" }}")
+    c.open("{")
+    let order: Vec<PlanField> = [f.clone() for f in fields if !f.optional]
+    for f in fields { if f.optional { order.push(f.clone()) } }
+    if order.len() > 0 {
+        c.doc(std.text.join(["@param ${php_doc_type(p, f.ty)}${if f.optional { "|null" } else { "" }} $$${f.id} ${f.doc.replace("\n", " ")}".trim_end() for f in order], "\n"))
+        c.open("public function __construct(")
+        for f in order { c.line("public ${php_type(p, f.ty, f.optional)} $$${f.id}${if f.optional { " = null" } else { "" }},") }
+        c.close(") {")
+        c.line("}")
+        c.line("")
+    }
+    c.line("public static function read(mixed $$v): self")
+    c.open("{")
+    if fields.len() == 0 { c.line("return new self();") } else {
+        c.line("$$v = Json::object($$v);")
+        c.open("return new self(")
+        for f in fields {
+            let at = "$$v->{${php_lit(f.wire)}}"
+            c.line("${f.id}: ${if f.optional { "isset($at) ? ${php_read(p, f.ty, at)} : null" } else { php_read(p, f.ty, if f.ty is .Any { "($at ?? null)" } else { "($at ?? null)" }) }},")
+        }
+        c.close(");")
+    }
+    c.close("}")
+    c.line("")
+    c.line("/** @internal */")
+    c.line("public function write(): ${if nested && fields.len() == 0 { "string" } else { "\\stdClass" }}")
+    c.open("{")
+    if nested && fields.len() == 0 { c.line("return ${php_lit(name)};") } else {
+        c.open("return ${if nested { "(object) [${php_lit(name)} => " } else { "" }}Json::drop([")
+        if !tag.is_empty() { c.line("${php_lit(tag)} => ${php_lit(name)},") }
+        for f in fields {
+            let at = "$$this->${f.id}"
+            let write = php_write(p, f.ty, at)
+            c.line("${php_lit(f.wire)} => ${if f.optional && write != at { "$at === null ? null : $write" } else { write }},")
+        }
+        c.close("]${std.text.join([", ${php_lit(f.wire)}" for f in fields if f.optional], "")})${if nested { "]" } else { "" }};")
+    }
+    c.close("}")
+    c.close("}")
+}
+
+priv fn php_declare(p: Plan, mut c: Code, t: PlanType) {
+    match t.shape {
+        .Object { fields } => php_class(p, mut c, t.id, "", t.doc, fields, "", "", false),
+        .Choice { values } => {
+            c.line("")
+            c.doc(t.doc)
+            c.line("enum ${t.id}: string")
+            c.open("{")
+            for v in values {
+                c.doc(v.doc)
+                c.line("case ${v.id} = ${php_lit(v.wire)};")
+            }
+            c.close("}")
+        },
+        .Union { tag, variants } => {
+            c.line("")
+            c.doc(std.text.join([x.clone() for x in [t.doc.clone(), "One of ${std.text.join([v.type_id.clone() for v in variants], ", ")}."] if !x.is_empty()], "\n"))
+            c.line("abstract readonly class ${t.id}")
+            c.open("{")
+            c.line("public static function read(mixed $$v): self")
+            c.open("{")
+            if !tag.is_empty() {
+                c.open("return match (Json::object($$v)->{${php_lit(tag)}} ?? null) {")
+                for v in variants { c.line("${php_lit(v.wire)} => ${v.type_id}::read($$v),") }
+                c.line("default => throw Json::wrong(${php_lit("a variant of ${t.id}")}, $$v),")
+                c.close("};")
+            } else {
+                for v in variants {
+                    c.open(if v.fields.len() == 0 { "if ($$v === ${php_lit(v.wire)}) {" } else { "if ($$v instanceof \\stdClass && isset($$v->{${php_lit(v.wire)}})) {" })
+                    c.line("return ${v.type_id}::read(${if v.fields.len() == 0 { "$$v" } else { "$$v->{${php_lit(v.wire)}}" }});")
+                    c.close("}")
+                }
+                c.line("throw Json::wrong(${php_lit("a variant of ${t.id}")}, $$v);")
+            }
+            c.close("}")
+            c.line("")
+            c.line("/** @internal */")
+            c.line("abstract public function write(): \\stdClass|string;")
+            c.close("}")
+            for v in variants { php_class(p, mut c, v.type_id, t.id, v.doc, v.fields, tag, v.wire, tag.is_empty()) }
+        },
+    }
+}
+
+priv fn php_pairs(p: Plan, op: PlanOp, place: Place) -> str {
+    let out: Vec<str> = []
+    for a in op.args {
+        if a.place != place { continue }
+        let at = "$$${a.id}"
+        let write = php_write(p, a.ty, at)
+        out.push("[${php_lit(a.wire)}, ${if a.optional && write != at { "$at === null ? null : $write" } else { write }}]")
+    }
+    std.text.join(out, ", ")
+}
+
+priv fn php_method(p: Plan, mut c: Code, op: PlanOp) {
+    let result = if op.reply == "*/*" { "Response" } else { php_type(p, op.reply_ty, false) }
+    let docs: Vec<str> = []
+    for a in op.args { docs.push("@param ${php_doc_type(p, a.ty)}${if a.optional { "|null" } else { "" }} $$${a.id} ${a.doc.replace("\n", " ")}".trim_end()) }
+    if op.reply_ty is .List { .. } | .Dict { .. } { docs.push("@return ${php_doc_type(p, op.reply_ty)}") }
+    for f in op.failures { docs.push("@throws ${f.id} ${f.message.replace("\n", " ")}") }
+    if op.deprecated { docs.push("@deprecated") }
+    c.line("")
+    c.doc(if docs.len() == 0 { op.doc.clone() } else { "${op.doc}\n\n${std.text.join(docs, "\n")}" })
+    let params = ["${php_type(p, a.ty, a.optional)} $$${a.id}${if a.optional { " = null" } else { "" }}" for a in op.args]
+    c.line("public function ${op.id}(${std.text.join(params, ", ")}): $result")
+    c.open("{")
+    let path: Vec<str> = []
+    for part in op.parts {
+        match part {
+            .Text { text } => path.push(php_lit(text)),
+            .Arg { id, rest } => for a in op.args {
+                if a.id == id { path.push("Core::${if rest { "rest" } else { "segment" }}(${php_write(p, a.ty, "$$$id")})") }
+            },
+        }
+    }
+    let call: Vec<str> = [php_lit(op.method), std.text.join(path, " . ")]
+    for (key, place) in [("query", Place.Query), ("headers", Place.Header), ("cookies", Place.Cookie)] {
+        let pairs = php_pairs(p, op, place)
+        if !pairs.is_empty() { call.push("$key: [$pairs]") }
+    }
+    if op.args.find({ a => a.place is .Body }) is .Some(body) {
+        let write = php_write(p, body.ty, "$$${body.id}")
+        call.push(match op.body {
+            "application/json" => "body: Json::write($write)",
+            "application/x-www-form-urlencoded" => "body: Core::form($write)",
+            _ => "body: $$${body.id}",
+        })
+        call.push("media: ${php_lit(op.body)}")
+    }
+    let send = "$$this->core->send(${std.text.join(call, ", ")})"
+    match op.reply {
+        "" => c.line("$send;"),
+        "*/*" => c.line("return $send;"),
+        "text/plain" | "application/octet-stream" => c.line("return $send->body;"),
+        _ => c.line("return $$this->core->json($send, static fn (mixed $$v): ${php_type(p, op.reply_ty, false)} => ${php_read(p, op.reply_ty, "$$v")});"),
+    }
+    c.close("}")
+}
+
+/// One file, `<package>.php`, for PHP 8.4 or later.
+pub fn php(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
+    let p = plan(spec, options, Style { reserved: PHP_RESERVED, types_taken: PHP_TYPES, failure: "Exception", args_taken: "this", fields_taken: "read write this" })
+    let c = Code {}
+    c.line("<?php")
+    c.line("")
+    c.doc(std.text.join([x.clone() for x in [p.banner(), p.description.clone()] if !x.is_empty()], "\n\n"))
+    c.line("")
+    c.line("declare(strict_types=1);")
+    c.line("")
+    c.line("namespace ${hyper.internal.apply_case(p.package, "PascalCase")};")
+    c.block(PHP_RUNTIME)
+    for f in p.failures {
+        c.line("")
+        c.doc(std.text.join([x.clone() for x in ["`${f.code}`: ${f.message}", f.fix.clone()] if !x.is_empty()], " "))
+        c.line("final class ${f.id} extends ApiException")
+        c.open("{")
+        c.close("}")
+    }
+    c.line("")
+    c.line("/** @internal */")
+    c.open("const FAILURES = [")
+    for f in p.failures { c.line("${php_lit(f.code)} => ${f.id}::class,") }
+    c.close("];")
+    for t in p.types { php_declare(p, mut c, t) }
+    for g in p.groups {
+        c.line("")
+        c.line("/** The operations of ${g.name}. */")
+        c.line("final readonly class ${g.type_id}")
+        c.open("{")
+        c.line("/** @internal */")
+        c.line("public function __construct(private Core $$core)")
+        c.open("{")
+        c.close("}")
+        for op in g.ops { php_method(p, mut c, op) }
+        c.close("}")
+    }
+    c.line("")
+    c.doc("Every operation of ${p.title}, grouped by API.")
+    c.line("final readonly class Client")
+    c.open("{")
+    for g in p.groups { c.line("public ${g.type_id} $$${g.id};") }
+    c.line("")
+    c.doc("@param Auth|\\Closure(): Auth $$auth a closure for credentials that change\n@param array<string, string> $$headers\n@param float $$timeout seconds until a request gives up, or 0 for no limit\n@param null|\\Closure(Request): Response $$transport sends the requests in place of curl")
+    c.open("public function __construct(")
+    c.line("string $$baseUrl = ${php_lit(p.base_url)},")
+    c.line("Auth|\\Closure $$auth = new Auth(),")
+    c.line("array $$headers = [],")
+    c.line("float $$timeout = 30.0,")
+    c.line("?\\Closure $$transport = null,")
+    c.close(") {")
+    c.depth += 1
+    c.line("$$core = new Core($$baseUrl, $$auth, $$headers, $$timeout, $$transport ?? Core::curl(...));")
+    for g in p.groups { c.line("$$this->${g.id} = new ${g.type_id}($$core);") }
+    c.close("}")
+    c.close("}")
+    [File { path: "${p.package}.php", text: c.text }]
+}

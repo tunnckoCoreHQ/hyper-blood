@@ -1,0 +1,361 @@
+/// The Ruby client: one file over the standard library.
+namespace hyper.client
+
+priv const RUBY_RESERVED: str = "BEGIN END alias and begin break case class def defined do else elsif end ensure false for if in module next nil not or redo rescue retry return self super then true undef unless until when while yield hash method methods send object_id display freeze frozen dup clone inspect with to_h to_s members tap then extend itself instance_of public_send initialize raise"
+priv const RUBY_TYPES: str = "ApiError Array Auth Client Core Data Error Float Hash Integer Issue Kernel Module Net Object Request Response String URI JSON Struct Symbol Time Timeout Comparable Class"
+
+priv const RUBY_RUNTIME: str = r##"
+  # One broken rule in the input.
+  Issue = Data.define(:path, :code, :message)
+
+  # Every failure that the server answers with. Each code has a subclass.
+  class ApiError < StandardError
+    # @return [Integer]
+    attr_reader :status
+    # @return [String] the stable name of the failure, or "unknown"
+    attr_reader :code
+    # @return [String, nil] what the caller can do about it
+    attr_reader :fix
+    # @return [Array<Issue>]
+    attr_reader :issues
+    # @return [String]
+    attr_reader :body
+
+    def initialize(message, status:, code:, fix: nil, issues: [], body: "")
+      super(message)
+      @status = status
+      @code = code
+      @fix = fix
+      @issues = issues
+      @body = body
+    end
+  end
+
+  # The credentials of the caller. Those that are set go with every request.
+  Auth = Data.define(:bearer, :basic, :api_key, :api_key_header, :cookies) do
+    # @param basic [Array(String, String), nil] the name and the password
+    def initialize(bearer: nil, basic: nil, api_key: nil, api_key_header: "X-API-Key", cookies: {}) = super
+
+    def inspect = "#<Auth>"
+    alias_method :to_s, :inspect
+  end
+
+  # What a transport gets. The timeout is in seconds, or nil for no limit.
+  Request = Data.define(:method, :url, :headers, :body, :timeout)
+
+  # What a transport gives back. The names of the headers are in lower case.
+  Response = Data.define(:status, :headers, :body)
+
+  # The transport over Net::HTTP. It follows no redirect, so the credentials never reach another host.
+  HTTP = lambda do |request|
+    uri = URI(request.url)
+    raise ArgumentError, "the base URL needs http:// or https://" unless uri.is_a?(URI::HTTP)
+
+    wire = Net::HTTPGenericRequest.new(request.method, !request.body.nil?, request.method != "HEAD", uri, request.headers)
+    wire.body = request.body
+    limits = { open_timeout: request.timeout, read_timeout: request.timeout, write_timeout: request.timeout }
+    reply = Net::HTTP.start(uri.hostname, uri.port, use_ssl: uri.scheme == "https", max_retries: 0, **limits) { |http| http.request(wire) }
+    Response.new(status: reply.code.to_i, headers: reply.each_header.to_h, body: reply.body || "")
+  end
+
+  # @api private
+  class Core
+    def initialize(base_url, auth, headers, timeout, transport)
+      @base_url = base_url.sub(%r{/+\z}, "")
+      @auth = auth
+      @headers = headers
+      @timeout = timeout
+      @transport = transport
+    end
+
+    def call(method, path, query: [], headers: [], cookies: [], body: nil, media: nil)
+      auth = @auth.respond_to?(:call) ? @auth.call : @auth
+      sent = @headers.dup
+      sent["Authorization"] = "Basic #{[auth.basic.join(":")].pack("m0")}" if auth.basic
+      sent["Authorization"] = "Bearer #{auth.bearer}" if auth.bearer
+      sent[auth.api_key_header] = auth.api_key if auth.api_key
+      sent["Content-Type"] = media if media
+      headers.each { |name, value| sent[name] = Core.text(value) unless value.nil? }
+      sent.each { |name, value| raise ArgumentError, "the header #{name} has a line break" if value.match?(/[\r\n]/) }
+      jar = auth.cookies.dup
+      cookies.each { |name, value| jar[name] = Core.text(value) unless value.nil? }
+      jar.each do |name, value|
+        raise ArgumentError, "the cookie #{name} has a character that a cookie can't hold" if value.match?(/[\x00-\x20;,"\\\x7f]/)
+      end
+      sent["Cookie"] = jar.map { |name, value| "#{name}=#{value}" }.join("; ") unless jar.empty?
+
+      search = Core.pairs(query)
+      url = "#{@base_url}#{path}#{"?#{search}" unless search.empty?}"
+      reply = @transport.call(Request.new(method:, url:, headers: sent, body:, timeout: @timeout))
+      raise Core.failure(reply) unless (200...400).cover?(reply.status)
+
+      reply
+    end
+
+    # Parses the answer, and gives it to the block.
+    def json(reply)
+      yield JSON.parse(reply.body)
+    rescue JSON::ParserError, KeyError, NoMethodError, TypeError, ArgumentError => e
+      raise ApiError.new("the answer is not what the spec says: #{e.message}", status: reply.status, code: "invalid_response", body: reply.body)
+    end
+
+    def self.failure(reply)
+      problem = begin
+        JSON.parse(reply.body)
+      rescue JSON::ParserError
+        nil
+      end
+      problem = {} unless problem.is_a?(Hash)
+      code = problem["code"] || "unknown"
+      message = problem["detail"] || problem["title"] || "HTTP #{reply.status}"
+      issues = Array(problem["issues"]).grep(Hash).map { |x| Issue.new(path: x["path"], code: x["code"], message: x["message"]) }
+      FAILURES.fetch(code, ApiError).new(message, status: reply.status, code:, fix: problem["fix"], issues:, body: reply.body)
+    end
+
+    # A value outside JSON: a string stays as it is.
+    def self.text(value) = value.is_a?(String) ? value : JSON.generate(value)
+
+    # A list repeats its key.
+    def self.pairs(list)
+      list.flat_map { |name, value| (value.is_a?(Array) ? value : [value]).compact.map { |x| "#{escape(name)}=#{escape(text(x))}" } }.join("&")
+    end
+
+    def self.escape(text) = text.b.gsub(/[^A-Za-z0-9\-._~]/n) { |c| format("%%%02X", c.ord) }
+
+    # One segment of a path. A URL drops "." and "..", so they would reach another operation.
+    def self.segment(value)
+      text = text(value)
+      raise ArgumentError, "a path parameter can't be #{text.inspect}" if ["", ".", ".."].include?(text)
+
+      escape(text)
+    end
+
+    # The rest of a path, which keeps its slashes.
+    def self.rest(value) = value.split("/", -1).then { |parts| parts.empty? ? [""] : parts }.map { |part| segment(part) }.join("/")
+
+    # Leaves out the names whose value is not set.
+    def self.drop(fields, *optional) = fields.reject { |name, value| value.nil? && optional.include?(name) }
+  end
+  private_constant :Core
+"##
+
+/// The type as YARD writes it.
+priv fn ruby_type(p: Plan, ty: hyper.Type) -> str {
+    match ty {
+        .Any => "Object",
+        .Nothing => "void",
+        .Bool => "Boolean",
+        .Int { .. } => "Integer",
+        .Float { .. } => "Float",
+        .Text | .Bytes => "String",
+        .List { item } => "Array<${ruby_type(p, std.Box.get(item))}>",
+        .Dict { value } => "Hash{String => ${ruby_type(p, std.Box.get(value))}}",
+        .Maybe { inner } => "${ruby_type(p, std.Box.get(inner))}, nil",
+        .Ref { name } => if p.is_text(ty) { "String" } else { p.type_id(name) },
+    }
+}
+
+/// The expression between JSON and Ruby for the value `at`. `verb` is `read` or `write`.
+priv fn ruby_turn(p: Plan, ty: hyper.Type, at: str, verb: str, depth: u64) -> str {
+    let x = "x$depth"
+    match ty {
+        .Float { .. } => if verb == "read" { "Float($at)" } else { at.clone() },
+        .List { item } => {
+            let inner = ruby_turn(p, std.Box.get(item), x, verb, depth + 1)
+            if inner == x { at.clone() } else { "$at.map { |$x| $inner }" }
+        },
+        .Dict { value } => {
+            let inner = ruby_turn(p, std.Box.get(value), x, verb, depth + 1)
+            if inner == x { at.clone() } else { "$at.transform_values { |$x| $inner }" }
+        },
+        .Maybe { inner } => {
+            let turned = ruby_turn(p, std.Box.get(inner), at, verb, depth)
+            if turned == at { turned } else { "($at.nil? ? nil : $turned)" }
+        },
+        .Ref { name } => if p.is_text(ty) { at.clone() } else if verb == "read" { "${p.type_id(name)}.read($at)" } else { "$at.write" },
+        _ => at.clone(),
+    }
+}
+
+/// `text` as a Ruby literal, where `#{` starts a value.
+priv fn ruby_lit(text: str) -> str { lit(text).replace("#", "\\#") }
+
+priv fn ruby_doc(mut c: Code, text: str) { if !text.trim().is_empty() { c.lines("# ", "# ", text) } }
+
+/// A value class, with `wrap` around what it writes: `["{ \"Name\" => ", " }"]` for a variant.
+priv fn ruby_class(p: Plan, mut c: Code, id: str, doc: str, fields: Vec<PlanField>, tag: str, name: str, nested: bool) {
+    c.line("")
+    ruby_doc(mut c, doc)
+    for f in fields {
+        c.line("# @!attribute [r] ${f.id}")
+        c.line("#   @return [${ruby_type(p, f.ty)}${if f.optional { ", nil" } else { "" }}] ${f.doc.replace("\n", " ")}".trim_end())
+    }
+    c.open("$id = Data.define(${std.text.join([":${f.id}" for f in fields], ", ")}) do")
+    if fields.any({ f => f.optional }) {
+        c.line("def initialize(${std.text.join([if f.optional { "${f.id}: nil" } else { "${f.id}:" } for f in fields], ", ")}) = super")
+        c.line("")
+    }
+    c.open("def self.read(v)")
+    if fields.len() == 0 { c.line("new") } else {
+        c.open("new(")
+        for f in fields {
+            let at = if f.optional { "v[${ruby_lit(f.wire)}]" } else { "v.fetch(${ruby_lit(f.wire)})" }
+            let read = ruby_turn(p, f.ty, at, "read", 0)
+            c.line("${f.id}: ${if f.optional && read != at { "($at.nil? ? nil : $read)" } else { read }},")
+        }
+        c.close(")")
+    }
+    c.close("end")
+    c.line("")
+    c.open("def write")
+    if nested && fields.len() == 0 { c.line(ruby_lit(name)) } else {
+        c.open("${if nested { "{ ${ruby_lit(name)} => " } else { "" }}Core.drop({")
+        if !tag.is_empty() { c.line("${ruby_lit(tag)} => ${ruby_lit(name)},") }
+        for f in fields {
+            let write = ruby_turn(p, f.ty, f.id, "write", 0)
+            c.line("${ruby_lit(f.wire)} => ${if f.optional && write != f.id { "(${f.id}.nil? ? nil : $write)" } else { write }},")
+        }
+        let may = std.text.join([", ${ruby_lit(f.wire)}" for f in fields if f.optional], "")
+        c.close("}$may)${if nested { " }" } else { "" }}")
+    }
+    c.close("end")
+    c.close("end")
+}
+
+priv fn ruby_declare(p: Plan, mut c: Code, t: PlanType) {
+    match t.shape {
+        .Object { fields } => ruby_class(p, mut c, t.id, t.doc, fields, "", "", false),
+        .Choice { values } => {
+            c.line("")
+            ruby_doc(mut c, t.doc)
+            c.open("module ${t.id}")
+            for v in values {
+                ruby_doc(mut c, v.doc)
+                c.line("${v.id} = ${ruby_lit(v.wire)}")
+            }
+            c.close("end")
+        },
+        .Union { tag, variants } => {
+            for v in variants { ruby_class(p, mut c, v.type_id, v.doc, v.fields, tag, v.wire, tag.is_empty()) }
+            c.line("")
+            ruby_doc(mut c, std.text.join([x.clone() for x in [t.doc.clone(), "One of ${std.text.join([v.type_id.clone() for v in variants], ", ")}."] if !x.is_empty()], "\n"))
+            c.open("module ${t.id}")
+            c.open("def self.read(v)")
+            for v in variants {
+                let name = ruby_lit(v.wire)
+                c.line(
+                    if !tag.is_empty() { "return ${v.type_id}.read(v) if v.fetch(${ruby_lit(tag)}) == $name" }
+                    else if v.fields.len() == 0 { "return ${v.type_id}.new if v == $name" }
+                    else { "return ${v.type_id}.read(v[$name]) if v.is_a?(Hash) && v.key?($name)" },
+                )
+            }
+            c.line("")
+            c.line("raise ArgumentError, \"${t.id} has no such variant: #{v.inspect}\"")
+            c.close("end")
+            c.close("end")
+        },
+    }
+}
+
+priv fn ruby_pairs(op: PlanOp, place: Place) -> str {
+    std.text.join(["[${ruby_lit(a.wire)}, ${a.id}]" for a in op.args if a.place == place], ", ")
+}
+
+priv fn ruby_method(p: Plan, mut c: Code, op: PlanOp) {
+    c.line("")
+    let docs: Vec<str> = []
+    if op.deprecated { docs.push("@deprecated") }
+    for a in op.args { docs.push("@param ${a.id} [${ruby_type(p, a.ty)}${if a.optional { ", nil" } else { "" }}] ${a.doc.replace("\n", " ")}".trim_end()) }
+    docs.push("@return [${if op.reply == "*/*" { "Response" } else { ruby_type(p, op.reply_ty) }}]")
+    for f in op.failures { docs.push("@raise [${f.id}] ${f.message.replace("\n", " ")}") }
+    ruby_doc(mut c, "${op.doc}\n\n${std.text.join(docs, "\n")}")
+    let params = [if a.optional { "${a.id}: nil" } else { a.id.clone() } for a in op.args]
+    c.open(if params.len() == 0 { "def ${op.id}" } else { "def ${op.id}(${std.text.join(params, ", ")})" })
+
+    let path: Vec<str> = []
+    for part in op.parts {
+        match part {
+            .Text { text } => path.push(ruby_lit(text)),
+            .Arg { id, rest } => path.push("Core.${if rest { "rest" } else { "segment" }}($id)"),
+        }
+    }
+    let call: Vec<str> = [ruby_lit(op.method), std.text.join(path, " + ")]
+    for (key, place) in [("query", Place.Query), ("headers", Place.Header), ("cookies", Place.Cookie)] {
+        let pairs = ruby_pairs(op, place)
+        if !pairs.is_empty() { call.push("$key: [$pairs]") }
+    }
+    if op.args.find({ a => a.place is .Body }) is .Some(body) {
+        let write = ruby_turn(p, body.ty, body.id, "write", 0)
+        call.push(match op.body {
+            "application/json" => "body: JSON.generate($write)",
+            "application/x-www-form-urlencoded" => "body: Core.pairs($write)",
+            _ => "body: ${body.id}",
+        })
+        call.push("media: ${ruby_lit(op.body)}")
+    }
+    let send = "@core.call(${std.text.join(call, ", ")})"
+    match op.reply {
+        "" => { c.line(send); c.line("nil") },
+        "*/*" => c.line(send),
+        "text/plain" => c.line("$send.body.dup.force_encoding(Encoding::UTF_8)"),
+        "application/octet-stream" => c.line("$send.body.b"),
+        _ => c.line("@core.json($send) { |v| ${ruby_turn(p, op.reply_ty, "v", "read", 0)} }"),
+    }
+    c.close("end")
+}
+
+/// One file, `<package>.rb`, for Ruby 3.4 or later.
+pub fn ruby(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
+    let p = plan(spec, options, Style {
+        fields: "snake_case", args: "snake_case", methods: "snake_case", values: "SCREAMING_SNAKE_CASE",
+        reserved: RUBY_RESERVED, types_taken: "$RUBY_TYPES HTTP FAILURES",
+    })
+    let c = Code { unit: "  " }
+    c.line("# frozen_string_literal: true")
+    c.line("")
+    c.line("require \"json\"")
+    c.line("require \"net/http\"")
+    c.line("require \"uri\"")
+    c.line("")
+    ruby_doc(mut c, std.text.join([x.clone() for x in [p.banner(), p.description.clone()] if !x.is_empty()], "\n\n"))
+    c.open("module ${hyper.internal.apply_case(p.package, "PascalCase")}")
+    c.line("DEFAULT_BASE_URL = ${ruby_lit(p.base_url)}")
+    c.block(RUBY_RUNTIME)
+    for f in p.failures {
+        c.line("")
+        ruby_doc(mut c, std.text.join([x.clone() for x in ["`${f.code}`: ${f.message}", f.fix.clone()] if !x.is_empty()], " "))
+        c.line("class ${f.id} < ApiError; end")
+    }
+    c.line("")
+    c.open("FAILURES = {")
+    for f in p.failures { c.line("${ruby_lit(f.code)} => ${f.id},") }
+    c.close("}.freeze")
+    c.line("private_constant :FAILURES")
+    for t in p.types { ruby_declare(p, mut c, t) }
+    for g in p.groups {
+        c.line("")
+        c.line("# The operations of ${g.name}.")
+        c.open("class ${g.type_id}")
+        c.line("# @api private")
+        c.open("def initialize(core)")
+        c.line("@core = core")
+        c.close("end")
+        for op in g.ops { ruby_method(p, mut c, op) }
+        c.close("end")
+    }
+    c.line("")
+    c.line("# Every operation of ${p.title}, grouped by API.")
+    c.open("class Client")
+    c.line("attr_reader ${std.text.join([":${g.id}" for g in p.groups], ", ")}")
+    c.line("")
+    c.line("# @param auth [Auth, #call] pass a callable for credentials that change")
+    c.line("# @param timeout [Numeric, nil] seconds until a request gives up, or nil for no limit")
+    c.line("# @param transport [#call] takes a Request and gives a Response")
+    c.open("def initialize(base_url = DEFAULT_BASE_URL, auth: Auth.new, headers: {}, timeout: 30, transport: HTTP)")
+    c.line("core = Core.new(base_url, auth, headers, timeout, transport)")
+    for g in p.groups { c.line("@${g.id} = ${g.type_id}.new(core)") }
+    c.close("end")
+    c.close("end")
+    c.close("end")
+    [File { path: "${p.package}.rb", text: c.text }]
+}
