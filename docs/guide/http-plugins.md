@@ -168,7 +168,7 @@ hyper.ip_filter.Plugin(hyper.ip_filter.Config { allow: .Some(["10.0.0.0/8", "::1
 
 `deny` is read before `allow`. With `allow`, every other address is refused, and an empty list lets nobody in. A rule that is not an exact address or network stops the start.
 
-The address is [`hyper.client_ip`](api.md#the-address-of-the-caller). Without `hyper.SocketPeers` it is unknown, and an unknown address is refused.
+The address is [`hyper.client_ip`](api.md#the-address-of-the-caller). Without `hyper.SocketPeers` or a trusted header the server does not start. An address that stays unknown for one request is refused.
 
 ## Proxy
 

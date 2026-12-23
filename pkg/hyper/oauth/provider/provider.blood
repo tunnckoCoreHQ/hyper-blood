@@ -168,6 +168,11 @@ priv fn add_routes(s: Site, mut b: http.RouterBuilder) fails { http.RouteConflic
 pub layer Provider(move config: Config): hyper.App needs { hyper.App, Parts } fails { hyper.BadConfig } {
     let site: Site = open_site(config)?
 
+    fn spec() -> hyper.Spec {
+        let s = hyper.App.spec()
+        s.needs_address.push("hyper.oauth.provider")
+        s
+    }
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         hyper.App.routes(mut b)?
         add_routes(site, mut b)?

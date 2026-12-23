@@ -73,6 +73,7 @@ pub layer Http: http.App needs { App } {
 
 /// Serves the app on `127.0.0.1` until the process ends. [[run]] has the options and a clean stop.
 pub fn serve(port: u16) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError, http.RouteConflict } {
+    if hyper.internal.address_gap(App.spec(), true) is .Some(why) { fail std.sys.io(.Invalid, why) }
     provide { Http } { http.serve(port)? }
 }
 

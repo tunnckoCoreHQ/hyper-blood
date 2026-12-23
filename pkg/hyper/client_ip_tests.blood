@@ -53,3 +53,17 @@ test "a socket that the server did not accept is never the caller" {
         assert PeerSlot.current() == -1
     }
 }
+
+/// A plugin that guards something by the address.
+layer Guard: App needs { App } {
+    fn spec() -> Spec { let s = App.spec(); s.needs_address.push("guard"); s }
+    ..
+}
+
+test "a server does not start when a plugin would be blind" {
+    provide { WhoAmILive, WhoAmI.App } { assert hyper.internal.address_gap(App.spec(), true) == .None }
+    provide { WhoAmILive, WhoAmI.App, Guard } { assert (hyper.internal.address_gap(App.spec(), true) ?? "").starts_with("guard needs the address") }
+    provide { WhoAmILive, WhoAmI.App, Guard, TrustedProxies(1) } { assert hyper.internal.address_gap(App.spec(), false) == .None }
+    let s = Spec { needs_address: ["guard"], address: .Socket }
+    assert hyper.internal.address_gap(s, true) == .None && (hyper.internal.address_gap(s, false) ?? "").contains("proxy")
+}

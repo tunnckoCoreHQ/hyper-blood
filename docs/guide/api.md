@@ -149,6 +149,8 @@ layer Limit: hyper.App needs { hyper.App } {
 provide { std.sys.Host, std.os.Libc, TodosInMemory, Todos.App, hyper.SocketPeers } { hyper.serve(8080)? }
 ```
 
+A plugin that guards something by the address, such as a rate limit, says so in the spec. The server then refuses to start when nothing tells the address, and the error names the plugin and what to add. A plugin of your own does the same with `s.needs_address.push("my plugin")` in its `spec()`.
+
 Behind a proxy, one more layer after `SocketPeers` says what to believe:
 
 | Layer | When |
@@ -156,7 +158,7 @@ Behind a proxy, one more layer after `SocketPeers` says what to believe:
 | `hyper.TrustedProxies(1)` | One proxy in front of the app appends to `X-Forwarded-For`. Write the number of proxies. |
 | `hyper.TrustedHeader("CF-Connecting-IP")` | An edge always overwrites this header, and nobody reaches the app without it. |
 
-A wrong number of proxies lets a caller pick its own address. The socket gives IPv4 addresses only. On a server that speaks TLS itself, the address stays unknown.
+A wrong number of proxies lets a caller pick its own address. The socket gives IPv4 addresses only. On a server that speaks TLS itself or listens on a Unix socket, the address stays unknown.
 
 `SocketPeers` turns off `io_uring` for the server, because `io_uring` does not pass the socket through a layer.
 

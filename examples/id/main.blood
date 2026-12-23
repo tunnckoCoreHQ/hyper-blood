@@ -95,6 +95,7 @@ pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict, hyper.BadConfig
     let config = hyper.oauth.provider.Config { issuer: ISSUER, scopes: ["openid", "email", "offline_access", "notes"], resources: ["$ISSUER/api"] }
     provide {
         std.sys.Host
+        std.os.Libc
         std.Log.Null
         hyper.store.Memory(64 * 1024 * 1024)
         NotesLive
@@ -105,6 +106,7 @@ pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict, hyper.BadConfig
         hyper.oauth.provider.OwnTokens(ISSUER, "$ISSUER/api")
         hyper.oauth.resource.Guard(hyper.oauth.resource.Config { resource: "$ISSUER/api", authorization_servers: [ISSUER], scopes: ["notes"] })
         hyper.oauth.provider.Provider(config)
+        hyper.SocketPeers
     } {
         std.sys.Stdio.eprintln("$ISSUER/.well-known/openid-configuration")
         hyper.serve(8080)?
