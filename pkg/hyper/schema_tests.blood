@@ -67,3 +67,16 @@ test "a rule of its own runs beside the others, and its matcher is compiled at b
     for _ in 0..100 { assert is_sku("ab-12") }
     assert std.perf.heap_allocs() == before
 }
+
+test "a format reads any text, also one with a character of many bytes in any place" {
+    for (format, good) in [("date-time", "2026-12-23T10:20:30.5+02:00"), ("date", "2026-12-23"), ("email", "ada@example.com"), ("uuid", "01890a5d-ac96-774b-bcce-b302099a8057"), ("uri", "https://example.com/a"), ("hostname", "a.example.com"), ("ipv4", "192.168.10.20")] {
+        assert hyper.internal.matches_format(good, format)
+        for odd in ["é", "日", "🙂"] {
+            for at in 0..good.len() + 1 {
+                assert !hyper.internal.matches_format("${good[0..at]}$odd${good[at..]}", format)
+                let to = std.num.min(at + odd.len(), good.len())
+                assert !hyper.internal.matches_format("${good[0..at]}$odd${good[to..]}", format)
+            }
+        }
+    }
+}
