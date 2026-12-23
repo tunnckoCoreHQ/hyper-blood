@@ -170,7 +170,7 @@ priv fn ap_param(s: std.meta.Schema, op: std.meta.OpSig, p: std.meta.ParamSig, c
         },
     }
     if from is .Raw && !ap_is_bytes(s, p.ty) { fail ds_refuse(p.name, "a raw body has the type `Vec<u8>`") }
-    let rules = DsRules { has: 0, min: 0, max: 0, min_len: 0, max_len: 0, pattern: "", format: "" }
+    let rules = DsRules { has: 0, min: 0, max: 0, min_len: 0, max_len: 0, pattern: "", format: "", own: "" }
     let base = inner
     let refined: Option<ApRefined> = .None
     if std.meta.ty_node(s, inner) is std.meta.TyNode.Named { def, .. } {

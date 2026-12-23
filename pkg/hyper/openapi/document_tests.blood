@@ -149,8 +149,8 @@ test "an operation that needs a caller names the ways to sign in" {
     assert at(d, ["paths", "/v1/things", "get", "security"]) == ""
     assert at(d, ["components", "securitySchemes", "bearer"]) == r#"{"type":"http","scheme":"bearer"}"#
     let two = parsed(Options { schemes: [
-        Scheme { name: "session", proof: .ApiKey { at: .Cookie, name: "sid" } },
-        Scheme { name: "login", proof: .Basic, description: "For people." },
+        hyper.Scheme { name: "session", proof: .ApiKey { at: .Cookie, name: "sid" } },
+        hyper.Scheme { name: "login", proof: .Basic, description: "For people." },
     ] })?
     assert at(two, ["paths", "/v1/things/{id}", "delete", "security"]) == r#"[{"session":[]},{"login":[]}]"#
     assert at(two, ["components", "securitySchemes", "session"]) == r#"{"type":"apiKey","in":"cookie","name":"sid"}"#
@@ -177,4 +177,39 @@ test "names never clash" {
     assert problem_name(defs) == "HyperProblem"
     let empty = hyper.Spec {}
     assert document(empty, Options {}) == r#"{"openapi":"3.1.0","info":{"title":"API","version":"0.0.0"},"paths":{},"components":{"schemas":{}}}"#
+}
+
+layer Described: hyper.App {
+    fn spec() -> hyper.Spec { Everything.spec() }
+    fn routes(mut _b: http.RouterBuilder) fails { http.RouteConflict } {}
+    fn handle(mut _c: hyper.Ctx) -> http.Response { http.Response.empty(204) }
+}
+
+/// An auth plugin that says how to sign in, and that answers 429 in place of an operation.
+layer SignIn: hyper.App needs { hyper.App } {
+    fn spec() -> hyper.Spec {
+        let s = hyper.App.spec()
+        s.add_scheme(hyper.Scheme { name: "login", proof: .Basic })
+        s.add_scheme(hyper.Scheme { name: "login", proof: .OAuth { metadata: "https://a.test/.well-known/oauth-authorization-server", authorize: "https://a.test/go", token: "https://a.test/token", scopes: [("things:read", "Read things.")] } })
+        s.add_failure(hyper.FailureSpec { status: 429, code: "rate_limited", message: "Too many requests." })
+        s.add_failure(hyper.FailureSpec { status: 429, code: "rate_limited", message: "Too many requests." })
+        s
+    }
+    ..
+}
+
+test "a plugin adds its way to sign in and its failure to the document" {
+    provide { Described, SignIn } {
+        let spec = hyper.App.spec()
+        assert spec.schemes.len() == 1
+        for e in spec.endpoints { assert [f.code.clone() for f in e.failures if f.status == 429] == ["rate_limited"] }
+
+        let d = std.json.Value.parse(document(spec, Options {}))?
+        assert at(d, ["paths", "/v1/things/{id}", "delete", "security"]) == r#"[{"login":[]}]"#
+        assert at(d, ["components", "securitySchemes", "login"]) == r#"{"type":"oauth2","x-oauth2-metadata-url":"https://a.test/.well-known/oauth-authorization-server","flows":{"authorizationCode":{"authorizationUrl":"https://a.test/go","tokenUrl":"https://a.test/token","scopes":{"things:read":"Read things."}}}}"#
+        assert at(d, ["paths", "/v1/things/{id}", "delete", "responses", "429", "description"]) == r#""Too many requests.""#
+
+        let own = std.json.Value.parse(document(spec, Options { schemes: [hyper.Scheme { name: "key", proof: .ApiKey { at: .Header, name: "X-Api-Key" } }] }))?
+        assert at(own, ["paths", "/v1/things/{id}", "delete", "security"]) == r#"[{"key":[]}]"#
+    }
 }

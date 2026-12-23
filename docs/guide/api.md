@@ -69,7 +69,7 @@ const SKU: Option<regex.Matcher> = sku()
 fn sku() -> Option<regex.Matcher> { (try regex.Matcher.compile("^[a-z]+-[0-9]{2,4}$", regex.CompileOptions {})).ok() }
 ```
 
-A `pattern` that is no regular expression stops the build. The outputs describe `pattern`, and they do not know a function.
+A `pattern` that is no regular expression stops the build. The outputs describe `pattern`. They cannot run a function, so they show its `message` in the description of the field.
 
 Input that breaks a rule gets `400` with the code `validation_failed`. It lists every issue at once, 100 at most, and each one names its place:
 
@@ -122,6 +122,22 @@ layer Timing: hyper.App needs { hyper.App } {
 ```
 
 A plugin reads free keys of an operation, such as `@hyper.meta(cache: 60)`, with `Endpoint.meta_of`.
+
+A plugin that answers by itself, such as with `429`, adds that failure to the operations in its `spec()`, so that every output shows it. An auth plugin adds how callers sign in:
+
+```rust
+layer Limit: hyper.App needs { hyper.App } {
+    fn spec() -> hyper.Spec {
+        let s = hyper.App.spec()
+        s.add_failure(hyper.FailureSpec { status: 429, code: "rate_limited", message: "Too many requests." })
+        s.add_scheme(hyper.Scheme { name: "key", proof: .ApiKey { at: .Header, name: "X-Api-Key" } })
+        s
+    }
+    ..
+}
+```
+
+`Endpoint.add_failure` adds it to one operation, for a plugin that guards only some of them.
 
 ## The address of the caller
 

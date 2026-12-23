@@ -21,7 +21,7 @@ The plugin describes the APIs inside it, so put it after every `App` and `Mount`
 | --- | --- | --- |
 | `version` | `.V3_1` | OpenAPI 3.1, or 3.2 with `.V3_2` |
 | `servers` | None | The addresses of the API: `[hyper.openapi.Server { url: "https://api.example.com" }]` |
-| `schemes` | A bearer token | The ways to sign in |
+| `schemes` | What the auth plugins say, else a bearer token | The ways to sign in |
 | `json_path` | `/openapi.json` | Where the document is |
 | `docs_path` | `/docs` | Where the page is, or `""` for no page |
 
@@ -29,16 +29,16 @@ The title, the version and the description come from `@hyper.api(..)`.
 
 ### Ways to sign in
 
-The definition says which operations need a caller, and not how the caller signs in. Name the ways that your auth plugins accept. Each of them opens an operation with `auth` or `scopes`:
+The definition says which operations need a caller, and not how the caller signs in. An auth plugin adds its way to the spec, so the document has it without an option. The option `schemes` takes its place. Each way opens an operation with `auth` or `scopes`:
 
 ```rust
 hyper.openapi.Options { schemes: [
-    hyper.openapi.Scheme { name: "token", proof: .Bearer { format: "JWT" } },
-    hyper.openapi.Scheme { name: "session", proof: .ApiKey { at: .Cookie, name: "sid" } },
+    hyper.Scheme { name: "token", proof: .Bearer { format: "JWT" } },
+    hyper.Scheme { name: "session", proof: .ApiKey { at: .Cookie, name: "sid" } },
 ] }
 ```
 
-The other ways are `.Basic` and `.OpenId { url: ".." }`. There is none for the flows of OAuth 2.
+The other ways are `.Basic`, `.OpenId { url: ".." }` and `.OAuth { metadata: "..", authorize: "..", token: "..", scopes: [("todos:read", "Read todos.")] }`. OpenAPI 3.1 has no field for the metadata URL of OAuth 2, so it is under `x-oauth2-metadata-url` there, and under `oauth2MetadataUrl` in 3.2.
 
 ## What is in the document
 

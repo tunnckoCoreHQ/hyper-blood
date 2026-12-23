@@ -93,6 +93,31 @@ pub fn Endpoint.is_read_only(e: Endpoint) -> bool {
     match e.method { .Get | .Head | .Options | .Query => true, _ => false }
 }
 
+/// How a caller proves who it is.
+@derive(Eq, Show)
+pub enum Proof {
+    /// `Authorization: Bearer <token>`. `format` is a hint for people, such as `JWT`, or `""`.
+    Bearer { format: str },
+    Basic,
+    /// A key in a header, a query key or a cookie: `.ApiKey { at: .Header, name: "X-Api-Key" }`.
+    ApiKey { at: Where, name: str },
+    /// The URL of the OpenID Connect discovery document.
+    OpenId { url: str },
+    /// OAuth 2. `metadata` is the URL of the metadata of the authorization server (RFC 8414), or
+    /// `""`. `authorize` and `token` are its two endpoints, or `""` when only the metadata names
+    /// them. Each scope has its name and what it allows.
+    OAuth { metadata: str, authorize: str = "", token: str = "", scopes: Vec<(str, str)> = [] },
+}
+
+/// One way to sign in. An auth plugin adds its own with [[Spec.add_scheme]].
+@derive(Eq, Show)
+pub struct Scheme {
+    /// The name in the outputs: letters, digits, `.`, `-` and `_`.
+    pub name: str,
+    pub proof: Proof,
+    pub description: str = "",
+}
+
 @derive(Eq, Show)
 pub struct Spec {
     pub title: str = "",
@@ -100,6 +125,24 @@ pub struct Spec {
     pub description: str = "",
     pub endpoints: Vec<Endpoint> = [],
     pub defs: Defs = Defs {},
+    /// The ways to sign in. An operation that needs a caller accepts each of them.
+    pub schemes: Vec<Scheme> = [],
+}
+
+/// Adds a way to sign in. One with the same name takes the place of the old one.
+pub fn Spec.add_scheme(mut s: Spec, scheme: Scheme) {
+    s.schemes = [x.clone() for x in s.schemes if x.name != scheme.name]
+    s.schemes.push(scheme.clone())
+}
+
+/// Adds a failure to every operation, for a plugin that answers in place of the operations.
+pub fn Spec.add_failure(mut s: Spec, failure: FailureSpec) {
+    for e in mut s.endpoints { e.add_failure(failure) }
+}
+
+/// Adds a failure to one operation, unless it is there.
+pub fn Endpoint.add_failure(mut e: Endpoint, failure: FailureSpec) {
+    if !e.failures.any({ f => f.status == failure.status && f.code == failure.code }) { e.failures.push(failure.clone()) }
 }
 
 pub fn Spec.find(s: Spec, id: str) -> Option<Endpoint> {

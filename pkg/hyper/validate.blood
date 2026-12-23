@@ -126,7 +126,7 @@ priv fn va_tagged(value: std.json.Value, tag: str, variants: Vec<Variant>, defs:
     if !value.is_object() { va_wrong(at, "an object", mut out); return }
     let name: Option<str> = match value.get_view(tag) { .Some(x) => x.as_str(), .None => .None }
     for v in variants {
-        if name == .Some(v.name.clone()) { va_fields(value, v.fields, false, tag, defs, mut at, mut out); return }
+        if name == .Some(v.name.clone()) { va_fields(value, v.fields, v.closed, tag, defs, mut at, mut out); return }
     }
     hyper.internal.enter(mut at, tag)
     if value.get_view(tag).is_none() { out.push(issue(at, "missing", "is required")) } else { va_choice(at, variants, mut out) }
@@ -144,7 +144,7 @@ priv fn va_wrapped(value: std.json.Value, variants: Vec<Variant>, defs: Defs, mu
     for v in variants {
         if v.name == keys[0] {
             hyper.internal.enter(mut at, keys[0])
-            va_fields(values[0], v.fields, false, "", defs, mut at, mut out)
+            va_fields(values[0], v.fields, v.closed, "", defs, mut at, mut out)
             hyper.internal.leave(mut at)
             return
         }

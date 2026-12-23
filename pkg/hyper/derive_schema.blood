@@ -115,7 +115,7 @@ priv struct DsUses {
 }
 
 /// The four optional limits of one field, folded with the bounds a refined type states.
-priv struct DsRules { has: u64, min: i64, max: i64, min_len: u64, max_len: u64, pattern: str, format: str }
+priv struct DsRules { has: u64, min: i64, max: i64, min_len: u64, max_len: u64, pattern: str, format: str, own: str }
 
 priv fn ds_num(text: str) -> Option<i64> { (try std.num.parse_i64(text.trim())).ok() }
 
@@ -145,7 +145,7 @@ priv fn ds_read_rule(rule: str, mut r: DsRules) {
 }
 
 priv fn ds_rules(f: std.meta.Field) -> DsRules fails { std.meta.Refused } {
-    let r = DsRules { has: 0, min: 0, max: 0, min_len: 0, max_len: 0, pattern: "", format: "" }
+    let r = DsRules { has: 0, min: 0, max: 0, min_len: 0, max_len: 0, pattern: "", format: "", own: "" }
     if f.refined is .Some(rf) { ds_read_rule(rf.rule, mut r) }
     if std.meta.has_attr(f.attrs, "min")? { r.min = std.meta.attr_int(f.attrs, "min", 0)?; r.has = r.has | 1 }
     if std.meta.has_attr(f.attrs, "max")? { r.max = std.meta.attr_int(f.attrs, "max", 0)?; r.has = r.has | 2 }
@@ -156,14 +156,15 @@ priv fn ds_rules(f: std.meta.Field) -> DsRules fails { std.meta.Refused } {
         fail ds_refuse(f.name, "`${r.pattern}` is not a regular expression that Blood reads")
     }
     r.format = std.meta.attr_str(f.attrs, "format", "")?
+    if std.meta.attr_fn(f.attrs, "valid")?.is_some() { r.own = std.meta.attr_str(f.attrs, "message", "is not valid")? }
     r
 }
 
 priv fn ds_rules_expr(mut b: std.meta.Builder, u: DsUses, r: DsRules) -> std.meta.Expr {
     let (has, min, max) = (std.meta.u64_lit(mut b, r.has), std.meta.push_expr(mut b, .Lit { lit: .I64 { value: r.min } }), std.meta.push_expr(mut b, .Lit { lit: .I64 { value: r.max } }))
     let (lo, hi) = (std.meta.u64_lit(mut b, r.min_len), std.meta.u64_lit(mut b, r.max_len))
-    let (pat, form) = (std.meta.str_lit(mut b, r.pattern), std.meta.str_lit(mut b, r.format))
-    quote { $(u.rules)($has, $min, $max, $lo, $hi, $pat, $form) }
+    let (pat, form, own) = (std.meta.str_lit(mut b, r.pattern), std.meta.str_lit(mut b, r.format), std.meta.str_lit(mut b, r.own))
+    quote { $(u.rules)($has, $min, $max, $lo, $hi, $pat, $form, $own) }
 }
 
 /// The type a field is described by: the base of a refined type.
@@ -235,6 +236,7 @@ priv fn ds_check_step(s: std.meta.Schema, mut b: std.meta.Builder, u: DsUses, f:
     let at = std.meta.param(mut b, 2)
     let out = std.meta.param(mut b, 3)
     let name = std.meta.str_lit(mut b, ds_wire(f, case)?)
+    r.own = ""
     let rules = ds_rules_expr(mut b, u, r)
     let ty = f.ty
     let steps: Vec<std.meta.Expr> = [quote { $(u.schema).check::<$(ty)>($value, $rules, mut $at, mut $out) }]
@@ -337,7 +339,8 @@ priv fn ds_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
                 let vdoc = std.meta.str_lit(mut b, v.doc.trim())
                 let fs = std.meta.local(mut b, "hy_fs")
                 let new_fs = quote { hyper.internal.fields() }
-                let body = quote { ..$inner; hyper.internal.add_variant(mut $vs, $vname, $vdoc, move $fs) }
+                let shut = std.meta.bool_lit(mut b, closed)
+                let body = quote { ..$inner; hyper.internal.add_variant(mut $vs, $vname, $vdoc, move $fs, $shut) }
                 steps.push(std.meta.let_expr(mut b, "hy_fs", fields_ty, new_fs, body))
             }
             let t = std.meta.str_lit(mut b, tag)

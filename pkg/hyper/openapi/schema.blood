@@ -56,8 +56,15 @@ pub fn ruled_schema(ty: hyper.Type, rules: hyper.Rules, defs: hyper.Defs, ref_pr
 pub fn field_schema(f: hyper.Field, defs: hyper.Defs, ref_prefix: str) -> std.json.Value {
     let m = Members.new()
     put_type(mut m, f.ty, f.rules, defs, ref_prefix)
-    put_notes(mut m, f.doc, f.default_json, f.example)
+    put_notes(mut m, with_own_rule(f.doc, f.rules), f.default_json, f.example)
     m.finish()
+}
+
+/// JSON Schema has no word for a rule that is a function, so the description says it.
+priv fn with_own_rule(doc: str, rules: hyper.Rules) -> str {
+    if rules.own.is_empty() { return doc.clone() }
+    let rule = if rules.own == "is not valid" { "The server checks one more rule." } else { "Rule: ${rules.own}." }
+    if doc.is_empty() { rule } else { "$doc\n\n$rule" }
 }
 
 /// The JSON Schema of an object with `fields`. A `closed` object refuses every other key.
@@ -248,12 +255,12 @@ priv fn variant_schema(v: hyper.Variant, tag: str, defs: hyper.Defs, ref_prefix:
     m.text("title", v.name)
     m.text_if("description", v.doc)
     if !tag.is_empty() {
-        put_object(mut m, tag, v.name, v.fields, false, defs, ref_prefix)
+        put_object(mut m, tag, v.name, v.fields, v.closed, defs, ref_prefix)
     } else if v.fields.is_empty() {
         m.text("const", v.name)
     } else {
         let props = Members.new()
-        props.put(v.name, object_schema(v.fields, false, defs, ref_prefix))
+        props.put(v.name, object_schema(v.fields, v.closed, defs, ref_prefix))
         m.text("type", "object")
         m.put("properties", props.finish())
         m.put("required", texts([v.name.clone()]))

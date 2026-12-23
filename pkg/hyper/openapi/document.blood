@@ -6,30 +6,11 @@ pub enum Version { V3_1, V3_2 }
 
 pub struct Server { pub url: str, pub description: str = "" }
 
-/// How a caller proves who it is.
-@derive(Eq, Show)
-pub enum Proof {
-    /// `Authorization: Bearer <token>`. `format` is a hint for people, such as `JWT`, or `""`.
-    Bearer { format: str },
-    Basic,
-    /// A key in a header, a query key or a cookie: `.ApiKey { at: .Header, name: "X-Api-Key" }`.
-    ApiKey { at: hyper.Where, name: str },
-    /// The URL of the OpenID Connect discovery document.
-    OpenId { url: str },
-}
-
-pub struct Scheme {
-    /// The name in the document: letters, digits, `.`, `-` and `_`.
-    pub name: str,
-    pub proof: Proof,
-    pub description: str = "",
-}
-
 pub struct Options {
     pub version: Version = .V3_1,
     pub servers: Vec<Server> = [],
-    /// The ways to sign in. An operation that needs a caller accepts each of them.
-    pub schemes: Vec<Scheme> = [Scheme { name: "bearer", proof: .Bearer { format: "" } }],
+    /// The ways to sign in, in place of the ones in the spec. Without both, it is a bearer token.
+    pub schemes: Vec<hyper.Scheme> = [],
     /// Where [[Serve]] puts the document.
     pub json_path: str = "/openapi.json",
     /// Where [[Serve]] puts the docs page, or `""` for no page.
@@ -47,12 +28,20 @@ priv struct PathItem {
     operations: Members,
 }
 
+/// The ways to sign in: the option, else what the auth plugins say, else a bearer token.
+priv fn schemes_of(spec: hyper.Spec, options: Options) -> Vec<hyper.Scheme> {
+    if !options.schemes.is_empty() { return options.schemes.clone() }
+    if !spec.schemes.is_empty() { return spec.schemes.clone() }
+    [hyper.Scheme { name: "bearer", proof: .Bearer { format: "" } }]
+}
+
 /// The OpenAPI document of `spec` as JSON. A hidden operation, and a type that only a hidden
 /// operation uses, are not in it.
 pub fn document(spec: hyper.Spec, options: Options) -> str {
     let shown: Vec<hyper.Endpoint> = [e.clone() for e in spec.endpoints if !e.hidden]
     let problem = problem_name(spec.defs)
     let defs = with_problem(spec.defs, problem)
+    let schemes = schemes_of(spec, options)
 
     let paths: Vec<PathItem> = []
     let ids: Vec<str> = []
@@ -70,7 +59,7 @@ pub fn document(spec: hyper.Spec, options: Options) -> str {
         for i in 0..paths.len() { if paths[i].shape == shape { at = i } }
         if at == paths.len() { paths.push(PathItem { shape, path, names: names.clone(), operations: Members.new() }) }
 
-        let operation = operation_of(e, id, names, paths[at].names, defs, problem, options)
+        let operation = operation_of(e, id, names, paths[at].names, defs, problem, schemes)
         paths[at].operations.put(method_key(e.method, options.version), operation)
     }
 
@@ -86,7 +75,7 @@ pub fn document(spec: hyper.Spec, options: Options) -> str {
         items.put(path, operations.finish())
     }
     doc.put("paths", items.finish())
-    doc.put("components", components_of(shown, defs, problem, if locked { options.schemes.clone() } else { [] }))
+    doc.put("components", components_of(shown, defs, problem, if locked { schemes } else { [] }, options.version))
     std.json.encode(doc.finish())
 }
 
@@ -153,7 +142,7 @@ priv fn path_shape(path: str) -> str {
 
 /// `names` are the path parameters of this operation, and `shared` are the names that the path in
 /// the document uses at the same places.
-priv fn operation_of(e: hyper.Endpoint, id: str, names: Vec<str>, shared: Vec<str>, defs: hyper.Defs, problem: str, options: Options) -> std.json.Value {
+priv fn operation_of(e: hyper.Endpoint, id: str, names: Vec<str>, shared: Vec<str>, defs: hyper.Defs, problem: str, schemes: Vec<hyper.Scheme>) -> std.json.Value {
     let params: Vec<std.json.Value> = []
     for i in 0..names.len() {
         let declared = e.params.find({ p => p.at is .Path && p.wire == names[i] })
@@ -176,9 +165,9 @@ priv fn operation_of(e: hyper.Endpoint, id: str, names: Vec<str>, shared: Vec<st
         m.put("requestBody", body.finish())
     }
     m.put("responses", responses_of(e, problem, defs))
-    if e.auth && !options.schemes.is_empty() {
+    if e.auth {
         let ways: Vec<std.json.Value> = []
-        for s in options.schemes {
+        for s in schemes {
             let way = Members.new()
             way.put(s.name, texts(e.scopes))
             ways.push(way.finish())
@@ -286,7 +275,7 @@ priv fn failure_of(failures: Vec<hyper.FailureSpec>, problem: str, headless: boo
     m.finish()
 }
 
-priv fn components_of(shown: Vec<hyper.Endpoint>, defs: hyper.Defs, problem: str, schemes: Vec<Scheme>) -> std.json.Value {
+priv fn components_of(shown: Vec<hyper.Endpoint>, defs: hyper.Defs, problem: str, schemes: Vec<hyper.Scheme>, version: Version) -> std.json.Value {
     let types: Vec<hyper.Type> = []
     for e in shown {
         for p in e.params { types.push(p.ty.clone()) }
@@ -301,13 +290,13 @@ priv fn components_of(shown: Vec<hyper.Endpoint>, defs: hyper.Defs, problem: str
     m.put("schemas", schemas.finish())
     if !schemes.is_empty() {
         let out = Members.new()
-        for s in schemes { out.put(s.name, scheme_of(s)) }
+        for s in schemes { out.put(s.name, scheme_of(s, version)) }
         m.put("securitySchemes", out.finish())
     }
     m.finish()
 }
 
-priv fn scheme_of(s: Scheme) -> std.json.Value {
+priv fn scheme_of(s: hyper.Scheme, version: Version) -> std.json.Value {
     let m = Members.new()
     match s.proof {
         .Bearer { format } => {
@@ -327,6 +316,21 @@ priv fn scheme_of(s: Scheme) -> std.json.Value {
         .OpenId { url } => {
             m.text("type", "openIdConnect")
             m.text("openIdConnectUrl", url)
+        },
+        .OAuth { metadata, authorize, token, scopes } => {
+            m.text("type", "oauth2")
+            m.text_if(if version is .V3_2 { "oauth2MetadataUrl" } else { "x-oauth2-metadata-url" }, metadata)
+            let flows = Members.new()
+            if !authorize.is_empty() && !token.is_empty() {
+                let flow = Members.new()
+                flow.text("authorizationUrl", authorize)
+                flow.text("tokenUrl", token)
+                let names = Members.new()
+                for (name, about) in scopes { names.text(name, about) }
+                flow.put("scopes", names.finish())
+                flows.put("authorizationCode", flow.finish())
+            }
+            m.put("flows", flows.finish())
         },
     }
     m.text_if("description", s.description)
