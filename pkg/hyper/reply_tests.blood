@@ -1,7 +1,7 @@
 namespace hyper
 
 @derive(Api)
-service Replies {
+shareable service Replies {
     @hyper.get(path: "/items") fn list() -> str
     @hyper.post(path: "/items") fn add() -> str
     @hyper.put(path: "/items/{id}") fn change(id: u64) -> str

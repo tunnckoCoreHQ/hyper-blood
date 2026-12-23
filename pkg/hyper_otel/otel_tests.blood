@@ -1,7 +1,7 @@
 namespace hyper_otel
 
 @derive(hyper.Api)
-priv service Shop {
+priv shareable service Shop {
     @hyper.get(path: "/items/{id}")
     fn get(mut c: hyper.Ctx, id: u64) -> http.Response
 }

@@ -1,7 +1,7 @@
 namespace hyper.etag
 
 @derive(hyper.Api)
-priv service Data {
+priv shareable service Data {
     @hyper.get(path: "/data")
     fn data(mut c: hyper.Ctx) -> http.Response
     @hyper.post(path: "/data")

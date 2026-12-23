@@ -9,7 +9,7 @@ An operation takes the connection with `hyper.upgrade`. The service `hyper.Socke
 
 ```rust
 @derive(hyper.Api)
-pub service Chat {
+pub shareable service Chat {
     @hyper.get(path: "/chat/{room}", stream: true, auth: true)
     fn chat(mut c: hyper.Ctx, room: str) -> http.Response
 }

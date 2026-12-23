@@ -1,7 +1,7 @@
 namespace hyper.ip_filter
 
 @derive(hyper.Api)
-priv service Hi {
+priv shareable service Hi {
     @hyper.get(path: "/")
     fn hi() -> str
 }

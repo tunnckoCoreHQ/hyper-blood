@@ -26,7 +26,7 @@ enum OrderError {
 
 @derive(hyper.Api)
 @hyper.api(prefix: "/v1", title: "My Orders")
-service Orders {
+shareable service Orders {
     @hyper.get(path: "/orders/{id}/files/*rest")
     fn file(limit: Option<u32>, id: u64, rest: str, q: str) -> Order fails { OrderError }
     @hyper.post(path: "/orders")

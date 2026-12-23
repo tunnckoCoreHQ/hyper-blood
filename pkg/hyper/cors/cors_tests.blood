@@ -9,7 +9,7 @@ priv enum DoorError {
 }
 
 @derive(hyper.Api)
-priv service Door {
+priv shareable service Door {
     @hyper.get(path: "/ok")
     fn ok() -> str
     @hyper.get(path: "/denied")

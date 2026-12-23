@@ -1,7 +1,7 @@
 /// The keys that sign the tokens.
 namespace hyper.oauth.provider
 
-pub service Keys {
+pub shareable service Keys {
     /// The algorithms that sign, the one for access tokens first.
     fn algs() -> Vec<str>
     /// Signs with the key of `alg`, or with the first one for `""`.
@@ -27,10 +27,19 @@ priv fn load_signer(jwk: str) -> hyper.jose.Signer fails { hyper.BadConfig } {
     }
 }
 
+/// The private keys are not made for two threads at once, so one signature waits for the other.
+priv fn lock_signers(jwks: Vec<str>) -> std.sync.Shared<std.sync.Mutex<Vec<hyper.jose.Signer>>> fails { hyper.BadConfig } { std.sync.Shared.new_mutex(load_signers(jwks)?) }
+
+priv fn free_signers(move all: std.sync.Shared<std.sync.Mutex<Vec<hyper.jose.Signer>>>) { std.sync.Shared.release_mutex_with(move all, { move s => wipe_signers(move s) }) }
+
 priv fn wipe_signers(move all: Vec<hyper.jose.Signer>) { all.drain_with({ move s => hyper.jose.Signer.wipe(move s) }) }
 
 /// The public keys of the signers, and the ones of `published`.
-priv fn all_keys(signers: Vec<hyper.jose.Signer>, published: str) -> hyper.jose.KeySet fails { hyper.BadConfig } {
+priv fn all_keys(locked: std.sync.Shared<std.sync.Mutex<Vec<hyper.jose.Signer>>>, published: str) -> hyper.jose.KeySet fails { hyper.BadConfig } {
+    std.sync.Shared.with_mutex(locked, { all => key_set(all, published)? })
+}
+
+priv fn key_set(signers: Vec<hyper.jose.Signer>, published: str) -> hyper.jose.KeySet fails { hyper.BadConfig } {
     if signers.len() == 0 { bad_config("there is no signing key")? }
     let set = try { if published.is_empty() { hyper.jose.KeySet.new() } else { hyper.jose.KeySet.parse(published)? } } catch {
         _ => fail hyper.BadConfig { plugin: "oauth.provider", reason: "`published` is not a JWKS document" },
@@ -61,12 +70,12 @@ priv fn sign_with(signers: Vec<hyper.jose.Signer>, claims: str, typ: str, alg: s
 /// To change a key without a failure at the clients: put the new one in `published`, then swap the
 /// two, and drop the old one when its last token has expired.
 pub layer Keys.Live(signing: Vec<str>, published: str): Keys needs { std.sys.Clock } fails { hyper.BadConfig } {
-    let signers: Vec<hyper.jose.Signer> = load_signers(signing)?
-    defer wipe_signers(move signers)
+    let signers: std.sync.Shared<std.sync.Mutex<Vec<hyper.jose.Signer>>> = lock_signers(signing)?
+    defer free_signers(move signers)
     let set: hyper.jose.KeySet = all_keys(signers, published)?
 
-    fn algs() -> Vec<str> { alg_names(signers) }
-    fn sign(claims: str, typ: str, alg: str) -> str fails { hyper.jose.Error } { sign_with(signers, claims, typ, alg)? }
+    fn algs() -> Vec<str> { std.sync.Shared.with_mutex(signers, { all => alg_names(all) }) }
+    fn sign(claims: str, typ: str, alg: str) -> str fails { hyper.jose.Error } { std.sync.Shared.with_mutex(signers, { all => sign_with(all, claims, typ, alg)? }) }
     fn verify(token: str, want: hyper.jose.Expect) -> hyper.jose.Claims fails { hyper.jose.Error } {
         set.verify_jwt(token, want, hyper.jose.now())?
     }

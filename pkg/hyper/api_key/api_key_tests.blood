@@ -1,7 +1,7 @@
 namespace hyper.api_key
 
 @derive(hyper.Api)
-service Vault {
+shareable service Vault {
     @hyper.get(path: "/open")
     fn open(who: Option<hyper.Principal>) -> str
     @hyper.get(path: "/me", auth: true)

@@ -11,7 +11,7 @@ enum OrderError {
 
 @derive(hyper.Api)
 @hyper.api(prefix: "/v1", title: "Orders", version: "2.0.0", description: "Orders of a shop.")
-service Orders {
+shareable service Orders {
     /// One order.
     @hyper.get(path: "/orders/{id}", tool: true)
     @hyper.docs(id: "The id of the order.")
@@ -323,7 +323,7 @@ test "no bytes break the server" (seed: u64) {
 }
 
 @derive(hyper.Api)
-service Ip { @hyper.get(path: "/ip", tool: true) fn ip(mut c: hyper.Ctx) -> http.Response }
+shareable service Ip { @hyper.get(path: "/ip", tool: true) fn ip(mut c: hyper.Ctx) -> http.Response }
 layer IpLive: Ip { fn ip(mut c: hyper.Ctx) -> http.Response { http.Response.text(200, hyper.client_ip(c)) } }
 
 layer FromSocket(ip: str): hyper.App needs { hyper.App } {

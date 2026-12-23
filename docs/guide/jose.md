@@ -28,12 +28,23 @@ let token = hyper.jose.sign(signer, r#"{"iss":"https://id.example","aud":"api","
 
 A `Signer` is linear. A program that does not wipe it does not compile. Keep one signer for as long as the program signs, because an RSA key proves its primes when it loads, and that is slow.
 
-A layer holds a signer like this:
+Two threads cannot use one signer at the same time. A server runs operations on [several threads](server.md#slow-operations), so a layer holds the signer in a mutex:
 
 ```rust
-layer Tokens.Live(move signer: hyper.jose.Signer): Tokens {
-    defer hyper.jose.Signer.wipe(move signer)
-    fn issue(claims: str) -> str fails { hyper.jose.Error } { hyper.jose.sign(signer, claims)? }
+layer Tokens.Live(jwk: str): Tokens fails { hyper.jose.Error } {
+    let signer: std.sync.Shared<std.sync.Mutex<hyper.jose.Signer>> = lock_signer(jwk)?
+    defer free_signer(move signer)
+    fn issue(claims: str) -> str fails { hyper.jose.Error } {
+        std.sync.Shared.with_mutex(signer, { s => hyper.jose.sign(s, claims)? })
+    }
+}
+
+fn lock_signer(jwk: str) -> std.sync.Shared<std.sync.Mutex<hyper.jose.Signer>> fails { hyper.jose.Error } {
+    std.sync.Shared.new_mutex(hyper.jose.Signer.from_jwk(jwk)?)
+}
+
+fn free_signer(move signer: std.sync.Shared<std.sync.Mutex<hyper.jose.Signer>>) {
+    std.sync.Shared.release_mutex_with(move signer, { move s => hyper.jose.Signer.wipe(move s) })
 }
 ```
 

@@ -50,10 +50,12 @@ pub fn Ctx.get(c: Ctx, key: str) -> Option<str> { c.vars.lookup(key) }
 /// An application. `@derive(hyper.Api)` writes the first layer, and a plugin is a layer that
 /// wraps it: `layer Timing: hyper.App needs { hyper.App } { fn handle(..) .. { .. } .. }`. Its last
 /// `..` passes on every function that it does not write.
-pub service App {
+pub shareable service App {
     fn spec() -> Spec
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict }
     fn handle(mut c: Ctx) -> http.Response
+    /// The address of the socket that the server read last, or `""`. Only the thread of the server asks.
+    fn peer() -> str { "" }
 }
 
 /// Runs a [[App]] on `pkg/http`.
@@ -63,6 +65,7 @@ pub layer Http: http.App needs { App } {
         let wire = req.wire()
         let owned = std.mem.replace(mut req, http.Request.from_wire(wire, std.bytes.Bytes.new()))
         let c = Ctx.new(move owned)
+        c.peer = App.peer()
         let answer = hyper.internal.answer(mut c)
         if c.live is .Socket { .. } && answer.status == 101 { answer = problem(501, "no_websockets", "This server does not run WebSockets.") }
         let Ctx { req: back, .. } = move c

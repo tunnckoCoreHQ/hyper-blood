@@ -7,7 +7,7 @@ enum HiError {
 }
 
 @derive(hyper.Api)
-service Hi {
+shareable service Hi {
     /// Says hi.
     @hyper.get(path: "/hi/{name}", tags: "greet")
     fn say(name: str) -> str fails { HiError }

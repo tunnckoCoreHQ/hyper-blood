@@ -3,7 +3,7 @@ namespace hyper.openapi
 /// An API that uses every part of a definition.
 @derive(hyper.Api)
 @hyper.api(prefix: "/v1", title: "Everything", version: "2.0.0", description: "All of it.", tags: "all")
-service Everything {
+shareable service Everything {
     /// One thing.
     ///
     /// With all of its parts.

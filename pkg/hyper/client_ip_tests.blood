@@ -1,7 +1,7 @@
 namespace hyper
 
 @derive(Api)
-service WhoAmI {
+shareable service WhoAmI {
     @hyper.get(path: "/ip")
     fn ip(c: Ctx) -> str
 }

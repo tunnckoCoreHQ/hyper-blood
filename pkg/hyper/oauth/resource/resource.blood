@@ -30,7 +30,7 @@ pub enum Refused {
 }
 
 /// Decides who sent a token. [[Tokens.Jwt]] reads the token, and [[Tokens.Introspect]] asks the provider.
-pub service Tokens {
+pub shareable service Tokens {
     fn check(token: str) -> hyper.Principal fails { Refused }
 }
 
@@ -170,7 +170,7 @@ pub layer Guard(move config: Config): hyper.App needs { hyper.App, Tokens } fail
     }
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         hyper.App.routes(mut b)?
-        b.add(.Get, ready.path, metadata_route())?
+        b.add(.Get, ready.path, metadata_route(), hyper.worker_route())?
     }
     fn handle(mut c: hyper.Ctx) -> http.Response {
         if c.route() == metadata_route() { return described(ready) }

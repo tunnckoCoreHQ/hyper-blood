@@ -31,7 +31,7 @@ pub layer Mcp(move options: Options): hyper.App needs { hyper.App } {
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         hyper.App.routes(mut b)?
-        b.add(.Post, options.path, hyper.route_id("hyper.mcp", 0), http.RoutePolicy { max_body: .Some(options.max_body) })?
+        b.add(.Post, options.path, hyper.route_id("hyper.mcp", 0), hyper.worker_route(options.max_body))?
     }
     fn handle(mut c: hyper.Ctx) -> http.Response {
         if c.route() != hyper.route_id("hyper.mcp", 0) { return hyper.App.handle(mut c) }

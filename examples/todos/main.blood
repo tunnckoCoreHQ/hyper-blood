@@ -23,7 +23,7 @@ pub enum TodoError {
 
 @derive(hyper.Api)
 @hyper.api(title: "Todos", version: "1.0.0")
-pub service Todos {
+pub shareable service Todos {
     /// Every todo.
     @hyper.get(path: "/todos", tool: true)
     fn list(done: Option<bool>) -> Vec<Todo>

@@ -21,7 +21,7 @@ enum DeskError {
 
 @derive(hyper.Api)
 @hyper.api(title: "Desk")
-service Desk {
+shareable service Desk {
     @hyper.get(path: "/items/{id}")
     fn get(id: u64) -> DeskItem fails { DeskError }
 

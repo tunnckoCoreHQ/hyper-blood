@@ -154,7 +154,7 @@ layer MyChecks: hyper.health.Checks needs { Db } {
 }
 ```
 
-The message goes to the log, and to the caller only with `expose: true`. A check with `required: false` never makes the app unready. The server answers one request at a time, so give each check a short timeout. The results are kept for `cache_ms` (1000).
+The message goes to the log, and to the caller only with `expose: true`. A check with `required: false` never makes the app unready. A check holds a [worker](server.md#slow-operations) while it runs, so give it a short timeout. The results are kept for `cache_ms` (1000).
 
 `hyper.health.Drain.begin()` makes `/readyz` answer `503`, so a load balancer sends no new requests before you stop.
 
@@ -191,7 +191,7 @@ hyper.proxy.Plugin(hyper.proxy.Config { target: "http://10.0.0.7:9000/v2", prefi
 
 For a URL that a caller chose, use `hyper.proxy.forward(c, url)` in an operation. It takes only `https` and only public addresses, also when a name points to a private one. It keeps the cookies, `Authorization` and the address of the caller here.
 
-The whole answer is in memory before the caller gets it, so event streams and WebSockets do not pass. The server of Blood answers one request at a time, so a slow server behind the proxy holds up the others: keep `timeout_ms` low. Each request opens a new connection. The server sees `User-Agent: blood`, and the answer to a `HEAD` has `Content-Length: 0`.
+The whole answer is in memory before the caller gets it, so event streams and WebSockets do not pass. Each request holds a [worker](server.md#slow-operations) until the other server answers: keep `timeout_ms` low, and raise `workers` for a slow one. Each request opens a new connection. The server sees `User-Agent: blood`, and the answer to a `HEAD` has `Content-Length: 0`.
 
 ## Log
 

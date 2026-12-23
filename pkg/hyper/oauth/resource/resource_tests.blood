@@ -4,7 +4,7 @@ priv const ISS: str = "https://id.example"
 priv const API: str = "https://api.example/v1"
 
 @derive(hyper.Api)
-priv service Files {
+priv shareable service Files {
     @hyper.get(path: "/open")
     fn open() -> str
     @hyper.get(path: "/me", auth: true)

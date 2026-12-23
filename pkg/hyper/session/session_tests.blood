@@ -9,7 +9,7 @@ struct Login { name: str, scopes: Vec<str> = [] }
 struct Broke {}
 
 @derive(hyper.Api)
-service Site {
+shareable service Site {
     @hyper.get(path: "/me")
     fn me(who: Option<hyper.Principal>) -> str
     @hyper.get(path: "/admin", scopes: "admin")

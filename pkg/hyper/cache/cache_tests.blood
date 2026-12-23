@@ -1,7 +1,7 @@
 namespace hyper.cache
 
 @derive(hyper.Api)
-service News {
+shareable service News {
     @hyper.get(path: "/news")
     @hyper.meta(cache: "60s", cache_stale: "5m", cache_tags: "news")
     fn list(page: Option<u32>) -> str
@@ -22,7 +22,7 @@ service News {
     fn add() -> str fails { hyper.store.Unavailable }
 }
 
-service Runs { fn next() -> u64; fn break_now(on: bool); fn broken() -> bool }
+shareable service Runs { fn next() -> u64; fn break_now(on: bool); fn broken() -> bool }
 struct Tally { n: u64, bad: bool }
 layer RunsLive: Runs {
     let n: std.sync.Shared<std.sync.Mutex<Tally>> = std.sync.Shared.new_mutex<Tally>(Tally { n: 0, bad: false })
@@ -140,7 +140,7 @@ test "purge drops the answers with the tag" {
 }
 
 @derive(hyper.Api)
-service Wrong {
+shareable service Wrong {
     @hyper.post(path: "/w")
     @hyper.meta(cache: 60)
     fn w() -> str

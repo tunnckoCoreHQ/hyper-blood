@@ -2,7 +2,7 @@
 namespace hyper.jose
 
 /// Checks signatures with the keys of one issuer.
-pub service Keys {
+pub shareable service Keys {
     /// The token, when its signature is right. `Unavailable` says that there are no keys to judge it with.
     fn verify(token: str) -> Jws fails { Error }
 }
@@ -25,7 +25,7 @@ pub struct RemoteKeys {
     /// How long the old keys stay in use while the issuer can't be reached. A limit, because an
     /// issuer may have withdrawn one of them.
     pub max_stale: u32 = 86_400,
-    /// The most milliseconds of one fetch. Other requests wait for it.
+    /// The most milliseconds of one fetch. The request that starts it waits.
     pub timeout_ms: u32 = 3_000,
     /// The algorithm of an RSA key that names none.
     pub rsa: Alg = .RS256,

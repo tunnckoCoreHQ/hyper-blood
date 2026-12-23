@@ -393,11 +393,11 @@ pub layer Login(move config: Client): hyper.App needs { hyper.App, Accounts, hyp
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         hyper.App.routes(mut b)?
-        b.add(.Get, paths.login, first)?
-        b.add(.Get, paths.callback, first + 1)?
-        b.add(.Post, paths.logout, first + 2)?
-        if config.form_post { b.add(.Post, paths.callback, first + 3)? }
-        if config.backchannel_logout { b.add(.Post, paths.backchannel, first + 4)? }
+        b.add(.Get, paths.login, first, hyper.worker_route())?
+        b.add(.Get, paths.callback, first + 1, hyper.worker_route())?
+        b.add(.Post, paths.logout, first + 2, hyper.worker_route())?
+        if config.form_post { b.add(.Post, paths.callback, first + 3, hyper.worker_route())? }
+        if config.backchannel_logout { b.add(.Post, paths.backchannel, first + 4, hyper.worker_route())? }
     }
 
     fn handle(mut c: hyper.Ctx) -> http.Response {

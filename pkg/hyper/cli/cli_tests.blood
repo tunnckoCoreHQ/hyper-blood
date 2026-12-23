@@ -23,7 +23,7 @@ enum JobError {
 
 @derive(hyper.Api)
 @hyper.api(title: "Jobs", version: "2.0.0")
-service Jobs {
+shareable service Jobs {
     /// Every job.
     @hyper.get(path: "/jobs", tool: true)
     @hyper.headers(tenant: "X-Tenant")
@@ -160,7 +160,7 @@ test "the help comes from the docs and the rules" {
 }
 
 @derive(hyper.Api)
-service Login {
+shareable service Login {
     @hyper.post(path: "/login")
     @hyper.meta(auth_endpoint: true)
     @hyper.cookies(sid)

@@ -11,7 +11,7 @@ namespace oauth
 
 @derive(hyper.Api)
 @hyper.api(title: "OAuth", version: "1.0.0")
-pub service Site {
+pub shareable service Site {
     @hyper.get(path: "/", hidden: true)
     fn home(c: hyper.Ctx, who: Option<hyper.Principal>) -> http.Response
 

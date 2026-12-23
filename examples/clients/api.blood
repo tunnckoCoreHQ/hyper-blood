@@ -94,7 +94,7 @@ pub struct ShopClosed { why: str }
 
 @derive(hyper.Api)
 @hyper.api(prefix: "/v1", title: "Shop", version: "1.2.3", description: "A shop that sells everything.", tags: "shop")
-pub service Items {
+pub shareable service Items {
     /// One item.
     ///
     /// With its price.
@@ -142,7 +142,7 @@ pub service Items {
 }
 
 @derive(hyper.Api)
-pub service Files {
+pub shareable service Files {
     /// The path of the file.
     @hyper.get(path: "/files/*path")
     fn read(path: str) -> http.With<str>
@@ -162,7 +162,7 @@ pub service Files {
 }
 
 @derive(hyper.Api)
-pub service Access {
+pub shareable service Access {
     @hyper.post(path: "/login")
     @hyper.form(login)
     fn login(login: Login) -> str
@@ -261,7 +261,7 @@ pub layer ShopAuth: hyper.App needs { hyper.App } {
 
 /// A second API of the same app.
 @derive(hyper.Api)
-pub service Health {
+pub shareable service Health {
     @hyper.get(path: "/health")
     fn health() -> str
 }

@@ -130,15 +130,13 @@ pub layer PeerNet: std.sys.Net needs { std.sys.Net, PeerSlot } {
 
 pub layer PeerApp: App needs { App, PeerSlot, std.os.Libc } {
     fn spec() -> Spec { ci_from(.Socket) }
-    fn handle(mut c: Ctx) -> http.Response {
+    fn peer() -> str {
         let raw = PeerSlot.current()
-        // A TLS connection can answer from bytes that it already holds, so the noted socket may be another one.
-        if raw >= 0 && !c.tls {
-            let fd = std.os.from_raw(raw)
-            if (try std.os.peer_addr(fd)) is .Ok(bits) { c.peer = "${std.sys.Ipv4Addr.from_bits(bits)}" }
-            let _ = std.os.into_raw(move fd)
-        }
-        App.handle(mut c)
+        if raw < 0 { return "" }
+        let fd = std.os.from_raw(raw)
+        let ip = match (try std.os.peer_addr(fd)) { .Ok(bits) => "${std.sys.Ipv4Addr.from_bits(bits)}", .Err(_) => "" }
+        let _ = std.os.into_raw(move fd)
+        ip
     }
     ..
 }

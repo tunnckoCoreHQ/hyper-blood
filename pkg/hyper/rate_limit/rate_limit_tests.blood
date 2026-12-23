@@ -1,7 +1,7 @@
 namespace hyper.rate_limit
 
 @derive(hyper.Api)
-service Shop {
+shareable service Shop {
     @hyper.get(path: "/a")
     fn a() -> str
     @hyper.post(path: "/login")
@@ -18,7 +18,7 @@ layer ShopLive: Shop {
 }
 
 @derive(hyper.Api)
-service Wrong {
+shareable service Wrong {
     @hyper.get(path: "/w")
     @hyper.meta(rate_limit: "10 per minute")
     fn w() -> str

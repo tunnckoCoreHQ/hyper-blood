@@ -13,15 +13,15 @@ pub struct Check {
     pub required: bool = true,
 }
 
-/// The checks of an app. A server answers one request at a time, so a check has a short timeout of its own.
-pub service Checks {
+/// The checks of an app. A check holds a worker while it runs, so give it a short timeout of its own.
+pub shareable service Checks {
     fn run() -> Vec<Check>
 }
 
 pub layer NoChecks: Checks { fn run() -> Vec<Check> { [] } }
 
 /// Takes the app out of the load balancer before it stops.
-pub service Drain default Drain.Live {
+pub shareable service Drain default Drain.Live {
     fn begin()
     fn draining() -> bool
 }
