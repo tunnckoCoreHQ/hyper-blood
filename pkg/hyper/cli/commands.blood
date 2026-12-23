@@ -1,0 +1,178 @@
+/// The commands of an API, from its spec alone: one command for each API, one for each operation,
+/// a flag for each parameter and each field of the body, and help from the docs and the rules.
+namespace hyper.cli
+
+/// Where the text of a flag goes.
+priv struct Flag {
+    /// The key of the argument in `cli.Spec`.
+    key: str,
+    /// What the user types, for messages: `--title` or `<ID>`.
+    shown: str,
+    into: Into,
+}
+
+@derive(Copy)
+priv enum Into { Param(u64), Field(u64) }
+
+priv struct Command {
+    id: cli.CmdId,
+    endpoint: hyper.Endpoint,
+    flags: Vec<Flag>,
+    /// The fields of the body, when it is an object.
+    fields: Vec<hyper.Field>,
+}
+
+/// The flags that every operation has, so no parameter may take their names.
+priv const TAKEN: [str; 10] = ["url", "token", "user", "header", "json", "timeout", "body", "help", "help-all", "completions"]
+
+priv fn option(name: str, short: str, value: str) -> cli.ArgRole {
+    .Option { short: short.clone(), long: name.clone(), value_name: value.clone() }
+}
+
+/// Adds the commands of `s` and the flags for the connection to `parent`.
+priv fn grow(mut out: cli.Spec, parent: cli.CmdId, s: hyper.Spec, name: str, url: str) -> Vec<Command> {
+    let env = env_name(name)
+    let add: Vec<(str, str, str, cli.Kind, str)> = [
+        ("url", "", "URL", .Maybe, "Where the API is, or ${env}_URL.${if url.is_empty() { "" } else { " Without both: $url" }}"),
+        ("token", "", "TOKEN", .Maybe, "A bearer token. ${env}_TOKEN keeps it out of the list of processes."),
+        ("user", "", "NAME:PASSWORD", .Maybe, "Credentials for basic auth, or ${env}_USER."),
+        ("header", "H", "NAME: VALUE", .Many, "A header for the request, many times if needed."),
+        ("timeout", "", "SECONDS", .Maybe, "How long to wait for the reply, 60 without it."),
+    ]
+    for (key, short, value, kind, help) in add {
+        let _ = cli.arg(mut out, parent, key.clone(), kind, cli.Attrs { role: option(key, short, value), help: help.clone(), section: "Connection" })
+    }
+    let _ = cli.arg(mut out, parent, "json", .Flag, cli.Attrs { role: .Flag { long: "json" }, help: "Print the reply as JSON, also on a terminal.", section: "Connection" })
+
+    let commands: Vec<Command> = []
+    for e in s.endpoints {
+        if e.hidden { continue }
+        let group = hyper.internal.apply_case(e.api, "kebab-case")
+        let api = out.find_child(parent, group) ?? cli.sub(mut out, parent, group.clone(), "The operations of ${e.api}")
+        let word = hyper.internal.apply_case(e.name, "kebab-case")
+        while out.find_child(api, word).is_some() { word.push("-2") }
+        let id = cli.sub(mut out, api, word, about(e))
+        commands.push(operation(mut out, id, e.clone(), s.defs))
+    }
+    commands
+}
+
+priv fn about(e: hyper.Endpoint) -> str {
+    let out = if e.summary.is_empty() { "${http.method_name(e.method)} ${e.path}" } else { e.summary.clone() }
+    if e.deprecated { out.push(" (deprecated)") }
+    if !e.description.is_empty() { out.push("\n\n${e.description}") }
+    if e.scopes.len() > 0 { out.push("\n\nNeeds the scopes: ${std.text.join(e.scopes, ", ")}") } else if e.auth { out.push("\n\nNeeds credentials.") }
+    out
+}
+
+priv fn operation(mut out: cli.Spec, id: cli.CmdId, move e: hyper.Endpoint, defs: hyper.Defs) -> Command {
+    let used: Vec<str> = [x.clone() for x in TAKEN]
+    let flags: Vec<Flag> = []
+    for i in 0..e.params.len() {
+        let p = e.params[i]
+        let ty = plain_type(p.ty, defs)
+        let word = hyper.internal.apply_case(p.name, "kebab-case")
+        let key = "p$i"
+        let help = describe(p.doc, ty, p.rules, false, defs)
+        if p.at is .Path {
+            let shown = std.text.upper(word)
+            let _ = cli.arg(mut out, id, key.clone(), .One, cli.Attrs {
+                role: .Positional { value_name: shown.clone() }, help, choices: choices(ty, defs), complete: "none",
+                opts: cli.ArgOptions { allow_non_letter_hyphens: true },
+            })
+            flags.push(Flag { key, shown: "<$shown>", into: .Param(i) })
+            continue
+        }
+        let long = free_name(word, p.at.name(), mut used)
+        let kind: cli.Kind = if ty is .List { .. } { .Many } else if p.required { .One } else { .Maybe }
+        flags.push(flag(mut out, id, key, long, kind, help, ty, .Param(i), defs))
+    }
+
+    let fields: Vec<hyper.Field> = []
+    if !e.body.media.is_empty() {
+        fields = object_fields(e.body.ty, defs)
+        for i in 0..fields.len() {
+            let f = fields[i]
+            let ty = plain_type(f.ty, defs)
+            let long = free_name(hyper.internal.apply_case(f.name, "kebab-case"), "body", mut used)
+            let kind: cli.Kind = if ty is .List { .. } { .Many } else { .Maybe }
+            let help = describe(f.doc, ty, f.rules, f.required, defs)
+            flags.push(flag(mut out, id, "b$i", long, kind, help, ty, .Field(i), defs))
+        }
+        let whole = if e.body.media == "application/octet-stream" { "The body" } else { "The whole body as JSON" }
+        let _ = cli.arg(mut out, id, "body", .Maybe, cli.Attrs {
+            role: option("body", "", "BODY"), complete: "files",
+            help: "$whole, @FILE to read it from a file, or - for the standard input.",
+        })
+    }
+    Command { id, endpoint: e, flags, fields }
+}
+
+priv fn flag(mut out: cli.Spec, id: cli.CmdId, key: str, long: str, kind: cli.Kind, help: str, ty: hyper.Type, into: Into, defs: hyper.Defs) -> Flag {
+    let one: hyper.Type = match ty { .List { item } => plain_type(item.view(), defs), other => other.clone() }
+    let words = choices(one, defs)
+    let _ = cli.arg(mut out, id, key.clone(), kind, cli.Attrs {
+        role: option(long, "", value_word(one)), help: help.clone(), complete: if words.is_empty() { "none" } else { "" }, choices: words,
+    })
+    Flag { key: key.clone(), shown: "--$long", into }
+}
+
+/// `word`, or `<place>-<word>` when another flag of the command has that name.
+priv fn free_name(word: str, place: str, mut used: Vec<str>) -> str {
+    let out = word.clone()
+    while used.contains(out) { out = "$place-$out" }
+    used.push(out.clone())
+    out
+}
+
+/// `ty` without the `null` and the other names around it.
+priv fn plain_type(ty: hyper.Type, defs: hyper.Defs) -> hyper.Type {
+    let out = hyper.internal.unwrap_maybe(ty)
+    for _ in 0..16 {
+        if out is .Ref { name } && defs.find(name) is .Some(d) && d.shape is .Alias { ty: inner } {
+            out = hyper.internal.unwrap_maybe(inner)
+        } else { break }
+    }
+    out
+}
+
+priv fn object_fields(ty: hyper.Type, defs: hyper.Defs) -> Vec<hyper.Field> {
+    if plain_type(ty, defs) is .Ref { name } && defs.find(name) is .Some(d) && d.shape is .Object { fields, .. } { return fields.clone() }
+    []
+}
+
+priv fn choices(ty: hyper.Type, defs: hyper.Defs) -> Vec<str> {
+    if ty is .Bool { return ["true", "false"] }
+    if ty is .Ref { name } && defs.find(name) is .Some(d) && d.shape is .Choice { variants } { return [v.name.clone() for v in variants] }
+    []
+}
+
+priv fn value_word(ty: hyper.Type) -> str {
+    match ty { .Int { .. } => "INTEGER", .Float { .. } => "NUMBER", .Bool => "BOOL", .Text => "TEXT", .Ref { .. } => "VALUE", _ => "JSON" }
+}
+
+/// The doc and the rules in one line: `What to do. (required, 1 to 200 characters)`.
+priv fn describe(doc: str, ty: hyper.Type, r: hyper.Rules, required: bool, defs: hyper.Defs) -> str {
+    let notes: Vec<str> = []
+    if required { notes.push("required") }
+    if range(r.min.map({ move x => "$x" }), r.max.map({ move x => "$x" })) is .Some(x) { notes.push(x) }
+    let unit = if ty is .List { .. } { "items" } else { "characters" }
+    if range(r.min_len.map({ move x => "$x" }), r.max_len.map({ move x => "$x" })) is .Some(x) { notes.push("$x $unit") }
+    if !r.format.is_empty() { notes.push(r.format.clone()) }
+    if !r.pattern.is_empty() { notes.push("matches ${r.pattern}") }
+    if ty is .List { .. } { notes.push("many times") }
+    let tail = if notes.is_empty() { "" } else { "(${std.text.join(notes, ", ")})" }
+    if doc.is_empty() || tail.is_empty() { "$doc$tail" } else { "$doc $tail" }
+}
+
+priv fn range(lo: Option<str>, hi: Option<str>) -> Option<str> {
+    match (lo, hi) {
+        (.Some(a), .Some(b)) => .Some("$a to $b"),
+        (.Some(a), .None) => .Some("at least $a"),
+        (.None, .Some(b)) => .Some("at most $b"),
+        (.None, .None) => .None,
+    }
+}
+
+/// `my-api` as `MY_API`, the start of its variables in the environment.
+priv fn env_name(name: str) -> str { std.text.upper(hyper.internal.safe_name(name)) }

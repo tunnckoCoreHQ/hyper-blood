@@ -14,4 +14,5 @@ The documents for users are in [[docs/index.md]]. The glossary at [[docs/referen
 - [[release]]: the changesets, the nightly, and the stable release
 - [[http-plugins]]: what the HTTP plugins refuse, and why
 - [[testing]]: the test kit, and what its fuzzer can prove
+- [[cli]]: the commands of an app, and the CLI for an API
 - [[adr]]: the decisions

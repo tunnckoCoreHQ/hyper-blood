@@ -1,0 +1,59 @@
+/// The security check of an app: what its spec and one harmless request say about it.
+namespace hyper.cli
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Level { Pass, Warn, Fail }
+
+@derive(Eq, Show, std.Json)
+pub struct Finding {
+    /// The stable name of the check.
+    pub id: str,
+    pub level: Level,
+    pub message: str,
+    @std.Json(omit_empty: true) pub fix: str = "",
+}
+
+/// Checks the app. It calls no operation: the one request goes to a path that no operation has.
+pub fn audit() -> Vec<Finding> needs { hyper.App } {
+    let s = hyper.App.spec()
+    let out: Vec<Finding> = []
+
+    let probe = hyper.call(.Get, "/.hyper-audit/no-such-path")
+    let safe: bool = std.text.ascii_lower_str(probe.header("X-Content-Type-Options") ?? "") == "nosniff"
+    out.push(if safe { good("sec-headers", "Responses carry X-Content-Type-Options: nosniff.") } else {
+        bad("sec-headers", .Warn, "Responses carry no X-Content-Type-Options: nosniff.", "Send the security headers, unless a proxy in front of the app adds them.")
+    })
+
+    let tools = [e.clone() for e in s.endpoints if e.tool]
+    if tools.len() > 0 {
+        let open = [line(e) for e in tools if !e.is_read_only() && !e.auth]
+        out.push(if open.is_empty() { good("sec-mcp-auth", "Every MCP tool that changes data needs a caller.") } else {
+            bad("sec-mcp-auth", .Warn, "MCP tools that change data without auth: ${some(open)}", "Add `auth: true`. Any client that reaches the MCP server can call them.")
+        })
+    }
+
+    let doors = [e.clone() for e in s.endpoints if e.meta_of("auth_endpoint") == .Some("true")]
+    if doors.len() > 0 {
+        let free = [line(e) for e in doors if e.meta_of("rate_limit").is_none()]
+        out.push(if free.is_empty() { good("sec-auth-rate", "Every sign-in operation has a rate limit.") } else {
+            bad("sec-auth-rate", .Fail, "Sign-in operations without a rate limit: ${some(free)}", "Add `@hyper.meta(rate_limit: ..)`, so nobody can try passwords without end.")
+        })
+    }
+
+    let cookies = [line(e) for e in s.endpoints if !e.is_read_only() && e.params.any({ p => p.at is .Cookie })]
+    if cookies.len() > 0 {
+        out.push(bad("sec-csrf", .Warn, "Operations that change data and read a cookie: ${some(cookies)}", "Put a CSRF plugin in front of them. The spec cannot say whether there is one."))
+    }
+    out
+}
+
+priv fn line(e: hyper.Endpoint) -> str { "${http.method_name(e.method)} ${e.path}" }
+
+priv fn some(all: Vec<str>) -> str {
+    let first = [all[i].clone() for i in 0..std.num.min(all.len(), 3)]
+    "${std.text.join(first, ", ")}${if all.len() > 3 { " and ${all.len() - 3} more" } else { "" }}"
+}
+
+priv fn good(id: str, message: str) -> Finding { Finding { id: id.clone(), level: .Pass, message: message.clone() } }
+priv fn bad(id: str, level: Level, message: str, fix: str) -> Finding { Finding { id: id.clone(), level, message: message.clone(), fix: fix.clone() } }

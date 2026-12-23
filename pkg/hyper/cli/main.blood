@@ -1,0 +1,125 @@
+/// The one entry of an app binary: it serves the app, describes it, checks it and calls it.
+///
+///     pub fn main() -> u8 needs { std.sys.Host } {
+///         provide { TodosInMemory, Todos.App } { hyper.cli.run("todos") }
+///     }
+namespace hyper.cli
+
+/// One operation in `routes --json`.
+@derive(std.Json)
+priv struct Route { method: str, path: str, operation: str, auth: bool, scopes: Vec<str>, tool: bool, hidden: bool }
+
+/// Runs the command line of the process and returns its exit code. `port` is for `serve` when
+/// neither `--port` nor `PORT` says one, and `call` goes to the same port of this machine.
+pub fn run(name: str, port: u16 = 8080) -> u8 needs { hyper.App, std.sys.Host } {
+    let spec = hyper.App.spec()
+    let url = "http://127.0.0.1:$port"
+    let tree = cli.with_version(cli.root(name.clone(), title(spec)), spec.version)
+
+    let serve = cli.sub(mut tree, cli.ROOT_CMD, "serve", "Serve the app on this machine")
+    let _ = cli.arg(mut tree, serve, "port", .Maybe, cli.Attrs { role: option("port", "p", "PORT"), help: "The port, or PORT. Without both: $port" })
+    let routes = cli.sub(mut tree, cli.ROOT_CMD, "routes", "List every operation, also the hidden ones")
+    json_flag(mut tree, routes)
+    let openapi = cli.sub(mut tree, cli.ROOT_CMD, "openapi", "Print the OpenAPI document")
+    let _ = cli.arg(mut tree, openapi, "server", .Many, cli.Attrs { role: option("server", "", "URL"), help: "The URL of a server, many times if needed", complete: "none" })
+    let source = cli.sub(mut tree, cli.ROOT_CMD, "client", "Write a typed client for the API")
+    let _ = cli.arg(mut tree, source, "language", .One, cli.Attrs { role: .Positional { value_name: "LANGUAGE" }, choices: hyper.client.languages() })
+    let _ = cli.arg(mut tree, source, "out", .One, cli.Attrs { role: .Option { long: "out", short: "o", value_name: "DIR", default: .Some(".") }, help: "The folder for the files", complete: "dirs" })
+    let _ = cli.arg(mut tree, source, "package", .Maybe, cli.Attrs { role: option("package", "", "NAME"), help: "The name of the module, the title of the API without it", complete: "none" })
+    let _ = cli.arg(mut tree, source, "url", .Maybe, cli.Attrs { role: option("url", "", "URL"), help: "The base URL that the client uses when its caller gives none", complete: "none" })
+    let security = cli.sub(mut tree, cli.ROOT_CMD, "security", "Check the app for unsafe settings")
+    json_flag(mut tree, security)
+    let _ = cli.arg(mut tree, security, "check", .Flag, cli.Attrs { role: .Flag { long: "check" }, help: "Exit with 1 when a check fails, for CI" })
+    let call = cli.sub(mut tree, cli.ROOT_CMD, "call", "Call an operation of a running server")
+    let commands = grow(mut tree, call, spec, name, url)
+
+    let m = try { cli.matches(move tree, std.os.args())? } catch { u => return cli.report(u) }
+    let chosen = cli.chosen(m, cli.ROOT_CMD)
+    if chosen == call { return online(m, call, commands, spec, name, url) }
+    if chosen == routes { return list_routes(spec, cli.count_hits(m, routes, "json") > 0) }
+    if chosen == openapi { return print_openapi(spec, cli.texts(m, openapi, "server")) }
+    if chosen == source {
+        let options = hyper.client.Options { package: text_of(m, source, "package"), base_url: text_of(m, source, "url") }
+        return write_client(spec, text_of(m, source, "language"), text_of(m, source, "out"), options)
+    }
+    if chosen == security { return check_security(cli.count_hits(m, security, "json") > 0, cli.count_hits(m, security, "check") > 0) }
+    serve_on(one(m, serve, "port", "PORT", "$port"))
+}
+
+priv fn json_flag(mut tree: cli.Spec, at: cli.CmdId) {
+    let _ = cli.arg(mut tree, at, "json", .Flag, cli.Attrs { role: .Flag { long: "json" }, help: "Print JSON" })
+}
+
+priv fn serve_on(text: str) -> u8 needs { hyper.App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio } {
+    let port: u64 = std.num.parse_u64(text) ?? 0
+    if port == 0 || port > 65535 {
+        std.sys.Stdio.eprintln("error: the port must be 1 to 65535")
+        return EXIT_USAGE
+    }
+    std.sys.Stdio.eprintln("http://127.0.0.1:$port")
+    try { hyper.serve(port.to_u16())?; EXIT_OK } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("error: port $port could not be opened"); EXIT_FAILED },
+        conflict => { std.sys.Stdio.eprintln("error: two operations clash: $conflict"); EXIT_FAILED },
+    }
+}
+
+priv fn list_routes(s: hyper.Spec, json: bool) -> u8 needs { std.sys.Stdio } {
+    let all = [Route {
+        method: http.method_name(e.method).clone(), path: e.path.clone(), operation: e.id(), auth: e.auth, scopes: e.scopes.clone(), tool: e.tool, hidden: e.hidden,
+    } for e in s.endpoints]
+    if json { return if write("${std.json.encode(all)}\n") { EXIT_OK } else { EXIT_FAILED } }
+
+    let rows: Vec<Vec<str>> = [["METHOD", "PATH", "OPERATION", "ACCESS", "ALSO"]]
+    for r in all {
+        let access = if r.scopes.len() > 0 { std.text.join(r.scopes, " ") } else if r.auth { "any caller" } else { "open" }
+        let also: Vec<str> = []
+        if r.tool { also.push("tool") }
+        if r.hidden { also.push("hidden") }
+        rows.push([r.method.clone(), r.path.clone(), r.operation.clone(), access, std.text.join(also, ", ")])
+    }
+    if write(table(rows)) { EXIT_OK } else { EXIT_FAILED }
+}
+
+priv fn check_security(json: bool, strict: bool) -> u8 needs { hyper.App, std.sys.Stdio } {
+    let found = audit()
+    let failed: bool = found.any({ f => f.level is .Fail })
+    let text = ""
+    if json { text = "${std.json.encode(found)}\n" } else {
+        for f in found {
+            let word = match f.level { .Pass => "PASS", .Warn => "WARN", .Fail => "FAIL" }
+            text.push("$word  ${f.id}  ${f.message}\n")
+            if !f.fix.is_empty() { text.push("      ${f.fix}\n") }
+        }
+    }
+    if !write(text) { return EXIT_FAILED }
+    if strict && failed { EXIT_FAILED } else { EXIT_OK }
+}
+
+priv fn print_openapi(s: hyper.Spec, urls: Vec<str>) -> u8 needs { std.sys.Stdio } {
+    let servers = [hyper.openapi.Server { url: u.clone() } for u in urls]
+    let text = hyper.openapi.document(s, hyper.openapi.Options { servers })
+    if write("${std.json.format_pretty(text) ?? text}\n") { EXIT_OK } else { EXIT_FAILED }
+}
+
+priv fn text_of(m: cli.Matches, at: cli.CmdId, key: str) -> str { cli.texts(m, at, key).get_cloned(0) ?? "" }
+
+/// Writes each file below `folder` and prints its path. A file from before is replaced.
+priv fn write_client(s: hyper.Spec, language: str, folder: str, options: hyper.client.Options) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let files = try { hyper.client.generate(s, language, options)? } catch {
+        hyper.client.UnknownLanguage { name } => {
+            std.sys.Stdio.eprintln("error: there is no client for ${harmless(name, false)}, only for ${std.text.join(hyper.client.languages(), ", ")}")
+            return EXIT_USAGE
+        },
+    }
+    for f in files {
+        let path = std.path.join(folder, f.path)
+        try {
+            std.sys.Fs.make_dir_all(std.path.parent(path)?)?
+            std.sys.write_text(path, f.text)?
+        } catch {
+            std.sys.IoError { .. } | std.NotFound {} => { std.sys.Stdio.eprintln("error: $path could not be written"); return EXIT_FAILED },
+        }
+        if !write("$path\n") { return EXIT_FAILED }
+    }
+    EXIT_OK
+}
