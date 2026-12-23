@@ -1,0 +1,91 @@
+---
+title: Test an API
+description: Requests in memory, assertions, a check against the spec, and a fuzzer
+---
+
+# Test an API
+
+The namespace `hyper.testing` sends requests to an app in memory, through every plugin, and checks the replies. It opens no socket.
+
+```rust
+test "a new todo can be read back" {
+    provide { TodosInMemory, Todos.App } {
+        hyper.testing.post("/todos").json(NewTodo { title: "milk" }).send().expect_status(201)
+
+        let r = hyper.testing.get("/todos/1").send()
+        r.expect_status(200)
+        r.expect_json(r#"{"title":"milk"}"#)
+
+        hyper.testing.get("/todos/9").send().expect_problem(404, "todo_missing")
+    }
+}
+```
+
+## Requests
+
+`get`, `post`, `put`, `patch` and `delete` start a request, and `request(method, path)` takes any method. These add to it, and `send` answers it:
+
+| Call | What it adds |
+| --- | --- |
+| `.query(key, value)` | A query pair, escaped. A key may come many times. |
+| `.header(name, value)` | A header |
+| `.bearer(token)` | `Authorization: Bearer <token>` |
+| `.cookie(name, value)` | A cookie |
+| `.json(value)` | A JSON body from any type with a JSON codec |
+| `.form(key, value)` | A field of a form body |
+| `.text(media, body)` | Any other body |
+| `.as_caller(subject, scopes)` | A caller, for the layer `hyper.testing.Callers` |
+
+## Replies
+
+A reply has `status()`, `header(name)`, `text()` and `json<T>()`. A failed check ends the test and prints the request and the reply.
+
+| Check | It passes when |
+| --- | --- |
+| `expect_status(200)` | The status is the same |
+| `expect_header(name, value)` | The header has this value |
+| `expect_text(text)` | The body is this text |
+| `expect_json(part)` | The JSON body holds every key and item of `part` |
+| `expect_problem(404, "todo_missing")` | The reply is a problem with this status and code |
+| `expect_issue("body.title", "too_short")` | The reply is `400 validation_failed` with this issue |
+
+## Callers
+
+`hyper.testing.Callers` stands in for an auth plugin. It believes the caller that `as_caller` names, so use it in tests only:
+
+```rust
+provide { TodosInMemory, Todos.App, hyper.testing.Callers } {
+    hyper.testing.delete("/todos/1").as_caller("ada", "todos:write").send().expect_status(204)
+}
+```
+
+## Check each reply against the spec
+
+`hyper.testing.SpecCheck` reads every reply of the API. A reply with a status, a body or a failure that the spec does not have becomes `500` with the code `spec_broken`, and the detail names what is wrong. Put it right after the API, because a plugin may add statuses of its own.
+
+```rust
+provide { TodosInMemory, Todos.App, hyper.testing.SpecCheck } { .. }
+```
+
+## Fuzz it
+
+`hyper.testing.fuzz` needs only the app. It makes valid input, input with one broken rule, and known attacks for every operation.
+
+```rust
+test "the API keeps its spec" (seed: u64) {
+    provide { TodosInMemory, Todos.App } { hyper.testing.fuzz(seed).expect_clean() }
+}
+```
+
+A test with `(seed: u64)` runs with eight seeds, and `blood test --seeds 500` runs more. The report has a finding for each of these:
+
+- a `5xx` that the operation does not declare
+- a reply that is not in the spec
+- valid input that is refused, and broken input that is accepted
+- an operation with `auth` that answers without credentials
+
+A trap ends the test by itself, because no code can catch it.
+
+`FuzzOptions` has `runs` for each operation, `headers` for credentials, `skip` for operation ids, and `allow` for statuses that a plugin adds, such as `429`. The fuzzer calls your operations for real, so give it an app over a store in memory.
+
+It cannot make a text for a `pattern`, for a `format` that is not checked, or for a rule that is a function (`valid`). Give a field with a `pattern` an `example`, and it uses that. Else it does not report that such input is refused.

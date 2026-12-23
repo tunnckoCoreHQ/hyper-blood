@@ -1,0 +1,234 @@
+/// A fuzzer that needs no setup: the spec says what each operation takes and what it answers.
+namespace hyper.testing
+
+pub struct FuzzOptions {
+    /// Requests with made input, for each operation.
+    pub runs: u64 = 24,
+    /// Header lines for each request, such as credentials: `"Authorization: Bearer t\r\n"`.
+    pub headers: str = "",
+    /// Operations to leave out, by [[hyper.Endpoint.id]].
+    pub skip: Vec<str> = [],
+    /// Statuses that plugins add, such as `429`, and that the spec does not know.
+    pub allow: Vec<u16> = [],
+}
+
+/// One reply that breaks the spec, with the request that got it.
+@derive(Eq, Show)
+pub struct Finding {
+    pub operation: str,
+    pub request: str,
+    pub body: str,
+    pub what: str,
+}
+
+pub struct FuzzReport {
+    /// How many requests were sent.
+    pub sent: u64 = 0,
+    pub findings: Vec<Finding> = [],
+}
+
+/// Fails the test with the first findings.
+pub fn FuzzReport.expect_clean(r: FuzzReport) needs { std.test.Asserts } {
+    let text = ""
+    for i in 0..std.num.min(r.findings.len(), 5) {
+        let f = r.findings[i]
+        text.push("${f.operation}: ${f.what}\n  ${f.request}\n  ${f.body}\n")
+    }
+    std.test.assert_msg(r.findings.is_empty(), "${r.findings.len()} of ${r.sent} requests broke the spec\n$text")
+}
+
+/// The parts of one request before it goes on the wire.
+priv struct Draft {
+    path: str,
+    query: str = "",
+    lines: str = "",
+    jar: str = "",
+    body: str = "",
+}
+
+@derive(Copy, Eq)
+priv enum Hope { Taken, Refused, Survived }
+
+/// Sends valid input, input with one broken rule, and a fixed set of attacks to every operation.
+/// It reports a `5xx` that the spec does not declare, a reply outside the spec, valid input that is
+/// refused, broken input that is taken, and an operation with `auth` that answers without
+/// credentials. A trap ends the test by itself. The same seed sends the same requests.
+///
+/// It calls the operations for real, so give it an app over a store in memory.
+pub fn fuzz(seed: u64, options: FuzzOptions = FuzzOptions {}) -> FuzzReport needs { hyper.App } {
+    let report = FuzzReport {}
+    let s = hyper.App.spec()
+    let m = Maker { tape: std.tape.fresh_biased(seed) }
+
+    for e in s.endpoints {
+        if options.skip.contains(e.id()) { continue }
+        for run in 0..options.runs {
+            m.sure = true
+            let (d, hope) = draft(mut m, s, e, run % 3 == 2)
+            send(mut report, s, e, options, d, if m.sure || hope is .Refused { hope } else { .Survived })
+        }
+        attack(mut report, mut m, s, e, options)
+        if e.auth { knock(mut report, mut m, s, e, options) }
+    }
+    report
+}
+
+/// A request for `e`. With `wrong` it breaks one parameter or the body, when one of them can break.
+priv fn draft(mut m: Maker, s: hyper.Spec, e: hyper.Endpoint, wrong: bool) -> (Draft, Hope) {
+    let typed: bool = e.body.media == "application/json" || e.body.media == "application/x-www-form-urlencoded"
+    let places = e.params.len() + if typed { 1 } else { 0 }
+    let target: u64 = if wrong && places > 0 { m.tape.pick(places) } else { std.u64.MAX }
+    let d = Draft { path: e.path.clone() }
+    let hope: Hope = .Taken
+
+    for i in 0..e.params.len() {
+        let p = e.params[i]
+        if i == target {
+            if p.required && !(p.at is .Path) && m.tape.bool() { hope = .Refused; continue }
+            if broken_text(mut m, p, s.defs) is .Some(bad) {
+                place(mut d, p, bad)
+                hope = .Refused
+                continue
+            }
+        }
+        if !p.required && m.tape.bool() { continue }
+        for x in texts(mut m, p, s.defs) { place(mut d, p, x) }
+    }
+
+    if e.body.media == "application/json" {
+        let bad: Option<str> = if target == e.params.len() { broken(mut m, e.body.ty, hyper.Rules {}, s.defs) } else { .None }
+        if bad.is_some() { hope = .Refused }
+        d.body = bad ?? json(mut m, e.body.ty, hyper.Rules {}, s.defs)
+    } else if e.body.media == "application/x-www-form-urlencoded" {
+        d.body = form(mut m, e.body.ty, s.defs)
+    } else if !e.body.media.is_empty() {
+        d.body = plain(mut m, m.tape.pick(64))
+    }
+    if !e.body.media.is_empty() { d.lines.push("Content-Type: ${e.body.media}\r\n") }
+    (d, hope)
+}
+
+/// The texts of a parameter: one, or some for a list.
+priv fn texts(mut m: Maker, p: hyper.Param, defs: hyper.Defs) -> Vec<str> {
+    let ty = hyper.internal.unwrap_maybe(p.ty)
+    if ty is .List { item } { return [one_text(mut m, item.view(), p, defs) for _ in 0..m.tape.pick(4)] }
+    [one_text(mut m, ty, p, defs)]
+}
+
+priv fn one_text(mut m: Maker, ty: hyper.Type, p: hyper.Param, defs: hyper.Defs) -> str {
+    if ty is .Text { return text(mut m, p.rules, !(p.at is .Query)) }
+    unquoted(json(mut m, ty, p.rules, defs))
+}
+
+priv fn unquoted(x: str) -> str { std.json.decode<str>(x) ?? x.clone() }
+
+priv fn broken_text(mut m: Maker, p: hyper.Param, defs: hyper.Defs) -> Option<str> {
+    let ty = hyper.internal.unwrap_maybe(p.ty)
+    if ty is .Text {
+        if p.rules.max_len is .Some(n) && n < 4096 { return .Some(plain(mut m, n + 1)) }
+        return .None
+    }
+    if ty is .List { .. } | .Any | .Dict { .. } { return .None }
+    match broken(mut m, ty, p.rules, defs) { .Some(x) => .Some(unquoted(x)), .None => .None }
+}
+
+priv fn place(mut d: Draft, p: hyper.Param, value: str) {
+    match p.at {
+        .Path => {
+            let safe = ""
+            std.url.encode_component(mut safe, value)
+            d.path = d.path.replace("{${p.wire}}", safe).replace("*${p.wire}", safe)
+        },
+        .Query => {
+            d.query.push(if d.query.is_empty() { "?" } else { "&" })
+            std.url.encode_component(mut d.query, p.wire)
+            d.query.push("=")
+            std.url.encode_component(mut d.query, value)
+        },
+        .Header => d.lines.push("${p.wire}: $value\r\n"),
+        .Cookie => {
+            if !d.jar.is_empty() { d.jar.push("; ") }
+            d.jar.push("${p.wire}=$value")
+        },
+    }
+}
+
+/// A form body for the fields of a struct. A field that is a list goes out many times.
+priv fn form(mut m: Maker, ty: hyper.Type, defs: hyper.Defs) -> str {
+    let out = ""
+    if ty is .Ref { name } && defs.find(name) is .Some(def) && def.shape is .Object { fields, .. } {
+        for f in fields {
+            if !f.required && m.tape.bool() { continue }
+            let p = hyper.Param { name: f.name.clone(), wire: f.name.clone(), at: .Query, ty: f.ty.clone(), rules: f.rules.clone() }
+            for x in texts(mut m, p, defs) {
+                if !out.is_empty() { out.push("&") }
+                std.url.encode_form(mut out, f.name)
+                out.push("=")
+                std.url.encode_form(mut out, x)
+            }
+        }
+    }
+    out
+}
+
+priv fn send(mut report: FuzzReport, s: hyper.Spec, e: hyper.Endpoint, options: FuzzOptions, d: Draft, hope: Hope) needs { hyper.App } {
+    let target = "${d.path}${d.query}"
+    let lines = d.lines.concat(options.headers)
+    if !d.jar.is_empty() { lines.push("Cookie: ${d.jar}\r\n") }
+    let answer = hyper.call(e.method, target, lines, d.body)
+    report.sent += 1
+    if options.allow.contains(answer.status) { return }
+
+    let wrong = breaches(s, e, answer)
+    let read = try std.json.decode_bytes<hyper.Problem>(answer.body.as_bytes())
+    // `invalid` is also the code of a rule that is a function, and the spec cannot say what that takes.
+    let refused: bool = read is .Ok(p) && p.code == "validation_failed" && p.issues.any({ i => i.code != "invalid" })
+    if hope is .Taken && refused { wrong.push("valid input was refused: ${std.bytes.to_str(answer.body.as_bytes()) ?? ""}") }
+    if hope is .Refused && answer.status < 300 { wrong.push("input that breaks the spec got ${answer.status}") }
+    for what in wrong { add(mut report, e, target, d.body, what) }
+}
+
+priv fn add(mut report: FuzzReport, e: hyper.Endpoint, target: str, body: str, what: str) {
+    let end = body.floor_char_boundary(std.num.min(body.len(), 400))
+    report.findings.push(Finding { operation: e.id(), request: "${http.method_name(e.method)} $target", body: body[0..end].clone(), what: what.clone() })
+}
+
+/// Input that no spec describes. Only a `5xx` is wrong here, and `2xx` where `refuse` says so.
+priv fn attack(mut report: FuzzReport, mut m: Maker, s: hyper.Spec, e: hyper.Endpoint, options: FuzzOptions) needs { hyper.App } {
+    m.sure = true
+    let (d, _) = draft(mut m, s, e, false)
+    let target = "${d.path}${d.query}"
+    let base = d.lines.concat(options.headers)
+    let deep = std.text.repeat("[", 5000)
+
+    let tries: Vec<(str, str, str, bool)> = [
+        ("$target${if d.query.is_empty() { "?" } else { "&" }}%zz=%", base.clone(), d.body.clone(), false),
+        ("${d.path}?${std.text.repeat("a=1&", 500)}", base.clone(), d.body.clone(), false),
+        ("${d.path}/%00/..%2f..%2fetc%2fpasswd", base.clone(), "", false),
+        ("${d.path}/../../../etc/passwd", base.clone(), "", false),
+        (target.clone(), base.concat("X-HTTP-Method-Override: DELETE\r\n"), d.body.clone(), false),
+        (target.clone(), base.concat("X-Big: ${std.text.repeat("y", 65000)}\r\n"), d.body.clone(), true),
+        (target.clone(), base.concat("Cookie: sid=\"><script>alert(1)</script>; =; ;;a\r\n"), d.body.clone(), false),
+        (target.clone(), base.concat("Content-Length: 100\r\nContent-Length: 2\r\n"), "{}", true),
+    ]
+    if e.body.media == "application/json" {
+        for body in ["{oops", "", deep, "{\"a\":$deep", "null", "\"\\ud800\"", "{\"__proto__\":{\"polluted\":true}}", std.text.repeat("x", 2_097_152)] {
+            tries.push((target.clone(), base.clone(), body.clone(), body == "{oops" || body.len() > 4000))
+        }
+    }
+    for (to, lines, body, refuse) in tries {
+        let status = hyper.call(e.method, to, lines, body).status
+        report.sent += 1
+        if status >= 500 && !e.failures.any({ f => f.status == status }) && !options.allow.contains(status) { add(mut report, e, to, body, "an attack got $status") }
+        if refuse && status < 300 { add(mut report, e, to, body, "an attack that must be refused got $status") }
+    }
+}
+
+/// An operation with `auth` must not answer a caller that sends no credentials.
+priv fn knock(mut report: FuzzReport, mut m: Maker, s: hyper.Spec, e: hyper.Endpoint, options: FuzzOptions) needs { hyper.App } {
+    let (d, _) = draft(mut m, s, e, false)
+    let target = "${d.path}${d.query}"
+    let status = hyper.call(e.method, target, d.lines, d.body).status
+    report.sent += 1
+    if status < 300 { add(mut report, e, target, d.body, "the operation needs auth and answered $status without credentials") }
+}

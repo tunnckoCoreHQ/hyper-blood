@@ -13,4 +13,5 @@ The documents for users are in [[docs/index.md]]. The glossary at [[docs/referen
 - [[website]]: the site, its previews, and its deploys
 - [[release]]: the changesets, the nightly, and the stable release
 - [[http-plugins]]: what the HTTP plugins refuse, and why
+- [[testing]]: the test kit, and what its fuzzer can prove
 - [[adr]]: the decisions

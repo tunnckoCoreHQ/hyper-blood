@@ -1,0 +1,66 @@
+/// The fuzzer against an API that uses every kind of type, rule and parameter.
+namespace hyper.testing.zoo
+
+fn is_lucky(x: str) -> bool { x.contains("7") }
+
+type Percent = u8 where self <= 100
+
+@derive(hyper.Schema, Eq, Show)
+@hyper.Schema(tag: "type", rename_all: "snake_case")
+enum Shape { Circle { @hyper.Schema(min: 1) r: u32 }, Empty }
+
+@derive(hyper.Schema, Eq, Show)
+enum Move { Stay, Go { @hyper.Schema(max: 0) x: i32, y: i64 } }
+
+@derive(hyper.Schema, Eq, Show)
+struct Leaf { @hyper.Schema(format: "email") mail: str, @hyper.Schema(format: "uuid") id: str }
+
+@derive(hyper.Schema)
+@hyper.Schema(rename_all: "camelCase", deny_unknown_fields: true)
+struct Animal {
+    @hyper.Schema(min_len: 2, max_len: 5) short_name: str,
+    @hyper.Schema(min: -5, max: 5) mood: i64,
+    legs: u64,
+    weight: f64,
+    hungry: Percent,
+    shape: Shape,
+    step: Option<Move>,
+    @hyper.Schema(min_len: 1, max_len: 3) leaves: Vec<Leaf>,
+    counts: Map<str, u16>,
+    free: std.json.Value,
+    @hyper.Schema(format: "date-time") born: Option<str>,
+    @hyper.Schema(pattern: "^[a-z]{3}$", example: "\"abc\"") code: str,
+    @hyper.Schema(valid: is_lucky, message: "must be lucky") lucky: str,
+    tame: bool = false,
+}
+
+@derive(hyper.Api)
+@hyper.api(prefix: "/zoo")
+service Zoo {
+    @hyper.post(path: "/animals")
+    fn add(animal: Animal) -> Animal
+    @hyper.put(path: "/batch")
+    fn batch(animals: Vec<Animal>) -> u64
+    @hyper.get(path: "/cages/{id}/files/*rest")
+    fn file(id: i64, rest: str) -> str
+    @hyper.get(path: "/find")
+    fn find(p: Percent, ratio: Option<f64>, wild: bool, mail: Vec<str>) -> Vec<str>
+    @hyper.patch(path: "/raw")
+    @hyper.raw_body(bytes)
+    fn raw(bytes: Vec<u8>) -> Vec<u8>
+    @hyper.delete(path: "/animals/{name}")
+    fn remove(name: str)
+}
+
+layer ZooLive: Zoo {
+    fn add(animal: Animal) -> Animal { animal.clone() }
+    fn batch(animals: Vec<Animal>) -> u64 { animals.len() }
+    fn file(id: i64, rest: str) -> str { "$id $rest" }
+    fn find(p: Percent, ratio: Option<f64>, wild: bool, mail: Vec<str>) -> Vec<str> { mail.clone() }
+    fn raw(bytes: Vec<u8>) -> Vec<u8> { bytes.clone() }
+    fn remove(name: str) {}
+}
+
+test "every kind of type and parameter keeps its spec" (seed: u64) {
+    provide { ZooLive, Zoo.App } { hyper.testing.fuzz(seed, hyper.testing.FuzzOptions { runs: 60 }).expect_clean() }
+}

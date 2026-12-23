@@ -1,0 +1,198 @@
+/// Makes input from the spec: values that keep every rule, and values that break one.
+namespace hyper.testing
+
+/// The draws of one run. `sure` turns false when the spec holds a rule that no value can be made
+/// for, such as a pattern without an example, so a refusal then proves nothing.
+priv struct Maker {
+    tape: std.Tape,
+    sure: bool = true,
+    depth: u64 = 0,
+}
+
+priv const NASTY: [str; 8] = ["milk", "a \"quoted\" one", "\\u0000", "tab\tand\nline", "Ünïcödé", "🩸🩸", "' OR 1=1 --", "<script>"]
+priv const PLAIN: str = "abcdefghijklmnopqrstuvwxyz0123456789-_"
+
+/// `count` characters that a path, a header and a cookie all take.
+priv fn plain(mut m: Maker, count: u64) -> str {
+    let out = ""
+    for _ in 0..count {
+        let i = m.tape.pick(PLAIN.len())
+        out.push(PLAIN[i..i + 1])
+    }
+    out
+}
+
+priv fn length(mut m: Maker, r: hyper.Rules, least: u64) -> u64 {
+    let lo = std.num.max(r.min_len ?? 0, least)
+    let hi = r.max_len ?? lo.saturating_add(12)
+    if lo > hi { m.sure = false; return lo }
+    match m.tape.pick(4) {
+        0 => lo,
+        1 => if hi - lo <= 4096 { hi } else { lo },
+        _ => m.tape.uint_span(lo, std.num.min(hi, lo.saturating_add(40))),
+    }
+}
+
+/// A text that keeps `r`. `simple` keeps it to characters that need no escape on the wire.
+priv fn text(mut m: Maker, r: hyper.Rules, simple: bool) -> str {
+    if !r.pattern.is_empty() || (!r.format.is_empty() && (r.min_len.is_some() || r.max_len.is_some())) { m.sure = false }
+    if !r.format.is_empty() {
+        let n = m.tape.pick(10)
+        return match r.format {
+            "email" => "ada$n@example.com",
+            "uuid" => "9b2f0c5e-7a41-4d3b-8e6a-01234567890$n",
+            "uri" => "https://example.com/$n",
+            "date" => "2024-02-2$n",
+            "date-time" => "2024-02-29T23:59:5${n}Z",
+            "ipv4" => "192.0.2.$n",
+            "hostname" => "host$n.example.com",
+            _ => { m.sure = false; "x$n" },
+        }
+    }
+    let count = length(mut m, r, if simple { 1 } else { 0 })
+    if !simple && m.tape.pick(3) == 0 {
+        let odd = NASTY[m.tape.pick(8)]
+        let long = hyper.internal.count_chars(odd)
+        if long >= (r.min_len ?? 0) && long <= (r.max_len ?? long) { return odd.clone() }
+    }
+    plain(mut m, count)
+}
+
+/// The most that an integer of the type holds, and its least.
+priv fn span(bits: u8, signed: bool) -> (i64, u64) {
+    if signed {
+        if bits >= 64 { (std.i64.MIN, 0x7fff_ffff_ffff_ffff) } else { (0 - (1i64 << (bits.to_i64() - 1)), (1u64 << (bits.to_u32() - 1)) - 1) }
+    } else {
+        (0, if bits >= 64 { std.u64.MAX } else { (1u64 << bits.to_u64()) - 1 })
+    }
+}
+
+priv fn whole(mut m: Maker, bits: u8, signed: bool, r: hyper.Rules) -> str {
+    let (least, most) = span(bits, signed)
+    let lo: i64 = std.num.max(least, r.min ?? least)
+    if lo >= 0 {
+        let from = lo.to_u64()
+        let to: u64 = match r.max { .Some(x) => if x < 0 { 0 } else { std.num.min(most, x.to_u64()) }, .None => most }
+        if from > to { m.sure = false; return "$from" }
+        return match m.tape.pick(4) { 0 => "$from", 1 => "$to", _ => "${m.tape.uint_span(from, to)}" }
+    }
+    let to: i64 = std.num.min(most.to_i64(), r.max ?? std.i64.MAX)
+    if lo > to { m.sure = false; return "$lo" }
+    match m.tape.pick(4) { 0 => "$lo", 1 => "$to", _ => "${m.tape.int_span(lo, to)}" }
+}
+
+priv fn quoted(x: str) -> str { std.json.encode(x) }
+
+/// A JSON value of `ty` that keeps `r` and every rule inside the type.
+priv fn json(mut m: Maker, ty: hyper.Type, r: hyper.Rules, defs: hyper.Defs) -> str {
+    m.depth += 1
+    let out = json_at(mut m, ty, r, defs)
+    m.depth -= 1
+    out
+}
+
+priv fn json_at(mut m: Maker, ty: hyper.Type, r: hyper.Rules, defs: hyper.Defs) -> str {
+    match ty {
+        .Any => ["null", "true", "-1.5e3", "\"x\"", "[1,{}]", "{\"a\":{\"b\":[]}}"][m.tape.pick(6)].clone(),
+        .Nothing => "null",
+        .Bool => if m.tape.bool() { "true" } else { "false" },
+        .Int { bits, signed } => whole(mut m, bits, signed, r),
+        .Float { .. } => {
+            if r.min.is_none() && r.max.is_none() { return ["0", "-1.5", "3.25", "1e10", "7"][m.tape.pick(5)].clone() }
+            whole(mut m, 32, true, r)
+        },
+        .Text => quoted(text(mut m, r, false)),
+        .Bytes => { m.sure = false; "\"\"" },
+        .Maybe { inner } => if m.depth > 6 || m.tape.pick(3) == 0 { "null" } else { json(mut m, inner.view(), r, defs) },
+        .List { item } => {
+            let count = if m.depth > 6 { r.min_len ?? 0 } else { std.num.max(std.num.min(length(mut m, r, 0), 20), r.min_len ?? 0) }
+            let items = [json(mut m, item.view(), hyper.Rules {}, defs) for _ in 0..count]
+            "[${std.text.join(items, ",")}]"
+        },
+        .Dict { value } => {
+            let count = if m.depth > 6 { r.min_len ?? 0 } else { std.num.max(std.num.min(length(mut m, r, 0), 20), r.min_len ?? 0) }
+            let items = ["\"k$i\":${json(mut m, value.view(), hyper.Rules {}, defs)}" for i in 0..count]
+            "{${std.text.join(items, ",")}}"
+        },
+        .Ref { name } => {
+            let .Some(def) = defs.find(name) else { m.sure = false; return "null" }
+            match def.shape {
+                .Alias { ty: inner } => json(mut m, inner, r, defs),
+                .Choice { variants } => quoted(variants[m.tape.pick(variants.len())].name),
+                .Object { fields, .. } => "{${std.text.join(members(mut m, fields, defs), ",")}}",
+                .Union { tag, variants } => {
+                    let v = variants[m.tape.pick(variants.len())]
+                    let inside = members(mut m, v.fields, defs)
+                    if !tag.is_empty() {
+                        inside.push("${quoted(tag)}:${quoted(v.name)}")
+                        return "{${std.text.join(inside, ",")}}"
+                    }
+                    if v.fields.is_empty() { quoted(v.name) } else { "{${quoted(v.name)}:{${std.text.join(inside, ",")}}}" }
+                },
+            }
+        },
+    }
+}
+
+priv fn member(mut m: Maker, f: hyper.Field, defs: hyper.Defs) -> str {
+    let value = if !f.example.is_empty() && !f.rules.pattern.is_empty() { f.example.clone() } else { json(mut m, f.ty, f.rules, defs) }
+    "${quoted(f.name)}:$value"
+}
+
+priv fn members(mut m: Maker, fields: Vec<hyper.Field>, defs: hyper.Defs) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in fields {
+        if f.required || (m.depth < 6 && m.tape.bool()) { out.push(member(mut m, f, defs)) }
+    }
+    out
+}
+
+/// A JSON value that breaks `ty` or `r` in one place, or `None` when the type takes everything.
+priv fn broken(mut m: Maker, ty: hyper.Type, r: hyper.Rules, defs: hyper.Defs) -> Option<str> {
+    match ty {
+        .Any | .Nothing | .Bytes => .None,
+        .Bool => .Some("\"maybe\""),
+        .Int { bits, signed } => {
+            if r.max is .Some(x) && x < std.i64.MAX && m.tape.bool() { return .Some("${x + 1}") }
+            if r.min is .Some(x) && x > std.i64.MIN && m.tape.bool() { return .Some("${x - 1}") }
+            .Some(match m.tape.pick(3) { 0 => "\"x\"", 1 => "99999999999999999999999", _ => if signed { "1.5" } else { "-1" } })
+        },
+        .Float { .. } => .Some("\"x\""),
+        .Text => {
+            if r.min_len is .Some(n) && n > 0 && m.tape.bool() { return .Some("\"\"") }
+            if r.max_len is .Some(n) && n < 4096 && m.tape.bool() { return .Some(quoted(plain(mut m, n + 1))) }
+            if !r.format.is_empty() && !hyper.internal.matches_format(" ?", r.format) && m.tape.bool() { return .Some("\" ?\"") }
+            .Some("7")
+        },
+        .Maybe { inner } => broken(mut m, inner.view(), r, defs),
+        .List { item } => {
+            if m.tape.bool() { return .Some("{}") }
+            let .Some(bad) = broken(mut m, item.view(), hyper.Rules {}, defs) else { return .Some("{}") }
+            .Some("[$bad]")
+        },
+        .Dict { .. } => .Some("[]"),
+        .Ref { name } => {
+            let .Some(def) = defs.find(name) else { return .None }
+            match def.shape {
+                .Alias { ty: inner } => broken(mut m, inner, r, defs),
+                .Choice { .. } => .Some("\"no such choice\""),
+                .Union { .. } => .Some("\"no such variant\""),
+                .Object { fields, .. } => {
+                    if fields.is_empty() || m.tape.pick(5) == 0 { return .Some("[]") }
+                    let at = m.tape.pick(fields.len())
+                    let out: Vec<str> = []
+                    for i in 0..fields.len() {
+                        let f = fields[i]
+                        if i != at {
+                            if f.required { out.push(member(mut m, f, defs)) }
+                        } else if !(f.required && !(f.ty is .Maybe { .. }) && m.tape.pick(3) == 0) {
+                            let .Some(bad) = broken(mut m, f.ty, f.rules, defs) else { return .Some("[]") }
+                            out.push("${quoted(f.name)}:$bad")
+                        }
+                    }
+                    .Some("{${std.text.join(out, ",")}}")
+                },
+            }
+        },
+    }
+}
