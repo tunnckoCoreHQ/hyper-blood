@@ -1,0 +1,36 @@
+/// The API of the benchmark of Hyper.
+namespace bench.on_hyper
+
+@derive(hyper.Schema)
+pub struct Message { pub message: str }
+
+@derive(hyper.Schema)
+pub struct User { pub id: str, pub name: str }
+
+@derive(hyper.Schema)
+pub struct NewUser { pub name: str, pub role: str }
+
+@derive(hyper.Schema)
+pub struct Added { pub ok: bool, pub name: str, pub role: str }
+
+@derive(hyper.Api)
+pub service Bench {
+    @hyper.get(path: "/plaintext")
+    fn plaintext() -> str
+
+    @hyper.get(path: "/json")
+    fn json() -> Message
+
+    @hyper.get(path: "/users/{id}")
+    fn user(id: str, name: str) -> User
+
+    @hyper.post(path: "/users")
+    fn add(user: NewUser) -> Added
+}
+
+pub layer BenchLive: Bench {
+    fn plaintext() -> str { "Hello, World!" }
+    fn json() -> Message { Message { message: "Hello, World!" } }
+    fn user(id: str, name: str) -> User { User { id: id.clone(), name: name.clone() } }
+    fn add(user: NewUser) -> Added { Added { ok: true, name: user.name.clone(), role: user.role.clone() } }
+}

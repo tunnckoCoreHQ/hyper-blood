@@ -1,0 +1,23 @@
+/// The servers of the benchmark in one program. `bench/run.ts` starts them.
+///
+///     blood run --release bench.main -- hyper-safe 8080    `hyper.serve` with its defaults
+///     blood run --release bench.main -- hyper 8080         without the safe headers, as Hyper runs it
+///     blood run --release bench.main -- http 8080          the same API on `pkg/http` alone
+///     blood run --release bench.main -- in-memory          the cost of a request without a socket
+namespace bench
+
+pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, http.RouteConflict } {
+    let port = std.num.parse_u16(std.sys.Env.arg(1) ?? "") ?? 8080
+    match std.sys.Env.arg(0) ?? "" {
+        "hyper-safe" => provide { on_hyper.BenchLive, on_hyper.Bench.App } { hyper.serve(port)? },
+        "hyper" => provide { on_hyper.BenchLive, on_hyper.Bench.App, hyper.PlainHeaders } { hyper.serve(port)? },
+        "http" => provide { on_http.BenchLive, on_http.Bench.App } { http.serve(port)? },
+        "in-memory" => {
+            provide { on_http.BenchLive, on_http.Bench.App } { in_memory.each("pkg/http")? }
+            provide { on_hyper.BenchLive, on_hyper.Bench.App, hyper.PlainHeaders, hyper.Http } { in_memory.each("hyper-blood")? }
+            provide { on_hyper.BenchLive, on_hyper.Bench.App, hyper.Http } { in_memory.each("hyper-blood, safe headers")? }
+        },
+        _ => { std.sys.Stdio.eprintln("usage: hyper-safe|hyper|http PORT, or in-memory"); return 2 },
+    }
+    0
+}
