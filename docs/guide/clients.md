@@ -8,12 +8,12 @@ description: A client for your API in the language of its caller, from the same 
 `hyper.client.generate` writes a client for your API as source files. It reads the spec, so the client has the same types, checks and failures as the server.
 
 ```rust
-for file in hyper.client.generate(Todos.spec(), "typescript")? {
+for file in hyper.client.generate(Books.spec(), "typescript")? {
     std.sys.write_text(file.path, file.text)?
 }
 ```
 
-The third argument is `hyper.client.Options { package: "todos", base_url: "https://api.example.com" }`. Without a `package`, the title of the API names the file.
+The third argument is `hyper.client.Options { package: "books", base_url: "https://api.example.com" }`. Without a `package`, the title of the API names the file.
 
 | Language | Name | Needs |
 | --- | --- | --- |
@@ -49,14 +49,14 @@ A client does not follow a redirect, so your credentials never reach another hos
 ## TypeScript
 
 ```ts
-import { Client, TodoMissingError } from "./todos.ts"
+import { Client, BookMissingError } from "./books.ts"
 
 const api = new Client({ baseUrl: "http://localhost:8080", auth: { bearer: token }, timeout: 5_000 })
 
 try {
-  const todo = await api.todos.get({ id: 7n })
+  const book = await api.books.get({ id: 7n })
 } catch (error) {
-  if (error instanceof TodoMissingError) console.log(error.message)
+  if (error instanceof BookMissingError) console.log(error.message)
 }
 ```
 
@@ -67,13 +67,13 @@ A browser sends its own cookies and ignores the ones you set.
 ## Python
 
 ```python
-import todos
+import books
 
-api = todos.Client("http://localhost:8080", auth=todos.Auth(bearer=token), timeout=5)
+api = books.Client("http://localhost:8080", auth=books.Auth(bearer=token), timeout=5)
 
 try:
-    todo = api.todos.get(7)
-except todos.TodoMissingError as error:
+    book = api.books.get(7)
+except books.BookMissingError as error:
     print(error.message)
 ```
 
@@ -82,15 +82,15 @@ The types pass `mypy --strict`. The client blocks while it waits. An answer that
 ## Go
 
 ```go
-api := todos.New(todos.Options{BaseURL: "http://localhost:8080", Auth: todos.Auth{Bearer: token}})
+api := books.New(books.Options{BaseURL: "http://localhost:8080", Auth: books.Auth{Bearer: token}})
 
-todo, err := api.Todos.Get(ctx, 7)
-if errors.Is(err, todos.ErrTodoMissing) {
+book, err := api.Books.Get(ctx, 7)
+if errors.Is(err, books.ErrBookMissing) {
 	fmt.Println(err)
 }
 ```
 
-An optional field is a pointer, and `todos.Ptr(5)` makes one. An enum with fields is a struct with one pointer for each variant, and exactly one of them is set. Options that can be left out are one struct, which may be `nil`.
+An optional field is a pointer, and `books.Ptr(5)` makes one. An enum with fields is a struct with one pointer for each variant, and exactly one of them is set. Options that can be left out are one struct, which may be `nil`.
 
 The context ends a request early. `Options.HTTP` takes an `*http.Client` of your own, and then its rule for redirects holds.
 
@@ -99,9 +99,9 @@ The context ends a request early. `Options.HTTP` takes an `*http.Client` of your
 ```rust
 let api = Client::new("http://localhost:8080", Auth { bearer: Some(token), ..Auth::default() });
 
-match api.todos().get(7) {
-    Ok(todo) => println!("{}", todo.title),
-    Err(error) if error.code() == Some(&Code::TodoMissing) => println!("{error}"),
+match api.books().get(7) {
+    Ok(book) => println!("{}", book.title),
+    Err(error) if error.code() == Some(&Code::BookMissing) => println!("{error}"),
     Err(error) => return Err(error),
 }
 ```
@@ -111,11 +111,11 @@ The client blocks while it waits. Implement `Transport` to send the requests wit
 ## Blood
 
 ```rust
-let api = todos.Client { base_url: "http://localhost:8080", auth: todos.Auth { bearer: .Some(token) } }
+let api = books.Client { base_url: "http://localhost:8080", auth: books.Auth { bearer: .Some(token) } }
 
-match try api.todos_get(7) {
-    .Ok(todo) => std.sys.Stdio.eprintln(todo.title),
-    .Err(error) => if error is .TodoMissing { problem } { std.sys.Stdio.eprintln(problem.message) },
+match try api.books_get(7) {
+    .Ok(book) => std.sys.Stdio.eprintln(book.title),
+    .Err(error) => if error is .BookMissing { problem } { std.sys.Stdio.eprintln(problem.message) },
 }
 ```
 
@@ -124,27 +124,27 @@ The requests go through the `http.Client` that your program provides, so a test 
 ## Ruby
 
 ```ruby
-require_relative "todos"
+require_relative "books"
 
-api = Todos::Client.new("http://localhost:8080", auth: Todos::Auth.new(bearer: token), timeout: 5)
+api = Books::Client.new("http://localhost:8080", auth: Books::Auth.new(bearer: token), timeout: 5)
 
 begin
-  todo = api.todos.get(7)
-rescue Todos::TodoMissingError => e
+  book = api.books.get(7)
+rescue Books::BookMissingError => e
   puts e.message
 end
 ```
 
-A struct is a `Data` class, so `todo.with(title: "milk")` makes a changed copy. The comments have the types for YARD.
+A struct is a `Data` class, so `book.with(title: "Dune")` makes a changed copy. The comments have the types for YARD.
 
 ## PHP
 
 ```php
-$api = new Todos\Client('http://localhost:8080', new Todos\Auth(bearer: $token), timeout: 5);
+$api = new Books\Client('http://localhost:8080', new Books\Auth(bearer: $token), timeout: 5);
 
 try {
-    $todo = $api->todos->get(7);
-} catch (Todos\TodoMissingException $error) {
+    $book = $api->books->get(7);
+} catch (Books\BookMissingException $error) {
     echo $error->getMessage();
 }
 ```
@@ -158,9 +158,9 @@ var api = new Client(new ClientOptions { BaseUrl = "http://localhost:8080", Auth
 
 try
 {
-    var todo = await api.Todos.GetAsync(7);
+    var book = await api.Books.GetAsync(7);
 }
-catch (TodoMissingException error)
+catch (BookMissingException error)
 {
     Console.WriteLine(error.Message);
 }
@@ -171,16 +171,16 @@ Every method takes a `CancellationToken`. `ClientOptions.Http` takes an `HttpCli
 ## Java
 
 ```java
-var api = new Todos("http://localhost:8080", Todos.Auth.bearer(token));
+var api = new Books("http://localhost:8080", Books.Auth.bearer(token));
 
 try {
-    var todo = api.todos().get(BigInteger.valueOf(7));
-} catch (Todos.TodoMissingException error) {
+    var book = api.books().get(BigInteger.valueOf(7));
+} catch (Books.BookMissingException error) {
     System.out.println(error.getMessage());
 }
 ```
 
-Every type is inside the class of the API. A field that can be left out is `null`, and `withTitle("milk")` makes a changed copy. An unsigned integer of 64 bits is a `BigInteger`. A second constructor takes a `Supplier<Auth>`, the time limit and a `Transport`.
+Every type is inside the class of the API. A field that can be left out is `null`, and `withTitle("Dune")` makes a changed copy. An unsigned integer of 64 bits is a `BigInteger`. A second constructor takes a `Supplier<Auth>`, the time limit and a `Transport`.
 
 ## Kotlin
 
@@ -188,8 +188,8 @@ Every type is inside the class of the API. A field that can be left out is `null
 val api = Client("http://localhost:8080") { Auth(bearer = token) }
 
 try {
-    val todo = api.todos.get(7u)
-} catch (error: TodoMissingException) {
+    val book = api.books.get(7u)
+} catch (error: BookMissingException) {
     println(error.message)
 }
 ```
@@ -202,8 +202,8 @@ The file needs the Kotlin plugin for serialization. It is for the JVM, because i
 let api = Client(baseURL: "http://localhost:8080") { Auth(bearer: token) }
 
 do {
-    let todo = try await api.todos.get(id: 7)
-} catch let error as APIError where error.code == .todoMissing {
+    let book = try await api.books.get(id: 7)
+} catch let error as APIError where error.code == .bookMissing {
     print(error.message)
 }
 ```
@@ -214,8 +214,8 @@ do {
 final api = Client('http://localhost:8080', auth: () => Auth(bearer: token));
 
 try {
-  final todo = await api.todos.get_(BigInt.from(7));
-} on TodoMissingException catch (error) {
+  final book = await api.books.get_(BigInt.from(7));
+} on BookMissingException catch (error) {
   print(error.message);
 }
 ```
@@ -225,11 +225,11 @@ An unsigned integer of 64 bits is a `BigInt`. A name that is a word of Dart ends
 ## Elixir
 
 ```elixir
-api = %Todos.Client{base_url: "http://localhost:8080", auth: %Todos.Auth{bearer: token}}
+api = %Books.Client{base_url: "http://localhost:8080", auth: %Books.Auth{bearer: token}}
 
-case Todos.TodosApi.get(api, 7) do
-  {:ok, todo} -> todo.title
-  {:error, %Todos.Error{code: :todo_missing} = error} -> error.message
+case Books.BooksApi.get(api, 7) do
+  {:ok, book} -> book.title
+  {:error, %Books.Error{code: :book_missing} = error} -> error.message
 end
 ```
 
@@ -238,12 +238,12 @@ The client sends with `:httpc`, which has no `QUERY` method. For an operation wi
 ## curl
 
 ```sh
-export TODOS_BASE_URL=http://localhost:8080 TODOS_BEARER=$TOKEN
+export BOOKS_BASE_URL=http://localhost:8080 BOOKS_BEARER=$TOKEN
 
-bash todos.sh help
-bash todos.sh todos_get 7
-bash todos.sh todos_list --done true
-bash todos.sh todos_add '{"title":"milk"}'
+bash books.sh help
+bash books.sh books_get 7
+bash books.sh books_list --read true
+bash books.sh books_add '{"title":"Dune"}'
 ```
 
 The script prints the answer of the server. A failure goes to stderr with its code, and the exit status is 22. The credentials come from the environment, and the script keeps them out of the list of processes.
@@ -251,17 +251,17 @@ The script prints the answer of the server. A failure goes to stderr with its co
 ## C
 
 ```c
-todos_client client = {.base_url = "http://localhost:8080", .auth = {.bearer = token}};
-todos_arena *arena = todos_arena_new();
-todos_error error;
-todos_todo todo;
+books_client client = {.base_url = "http://localhost:8080", .auth = {.bearer = token}};
+books_arena *arena = books_arena_new();
+books_error error;
+books_book book;
 
-if (todos_todos_get(&client, arena, 7, &todo, &error) == TODOS_OK) {
-    puts(todo.title);
-} else if (error.code == TODOS_ERROR_TODO_MISSING) {
+if (books_books_get(&client, arena, 7, &book, &error) == BOOKS_OK) {
+    puts(book.title);
+} else if (error.code == BOOKS_ERROR_BOOK_MISSING) {
     puts(error.message);
 }
-todos_arena_free(arena);
+books_arena_free(arena);
 ```
 
 There is a header and a source file, for a program that links libcurl and yyjson. The arena holds every reply and every error, and one call frees them all. A value that can be left out is behind a pointer, and `NULL` leaves it out. A field for any JSON is its text. A string with a zero byte in a reply is refused, because text in C ends there. Call `curl_global_init` before you start threads.

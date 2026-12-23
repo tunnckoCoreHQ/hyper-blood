@@ -8,54 +8,54 @@
 > **Do not use this in production.** Blood is a pre-alpha language, and its cryptography and TLS are unaudited. The sign-in parts of this library build on them. A runtime trap in a handler ends the whole server process.
 
 ```rust
-/// One thing to do.
+/// A book on the shelf.
 @derive(hyper.Schema)
-pub struct Todo { pub id: u64, pub title: str }
+pub struct Book { pub id: u64, pub title: str }
 
 @derive(hyper.Schema)
-pub struct NewTodo {
-    /// What to do.
+pub struct NewBook {
+    /// The title on the cover.
     @hyper.Schema(min_len: 1, max_len: 200) pub title: str,
 }
 
 @derive(hyper.Api)
-@hyper.api(title: "Todos", version: "1.0.0")
-pub shareable service Todos {
-    /// Adds a todo.
-    @hyper.post(path: "/todos", status: 201, tool: true)
-    fn add(todo: NewTodo) -> Todo
+@hyper.api(title: "Books", version: "1.0.0")
+pub shareable service Books {
+    /// Adds a book.
+    @hyper.post(path: "/books", status: 201, tool: true)
+    fn add(book: NewBook) -> Book
 }
 
-pub layer TodosLive: Todos {
-    fn add(todo: NewTodo) -> Todo { Todo { id: 1, title: todo.title.clone() } }
+pub layer BooksLive: Books {
+    fn add(book: NewBook) -> Book { Book { id: 1, title: book.title.clone() } }
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
-    provide { TodosLive, Todos.App, hyper.openapi.Serve(hyper.openapi.Options {}) } { hyper.cli.run("todos") }
+    provide { BooksLive, Books.App, hyper.openapi.Serve(hyper.openapi.Options {}) } { hyper.cli.run("shelf") }
 }
 ```
 This one definition gives all of these, and none of them needs more code:
 
 | Command | What you get |
 | --- | --- |
-| `todos serve` | The server. It checks the input, and it has `/openapi.json` and a page at `/docs` |
-| `todos call todos add --title milk` | A CLI for the API |
-| `todos mcp` | The operations with `tool: true` as MCP tools, over standard input and output |
-| `todos client typescript` | A typed client, in one of 15 languages |
-| `todos openapi` | The OpenAPI 3.1 document |
-| `todos routes`, `todos security` | Every operation with its access, and a check for unsafe settings |
+| `shelf serve` | The server. It checks the input, and it has `/openapi.json` and a page at `/docs` |
+| `shelf books add --title Dune` | A CLI for the API |
+| `shelf mcp` | The operations with `tool: true` as MCP tools, over standard input and output |
+| `shelf client typescript` | A typed client, in one of 15 languages |
+| `shelf openapi` | The OpenAPI 3.1 document |
+| `shelf routes`, `shelf security` | Every operation with its access, and a check for unsafe settings |
 
 ## Install
 
 You need Blood 0.0.19 and Clang 16 or newer. It is tested on Linux only. On NixOS, `nix develop github:tunnckoCoreHQ/hyper-blood` has both.
 
-1. Make a project with `blood new todos`.
+1. Make a project with `blood new shelf`.
 2. Copy the `package.blood` from the page [Install](docs/guide/install.md). It names each access that the library gets, because Blood gives a package from outside nothing by default.
 3. Run `blood pkg lock`.
-4. Put the example above into `main.blood`, below the line `namespace todos`.
-5. Run `blood run todos.main -- serve`.
+4. Put the example above into `main.blood`, below the line `namespace shelf`.
+5. Run `blood run shelf.main -- serve`.
 
-[`examples/todos`](examples/todos/main.blood) is a larger version with tests. On a laptop with 12 threads, its first build took 13 seconds with `--dev`, and a build after one change took 2 seconds. The release binary has 4.9 MB and uses 6.5 MB of memory while it serves.
+[`examples/shelf`](examples/shelf/main.blood) is a larger version with tests. On a laptop with 12 threads, its first build took 13 seconds with `--dev`, and a build after one change took 2 seconds. The release binary has 4.9 MB and uses 6.5 MB of memory while it serves.
 
 ## What is there
 

@@ -15,8 +15,8 @@ provide {
     http.DnsLookup
     std.Log.Null
     log.Stderr(log.Stderr.Config { format: .Json })
-    TodosInMemory
-    Todos.App
+    BooksInMemory
+    Books.App
     hyper.msgpack.Plugin
     hyper.static_files.Plugin(hyper.static_files.Config { root: "public" })
     hyper.proxy.Plugin(hyper.proxy.Config { target: "http://10.0.0.7:9000", prefix: "/upstream" })
@@ -32,7 +32,7 @@ provide {
     hyper.ip_filter.Plugin(hyper.ip_filter.Config { deny: ["192.0.2.0/24"] })
     hyper.log.Plugin(hyper.log.Config {})
     hyper_otel.Metrics(hyper_otel.MetricsConfig { token })
-    hyper_otel.Spans.Live("todos")
+    hyper_otel.Spans.Live("shelf")
     hyper_otel.Plugin(hyper_otel.Config {})
     hyper_peers.SocketPeers
 } { hyper_otel.sending(otel.OtlpHttpConfig.from_env()?) { hyper.serve(8080)? } }
@@ -198,7 +198,7 @@ The whole answer is in memory before the caller gets it, so event streams and We
 `hyper.log` writes one event for each request to `std.Log`. A layer such as `log.Stderr` of Blood's `log` package says where it goes and in which format:
 
 ```json
-{"level":"info","msg":"request","fields":{"status":200,"duration_us":180,"request_id":"my-id","method":"GET","operation":"todos_get","route":"/todos/{id}","ip":"192.0.2.9","caller":"ada","auth":"jwt"}}
+{"level":"info","msg":"request","fields":{"status":200,"duration_us":180,"request_id":"my-id","method":"GET","operation":"books_get","route":"/books/{id}","ip":"192.0.2.9","caller":"ada","auth":"jwt"}}
 ```
 
 An operation adds fields with `hyper.log.set(mut c, "plan", "pro")`, and reads the id with `hyper.log.request_id(c)`. The answer carries it in `X-Request-Id`. A plain id that the caller sent is kept, unless `trust_request_id` is `false`.
@@ -222,7 +222,7 @@ deps: [
 
 `hyper` and `hyper_otel` have to be at the same commit. When you add `hyper_otel` later, run `blood pkg update` first.
 
-`hyper_otel.Plugin` makes one span for each request, with the name `GET /todos/{id}`. `hyper_otel.sending(config) { .. }` sends the spans to an OTLP collector from a second thread. `otel.OtlpHttpConfig.from_env()` reads the `OTEL_EXPORTER_OTLP_*` variables, and the default is `http://localhost:4318`.
+`hyper_otel.Plugin` makes one span for each request, with the name `GET /books/{id}`. `hyper_otel.sending(config) { .. }` sends the spans to an OTLP collector from a second thread. `otel.OtlpHttpConfig.from_env()` reads the `OTEL_EXPORTER_OTLP_*` variables, and the default is `http://localhost:4318`.
 
 - It continues the trace in `traceparent`. Set `accept_traceparent: false` for a public API, because any caller could choose the id.
 - `ratio` is the part of the new traces that is recorded.

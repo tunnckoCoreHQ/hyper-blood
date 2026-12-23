@@ -1,7 +1,7 @@
 /// The one entry of an app binary: it serves the app, describes it, checks it and calls it.
 ///
 ///     pub fn main() -> u8 needs { std.sys.Host } {
-///         provide { TodosInMemory, Todos.App } { hyper.cli.run("todos") }
+///         provide { BooksInMemory, Books.App } { hyper.cli.run("shelf") }
 ///     }
 namespace hyper.cli
 
@@ -10,11 +10,16 @@ namespace hyper.cli
 priv struct Route { method: str, path: str, operation: str, auth: bool, scopes: Vec<str>, tool: bool, hidden: bool }
 
 /// Runs the command line of the process and returns its exit code. `port` is for `serve` when
-/// neither `--port` nor `PORT` says one, and `call` goes to the same port of this machine.
+/// neither `--port` nor `PORT` says one, and the commands of an API go to the same port of this machine.
 pub fn run(name: str, port: u16 = 8080) -> u8 needs { hyper.App, std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots } {
     let spec = hyper.App.spec()
+    if clash(spec) is .Some(message) {
+        std.sys.Stdio.eprintln("error: $message")
+        return EXIT_FAILED
+    }
     let url = "http://127.0.0.1:$port"
     let tree = cli.with_version(cli.root(name.clone(), title(spec)), spec.version)
+    let commands = grow(mut tree, spec, name, url)
 
     let serve = cli.sub(mut tree, cli.ROOT_CMD, "serve", "Serve the app on this machine")
     let _ = cli.arg(mut tree, serve, "port", .Maybe, cli.Attrs { role: option("port", "p", "PORT"), help: "The port, or PORT. Without both: $port" })
@@ -33,12 +38,9 @@ pub fn run(name: str, port: u16 = 8080) -> u8 needs { hyper.App, std.sys.Clock, 
     let security = cli.sub(mut tree, cli.ROOT_CMD, "security", "Check the app for unsafe settings")
     json_flag(mut tree, security)
     let _ = cli.arg(mut tree, security, "check", .Flag, cli.Attrs { role: .Flag { long: "check" }, help: "Exit with 1 when a check fails, for CI" })
-    let call = cli.sub(mut tree, cli.ROOT_CMD, "call", "Call an operation of a running server")
-    let commands = grow(mut tree, call, spec, name, url)
 
-    let m = try { cli.matches(move tree, std.os.args())? } catch { u => return cli.report(u) }
+    let m = try { cli.matches(move tree, std.os.args())? } catch { u => return cli.report(two_groups(move u)) }
     let chosen = cli.chosen(m, cli.ROOT_CMD)
-    if chosen == call { return online(m, call, commands, spec, name, url) }
     if chosen == tools { return serve_tools(cli.texts(m, tools, "header"), one(m, tools, "token", "${env_name(name)}_TOKEN", "")) }
     if chosen == routes { return list_routes(spec, cli.count_hits(m, routes, "json") > 0) }
     if chosen == openapi { return print_openapi(spec, cli.texts(m, openapi, "server")) }
@@ -47,7 +49,32 @@ pub fn run(name: str, port: u16 = 8080) -> u8 needs { hyper.App, std.sys.Clock, 
         return write_client(spec, text_of(m, source, "language"), text_of(m, source, "out"), options)
     }
     if chosen == security { return check_security(cli.count_hits(m, security, "json") > 0, cli.count_hits(m, security, "check") > 0) }
-    serve_on(one(m, serve, "port", "PORT", "$port"))
+    if chosen == serve { return serve_on(one(m, serve, "port", "PORT", "$port")) }
+    online(m, commands, spec, name, url)
+}
+
+/// The commands of every app, in the order of `run`. An API cannot have one of these names.
+priv const APP_COMMANDS: [str; 6] = ["serve", "mcp", "routes", "openapi", "client", "security"]
+
+/// What to rename when an API has the name of a command of the app.
+priv fn clash(s: hyper.Spec) -> Option<str> {
+    for e in s.endpoints {
+        if e.hidden { continue }
+        let word = api_word(e)
+        for taken in APP_COMMANDS {
+            if word == taken { return .Some("the service `${e.api}` and the command `$taken` of the app have the same name. Rename the service, such as `${e.api}Api`.") }
+        }
+    }
+    .None
+}
+
+/// The help of the app with its APIs and its own commands apart. The library has one list only,
+/// where the APIs come first and `serve` follows them.
+priv fn two_groups(move u: cli.Usage) -> cli.Usage {
+    if u.code == 0 && (try std.text.split_once(u.message, "\nCommands:\n")) is .Ok(page) && (try std.text.split_once(page.after, "\n  serve ")) is .Ok(list) {
+        u.message = "${page.before}\nAPI:\n${list.before}\n\nApp:\n  serve ${list.after}"
+    }
+    u
 }
 
 priv fn json_flag(mut tree: cli.Spec, at: cli.CmdId) {

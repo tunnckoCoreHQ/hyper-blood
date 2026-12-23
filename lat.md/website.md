@@ -4,7 +4,7 @@ The site at https://hyper-blood.wgw.lol has a landing page and the docs. Blume b
 
 The project is the folder `site`, with its own `package.json` and lockfile.
 
-- The landing page at `/` is [[site/pages/index.astro]]. It shows the definition of `examples/todos/main.blood` and the numbers of `docs/guide/benchmarks.md` from those files. The outputs next to the definition are copies of what the built example printed, so a change to an output needs a new copy. The build fails when a marked phrase is gone from the definition.
+- The landing page at `/` is [[site/pages/index.astro]]. It shows the definition of `examples/shelf/main.blood` and the numbers of `docs/guide/benchmarks.md` from those files. The outputs next to the definition are copies of what the built example printed, so a change to an output needs a new copy. The build fails when a marked phrase is gone from the definition.
 - The page `docs/guide/install.md` is `/docs/guide/install`. The sidebar follows the folders.
 - The logo and the favicon are `site/public/icon.svg`.
 - The colors are those of blood-lang.org. The accent, the fill and the background are in [[site/blume.config.ts]], and the other ones in `site/theme.css`. An error is amber, because the accent is red.

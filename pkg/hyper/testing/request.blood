@@ -1,9 +1,9 @@
 /// The test kit: requests in memory, assertions on replies, a check of every reply against the
 /// spec, and a fuzzer that reads the spec.
 ///
-///     test "a missing todo is a 404" {
-///         provide { TodosInMemory, Todos.App } {
-///             hyper.testing.get("/todos/9").send().expect_problem(404, "todo_missing")
+///     test "a missing book is a 404" {
+///         provide { BooksInMemory, Books.App } {
+///             hyper.testing.get("/books/9").send().expect_problem(404, "book_missing")
 ///         }
 ///     }
 namespace hyper.testing

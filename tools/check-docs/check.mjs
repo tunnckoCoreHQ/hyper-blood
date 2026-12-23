@@ -89,12 +89,12 @@ function program(block, i) {
     before = "@derive(hyper.Api)\npub shareable service Example {\n"
     after = "\n}"
   } else if (/^hyper\.(\w+\.)*[A-Z][\w.]*\(/.test(first)) {
-    before = `provide {\n${BASE}, hyper.store.Memory(1024), TodosInMemory, Todos.App,\n`
+    before = `provide {\n${BASE}, hyper.store.Memory(1024), BooksInMemory, Books.App,\n`
     after = "\n} {}"
     inTest = true
   } else if (!/^(pub |priv |@derive|layer |shareable |service |fn |test |const )/.test(first)) {
     if (!/^(\s*)provide \{/m.test(code)) {
-      before = `provide { ${BASE}, hyper.store.Memory(1024), TodosInMemory, Todos.App } {\n`
+      before = `provide { ${BASE}, hyper.store.Memory(1024), BooksInMemory, Books.App } {\n`
       after = "\n}"
     }
     inTest = true
@@ -111,7 +111,7 @@ function program(block, i) {
   // Only the entry of the package may provide the whole machine. Another function asks for it.
   const lines = code.replace(/^(pub fn main\(\)[^{]*?)( needs \{ std\.sys\.Host \})?( fails .*)?( \{)$([\s\S]*?^\})/m, (_, sig, _needs, fails = "", open, body) =>
     `${sig} needs { std.sys.Host, std.tasks.Tasks }${fails}${open}${body.replace("std.sys.Host }", "std.Log.Null }").replace(/std\.sys\.Host(, |$)/m, "")}`)
-  const head = `namespace todos.block${i}\n\n${top.join("\n\n")}\n\n${before}`
+  const head = `namespace shelf.block${i}\n\n${top.join("\n\n")}\n\n${before}`
   return { text: `${head}${lines}${after}\n`, start: head.split("\n").length }
 }
 
@@ -141,7 +141,7 @@ writeFileSync(
     .replace("    grants: [\n", () => `    grants: [\n${besideGrants}\n`)
     .replace("    deps: [\n", () => `    ffi: Ffi {}\n    deps: [\n${local(besideDeps)}\n${local(otel.code.slice(1, -1).join("\n"))}\n        Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }\n`),
 )
-cpSync(join(root, "examples/todos/main.blood"), join(app, "main.blood"))
+cpSync(join(root, "examples/shelf/main.blood"), join(app, "main.blood"))
 rmSync(join(app, "package.lock"), { force: true })
 
 const files = new Map()
@@ -149,7 +149,7 @@ rmSync(join(app, "blocks"), { recursive: true, force: true })
 mkdirSync(join(app, "blocks"))
 for (const [i, block] of blocks.entries()) {
   // `run.sh blood` in examples/clients builds the client that the page describes.
-  if (isManifest(block) || block.code[0].includes("todos.Client")) continue
+  if (isManifest(block) || block.code[0].includes("books.Client")) continue
   const { text, start } = program(block, i)
   files.set(`blocks/b${i}.blood`, { block, start })
   writeFileSync(join(app, `blocks/b${i}.blood`), text)

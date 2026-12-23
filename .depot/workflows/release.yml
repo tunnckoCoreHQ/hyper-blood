@@ -52,7 +52,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.depot/actions/setup
-      - run: blood build todos.main -o todos
+      - run: blood build shelf.main -o shelf
 
   site:
     name: ${{ needs.plan.outputs.channel }} site

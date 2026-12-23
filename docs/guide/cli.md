@@ -9,21 +9,23 @@ An app needs one line in `main` to get its commands:
 
 ```rust
 pub fn main() -> u8 needs { std.sys.Host } {
-    provide { TodosInMemory, Todos.App } { hyper.cli.run("todos") }
+    provide { BooksInMemory, Books.App } { hyper.cli.run("shelf") }
 }
 ```
 
 | Command | What it does |
 | --- | --- |
-| `todos serve` | Serves the app on `127.0.0.1`. The port comes from `--port`, then `PORT`, then the second argument of `run`, which is 8080. |
-| `todos mcp` | Serves the [MCP tools](mcp.md) over the standard input and output. `--token` or `TODOS_TOKEN`, and `--header`, go with each call. |
-| `todos routes` | Lists every operation with its access. `--json` prints JSON. |
-| `todos openapi` | Prints the [OpenAPI document](openapi.md). `--server URL` names a server in it. |
-| `todos client typescript` | Writes a [typed client](clients.md) to the folder `--out`, and prints its path. |
-| `todos security` | Checks the app for unsafe settings. `--check` exits with 1 when a check fails, for CI. |
-| `todos call` | Calls an operation of a running server, by default the one on this machine. |
+| `shelf serve` | Serves the app on `127.0.0.1`. The port comes from `--port`, then `PORT`, then the second argument of `run`, which is 8080. |
+| `shelf mcp` | Serves the [MCP tools](mcp.md) over the standard input and output. `--token` or `SHELF_TOKEN`, and `--header`, go with each call. |
+| `shelf routes` | Lists every operation with its access. `--json` prints JSON. |
+| `shelf openapi` | Prints the [OpenAPI document](openapi.md). `--server URL` names a server in it. |
+| `shelf client typescript` | Writes a [typed client](clients.md) to the folder `--out`, and prints its path. |
+| `shelf security` | Checks the app for unsafe settings. `--check` exits with 1 when a check fails, for CI. |
+| `shelf books list` | Calls an operation of a running server, by default the one on this machine. Each API has a command, with its operations below it. |
 
-`todos --completions bash`, `zsh` or `fish` prints the completions of a shell.
+An API cannot have the name of a command of the app. With a service `Client`, the program does not start, and it says what to rename.
+
+`shelf --completions bash`, `zsh` or `fish` prints the completions of a shell.
 
 ## A CLI for your API
 
@@ -31,19 +33,19 @@ pub fn main() -> u8 needs { std.sys.Host } {
 
 ```rust
 pub fn main() -> u8 needs { std.sys.Host } {
-    hyper.cli.client(Todos.spec(), "todos", "https://todos.example.com")
+    hyper.cli.client(Books.spec(), "shelf", "https://shelf.example.com")
 }
 ```
 
 ```sh
-todos todos list --done true
-todos todos get 7
-todos todos add --title milk
-todos todos add --body @todo.json
-echo '{"title":"milk"}' | todos todos add --body -
+shelf books list --read true
+shelf books get 7
+shelf books add --title Dune
+shelf books add --body @book.json
+echo '{"title":"Dune"}' | shelf books add --body -
 ```
 
-The first word is the API and the second is the operation. `todos call` of an app binary takes the same words after `call`.
+The first word is the API and the second is the operation, as in the program of the app itself.
 
 - A parameter of the path is an argument by position. Every other parameter is a flag, and so is each field of a JSON or form body.
 - A list takes its flag many times. A field that holds an object takes JSON.
@@ -55,18 +57,18 @@ The program checks the input against the rules before it sends anything, and it 
 
 ## The connection
 
-A flag wins over its variable. The name of a variable starts with the name of the program.
+These flags come after the name of the API, such as `shelf books list --url https://shelf.example.com`. A flag wins over its variable. The name of a variable starts with the name of the program.
 
 | Flag | Variable | What it is |
 | --- | --- | --- |
-| `--url` | `TODOS_URL` | Where the API is |
-| `--token` | `TODOS_TOKEN` | A bearer token |
-| `--user` | `TODOS_USER` | `name:password` for basic auth |
-| `--api-key` | `TODOS_API_KEY` | The API key. The flag is there when the spec says that callers sign in with a key. |
+| `--url` | `SHELF_URL` | Where the API is |
+| `--token` | `SHELF_TOKEN` | A bearer token |
+| `--user` | `SHELF_USER` | `name:password` for basic auth |
+| `--api-key` | `SHELF_API_KEY` | The API key. The flag is there when the spec says that callers sign in with a key. |
 | `--header`, `-H` | | Any other header |
 | `--timeout` | | Seconds to wait for the reply, 60 without it |
 
-An auth plugin adds its way to sign in to the spec of the app, so `todos call` knows it. `Todos.spec()` does not have the plugins, so a program with `hyper.cli.client` adds the way itself, with `spec.add_scheme(..)`.
+An auth plugin adds its way to sign in to the spec of the app, so `shelf books` knows it. `Books.spec()` does not have the plugins, so a program with `hyper.cli.client` adds the way itself, with `spec.add_scheme(..)`.
 
 Prefer the variable for a secret, because other users of the machine can see the arguments of a process. No message of the program repeats a credential or the URL. The program sends a credential over plain `http://` when you give such a URL, and it does not follow a redirect.
 
@@ -87,7 +89,7 @@ In a pipe, and with `--json`, the reply is on the standard output as it came. On
 
 ## The security check
 
-`todos security` reads the spec and sends one request to a path that no operation has. It calls none of your operations.
+`shelf security` reads the spec and sends one request to a path that no operation has. It calls none of your operations.
 
 | Check | Level | It finds |
 | --- | --- | --- |

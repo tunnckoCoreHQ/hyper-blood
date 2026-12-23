@@ -1,31 +1,31 @@
-// The names that a code block of the docs uses and does not write, such as `Todos` or `secret`.
+// The names that a code block of the docs uses and does not write, such as `Books` or `secret`.
 // An item goes before the block when the block uses its name. A blank line ends an item.
 // A top-level `let` goes into the test around the block, so it has no `pub` and no type to look up.
 
 @derive(hyper.Schema)
-pub struct Todo { pub id: u64, pub title: str, pub done: bool = false }
+pub struct Book { pub id: u64, pub title: str, pub read: bool = false }
 
 @derive(hyper.Schema)
-pub struct NewTodo { pub title: str }
+pub struct NewBook { pub title: str }
 
 @derive(hyper.Failure)
-pub enum TodoError {
-    /// There is no todo with this id.
-    @hyper.Failure(status: 404) TodoMissing { id: u64 },
+pub enum BookError {
+    /// There is no book with this id.
+    @hyper.Failure(status: 404) BookMissing { id: u64 },
 }
 
 @derive(hyper.Api)
-@hyper.api(title: "Todos", version: "1.0.0")
-pub shareable service Todos {
-    @hyper.get(path: "/todos/{id}")
-    fn get(id: u64) -> Todo fails { TodoError }
-    @hyper.post(path: "/todos", status: 201)
-    fn add(todo: NewTodo) -> Todo
+@hyper.api(title: "Books", version: "1.0.0")
+pub shareable service Books {
+    @hyper.get(path: "/books/{id}")
+    fn get(id: u64) -> Book fails { BookError }
+    @hyper.post(path: "/books", status: 201)
+    fn add(book: NewBook) -> Book
 }
 
-pub layer TodosInMemory: Todos {
-    fn get(id: u64) -> Todo fails { TodoError } { fail .TodoMissing { id } }
-    fn add(todo: NewTodo) -> Todo { Todo { id: 1, title: todo.title.clone() } }
+pub layer BooksInMemory: Books {
+    fn get(id: u64) -> Book fails { BookError } { fail .BookMissing { id } }
+    fn add(book: NewBook) -> Book { Book { id: 1, title: book.title.clone() } }
 }
 
 @derive(hyper.Api)
@@ -119,13 +119,13 @@ pub shareable service Users { fn of(provider: str, subject: str) -> Option<User>
 pub shareable service Db {
     fn ping() -> bool
     fn clean()
-    fn insert(todo: NewTodo) -> Todo
+    fn insert(book: NewBook) -> Book
 }
 
 pub layer DbLive: Db {
     fn ping() -> bool { true }
     fn clean() {}
-    fn insert(todo: NewTodo) -> Todo { Todo { id: 1, title: todo.title.clone() } }
+    fn insert(book: NewBook) -> Book { Book { id: 1, title: book.title.clone() } }
 }
 
 pub shareable service Mail { fn send_report() }

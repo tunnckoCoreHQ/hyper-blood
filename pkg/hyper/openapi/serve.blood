@@ -32,7 +32,7 @@ priv const FIRST_ID: u32 = hyper.route_id(OWNER, 0)
 priv fn json_of(options: Options) -> Fixed needs { hyper.App } { Fixed.new(document(hyper.App.spec(), options), "application/json") }
 priv fn page_of(options: Options) -> Fixed needs { hyper.App } { Fixed.new(docs_page(hyper.App.spec(), options), "text/html; charset=utf-8", page_policy()) }
 
-/// Adds the document and the docs page to the app inside it: `provide { .., Todos.App, hyper.openapi.Serve(hyper.openapi.Options {}) }`.
+/// Adds the document and the docs page to the app inside it: `provide { .., Books.App, hyper.openapi.Serve(hyper.openapi.Options {}) }`.
 /// Everyone can read both, unless a plugin around this one refuses the request.
 pub layer Serve(options: Options): hyper.App needs { hyper.App } {
     let json: Fixed = json_of(options)

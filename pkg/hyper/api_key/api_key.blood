@@ -1,7 +1,7 @@
 /// Callers with an API key, in `X-API-Key` or in `Authorization: Bearer`.
 ///
-///     let key = hyper.api_key.Key.of("ci", secret, ["todos:read"])?
-///     provide { Todos.App, hyper.api_key.Static([key]), hyper.api_key.Auth(Config { prefix: "sk_" }) } { .. }
+///     let key = hyper.api_key.Key.of("ci", secret, ["books:read"])?
+///     provide { Books.App, hyper.api_key.Static([key]), hyper.api_key.Auth(Config { prefix: "sk_" }) } { .. }
 ///
 /// A request without a key goes on with no caller, so a public operation stays public.
 namespace hyper.api_key

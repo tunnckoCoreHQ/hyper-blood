@@ -35,7 +35,7 @@ pub struct Payload {
 @derive(Eq, Show)
 pub struct FailureSpec {
     pub status: u16,
-    /// The stable name for programs (`todo_missing`).
+    /// The stable name for programs (`book_missing`).
     pub code: str,
     pub message: str,
     pub fix: str = "",
@@ -45,12 +45,12 @@ pub struct FailureSpec {
 pub struct Endpoint {
     /// The route id that the router and [[Ctx.route]] use.
     pub route: u32,
-    /// The service (`Todos`).
+    /// The service (`Books`).
     pub api: str,
     /// The operation (`list`).
     pub name: str,
     pub method: http.Method,
-    /// With the prefix, and `{id}` for a parameter: `/v1/todos/{id}`. A last `*rest` takes the rest of the path.
+    /// With the prefix, and `{id}` for a parameter: `/v1/books/{id}`. A last `*rest` takes the rest of the path.
     pub path: str,
     pub status: u16 = 200,
     pub summary: str = "",
@@ -77,7 +77,7 @@ pub struct Endpoint {
     pub failures: Vec<FailureSpec> = [],
 }
 
-/// `todos_list`: the name of the operation in every output.
+/// `books_list`: the name of the operation in every output.
 pub fn Endpoint.id(e: Endpoint) -> str { "${hyper.internal.apply_case(e.api, "snake_case")}_${e.name}" }
 
 /// What `@hyper.meta(key: value)` says for `key`.

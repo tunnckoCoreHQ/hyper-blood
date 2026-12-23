@@ -12,7 +12,7 @@ The plugin `hyper.oauth.client` signs people in at a provider of OpenID Connect 
 ```rust
 let google = hyper.oauth.client.google(client_id, client_secret, "https://app.example.com/auth/google/callback")
 provide {
-    http.Client.Host, std.Log.Null, hyper.store.Memory(64 * 1024 * 1024), TodosInMemory, Todos.App,
+    http.Client.Host, std.Log.Null, hyper.store.Memory(64 * 1024 * 1024), BooksInMemory, Books.App,
     hyper.oauth.client.Accounts.Direct,
     hyper.oauth.client.Login(google),
     hyper.session.Sessions(hyper.session.Config {}),
@@ -23,7 +23,7 @@ provide {
 
 | Route | What it does |
 | --- | --- |
-| `GET /auth/google/login?return_to=/todos` | Sends the person to the provider. They come back to the path in `return_to`. |
+| `GET /auth/google/login?return_to=/books` | Sends the person to the provider. They come back to the path in `return_to`. |
 | `GET /auth/google/callback` | Takes the answer of the provider and starts the session. It is the path of `redirect_uri`. |
 | `POST /auth/google/logout` | Ends the session here and at the provider. It needs the CSRF token of the session. |
 | `POST /auth/google/backchannel` | Takes the logout tokens of the provider, with `backchannel_logout: true`. |

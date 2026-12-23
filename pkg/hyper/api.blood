@@ -1,21 +1,21 @@
 /// The definition of an API: a plain service with a route on each operation.
 ///
 ///     @derive(hyper.Api)
-///     @hyper.api(prefix: "/v1", title: "Todos")
-///     pub shareable service Todos {
-///         /// Every todo, the newest first.
-///         @hyper.get(path: "/todos", tool: true)
-///         fn list(limit: Option<u32>) -> Vec<Todo>
+///     @hyper.api(prefix: "/v1", title: "Books")
+///     pub shareable service Books {
+///         /// Every book, the newest first.
+///         @hyper.get(path: "/books", tool: true)
+///         fn list(limit: Option<u32>) -> Vec<Book>
 ///
-///         @hyper.post(path: "/todos", status: 201, scopes: "todos:write")
-///         fn add(todo: NewTodo) -> Todo fails { TodoError }
+///         @hyper.post(path: "/books", status: 201, scopes: "books:write")
+///         fn add(book: NewBook) -> Book fails { BookError }
 ///     }
 ///
 /// It writes:
-/// - `layer Todos.App: hyper.App needs { Todos }`, the API as the root of an app
-/// - `layer Todos.Mount(prefix): hyper.App needs { hyper.App, Todos }`, the API added to another app
-/// - `fn Todos.spec() -> hyper.Spec`, the description that every output reads
-/// - `fn Todos.extend`, `fn Todos.register` and `fn Todos.dispatch`, the parts of the layers
+/// - `layer Books.App: hyper.App needs { Books }`, the API as the root of an app
+/// - `layer Books.Mount(prefix): hyper.App needs { hyper.App, Books }`, the API added to another app
+/// - `fn Books.spec() -> hyper.Spec`, the description that every output reads
+/// - `fn Books.extend`, `fn Books.register` and `fn Books.dispatch`, the parts of the layers
 ///
 /// A parameter comes from the path when the path names it, else from the query on `GET`,
 /// `HEAD`, `DELETE` and `OPTIONS`, and from the JSON body on the rest. An attribute on the
@@ -46,7 +46,7 @@ pub trait options {}
 pub trait query {}
 /// Free keys for plugins, read with [[Endpoint.meta_of]]: `@hyper.meta(cache: 60)`.
 pub trait meta {}
-/// What the parameters mean, for the outputs: `@hyper.docs(id: "The id of the todo.")`.
+/// What the parameters mean, for the outputs: `@hyper.docs(id: "The id of the book.")`.
 pub trait docs {}
 pub trait query_params {}
 pub trait query_struct {}

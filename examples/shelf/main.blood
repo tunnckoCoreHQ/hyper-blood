@@ -1,0 +1,80 @@
+/// A book API in memory: one definition, and everything else comes from it.
+namespace shelf
+
+/// A book on the shelf.
+@derive(hyper.Schema, Eq, Show)
+pub struct Book {
+    pub id: u64,
+    pub title: str,
+    pub read: bool = false,
+}
+
+@derive(hyper.Schema)
+pub struct NewBook {
+    /// The title on the cover.
+    @hyper.Schema(min_len: 1, max_len: 200) pub title: str,
+}
+
+@derive(hyper.Failure)
+pub enum BookError {
+    /// There is no book with this id.
+    @hyper.Failure(status: 404) BookMissing,
+}
+
+@derive(hyper.Api)
+@hyper.api(title: "Books", version: "1.0.0")
+pub shareable service Books {
+    /// Every book.
+    @hyper.get(path: "/books", tool: true)
+    fn list(read: Option<bool>) -> Vec<Book>
+
+    /// One book.
+    @hyper.get(path: "/books/{id}", tool: true)
+    @hyper.docs(id: "The id of the book.")
+    fn get(id: u64) -> Book fails { BookError }
+
+    /// Adds a book.
+    @hyper.post(path: "/books", status: 201, tool: true)
+    fn add(book: NewBook) -> Book
+}
+
+pub layer BooksInMemory: Books {
+    let books: std.sync.Shared<std.sync.Mutex<Vec<Book>>> = std.sync.Shared.new_mutex<Vec<Book>>([])
+
+    fn list(read: Option<bool>) -> Vec<Book> {
+        std.sync.Shared.with_mutex(books, { all => all.filter { b => read is .None || read == .Some(b.read) } })
+    }
+    fn get(id: u64) -> Book fails { BookError } {
+        let found = std.sync.Shared.with_mutex(books, { all => all.find({ b => b.id == id }) })
+        found ?? fail BookError.BookMissing
+    }
+    fn add(book: NewBook) -> Book {
+        std.sync.Shared.with_mutex(books, { mut all =>
+            let made = Book { id: all.len() + 1, title: book.title.clone() }
+            all.push(made.clone())
+            made
+        })
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide {
+        BooksInMemory, Books.App,
+        hyper.openapi.Serve(hyper.openapi.Options {}),
+        hyper.llms.Serve(hyper.llms.Options {}),
+        hyper.mcp.Mcp(hyper.mcp.Options {}),
+    } { hyper.cli.run("shelf") }
+}
+
+test "a new book can be read back" {
+    provide { BooksInMemory, Books.App } {
+        let made = hyper.call(.Post, "/books", "Content-Type: application/json\r\n", r#"{"title":"Dune"}"#)
+        assert made.status == 201
+        assert hyper.call(.Get, "/books/1").status == 200
+        assert hyper.call(.Get, "/books/2").status == 404
+    }
+}
+
+test "the API keeps its spec" (seed: u64) {
+    provide { BooksInMemory, Books.App } { hyper.testing.fuzz(seed).expect_clean() }
+}

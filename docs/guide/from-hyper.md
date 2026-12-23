@@ -51,5 +51,5 @@ description: Where each package of Hyper for Bun is in hyper-blood
 - **MessagePack.** The schema checks a MessagePack body too.
 - **IP filter.** An unknown address is refused, also when there is only a `deny` list.
 - **Proxy.** The whole answer is in memory before it goes to the caller, so event streams and WebSockets do not pass.
-- **Logs.** The path of a matched route is written as its pattern, such as `/todos/{id}`.
+- **Logs.** The path of a matched route is written as its pattern, such as `/books/{id}`.
 - **Metrics.** Prometheus reads them from `/metrics`. The SLO recorder of Hyper has no counterpart.

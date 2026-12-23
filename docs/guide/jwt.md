@@ -13,14 +13,14 @@ The plugin `hyper.jwt.Bearer` reads the token in `Authorization: Bearer`, verifi
 
 ```rust
 pub fn main() fails { std.sys.IoError, http.RouteConflict, hyper.jose.Error } {
-    let want = hyper.jose.Expect { issuer: .Some("https://id.example"), audience: .Some("todos") }
+    let want = hyper.jose.Expect { issuer: .Some("https://id.example"), audience: .Some("shelf") }
     provide {
         std.sys.Host
         http.DnsLookup
         http.ClientFetch(http.ClientFetchConfig {})
         hyper.jose.Keys.Remote(hyper.jose.RemoteKeys { url: "https://id.example/jwks" })
-        TodosInMemory
-        Todos.App
+        BooksInMemory
+        Books.App
         hyper.jwt.Bearer(hyper.jwt.Options { expect: want })
     } { hyper.serve(8080)? }
 }

@@ -1,7 +1,7 @@
 /// Callers with a name and a password in `Authorization: Basic`, for a page of the staff or a tool.
 ///
 ///     let ada = hyper.basic.User.of("ada", password, ["admin"])?
-///     provide { Memory(1 << 20), Todos.App, hyper.basic.Static([ada]), hyper.basic.Auth(Config {}) } { .. }
+///     provide { Memory(1 << 20), Books.App, hyper.basic.Static([ada]), hyper.basic.Auth(Config {}) } { .. }
 ///
 /// A request without a password goes on with no caller, so a public operation stays public.
 namespace hyper.basic

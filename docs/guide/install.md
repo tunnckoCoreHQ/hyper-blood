@@ -8,17 +8,17 @@ description: How to add Hyper to a Blood project
 You need [Blood](https://blood-lang.org) 0.0.19 and Clang 16 or newer.
 
 ```sh
-blood new todos
-cd todos
+blood new shelf
+cd shelf
 ```
 
 Replace `package.blood` with this one. A package from outside gets nothing by default in Blood, so the file names each access:
 
 ```rust
 Package {
-    name: "todos"
+    name: "shelf"
     version: "0.1.0"
-    entry: "todos.main"
+    entry: "shelf.main"
     deps: [
         Dep {
             name: "hyper"
@@ -49,12 +49,12 @@ The grants are for Blood's `http` and what it brings. Your code can use `http` w
 
 ## The first run
 
-Put the code of [`examples/todos/main.blood`](https://github.com/tunnckoCoreHQ/hyper-blood/blob/master/examples/todos/main.blood) into `main.blood`, then test it and start it:
+Put the code of [`examples/shelf/main.blood`](https://github.com/tunnckoCoreHQ/hyper-blood/blob/master/examples/shelf/main.blood) into `main.blood`, then test it and start it:
 
 ```sh
 blood test
-blood run todos.main -- serve
-curl http://127.0.0.1:8080/todos
+blood run shelf.main -- serve
+curl http://127.0.0.1:8080/books
 ```
 
 ## The packages beside it

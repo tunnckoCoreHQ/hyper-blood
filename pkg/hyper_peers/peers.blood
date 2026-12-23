@@ -1,7 +1,7 @@
 /// The address of the caller from the socket, for `hyper.client_ip`. It asks the C library, so the
 /// package of the app has `ffi: Ffi {}` and its `main` provides `std.os.Libc`:
 ///
-///     provide { std.sys.Host, std.os.Libc, TodosInMemory, Todos.App, hyper_peers.SocketPeers } { hyper.serve(8080)? }
+///     provide { std.sys.Host, std.os.Libc, BooksInMemory, Books.App, hyper_peers.SocketPeers } { hyper.serve(8080)? }
 namespace hyper_peers
 
 /// Which socket the server works on. [[PeerNet]] notes it, and [[PeerApp]] asks for it. Only a

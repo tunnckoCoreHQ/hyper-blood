@@ -8,14 +8,14 @@ description: Operations as tools for models, over HTTP and over standard input a
 The operations with `tool: true` become tools of the [Model Context Protocol](https://modelcontextprotocol.io). No operation is a tool by default, and one with `hidden: true` never is. An operation whose answer [stays open](live.md) is not one either, because a tool call has one whole answer.
 
 ```rust
-provide { std.sys.Host, TodosInMemory, Todos.App, hyper.mcp.Mcp(hyper.mcp.Options {}) } { hyper.serve(8080)? }
+provide { std.sys.Host, BooksInMemory, Books.App, hyper.mcp.Mcp(hyper.mcp.Options {}) } { hyper.serve(8080)? }
 ```
 
 The server is at `/mcp`. It speaks the protocol `2025-11-25`, and the versions `2025-06-18`, `2025-03-26`, `2024-11-05` and `2024-10-07` with older clients.
 
 ## What a tool looks like
 
-- **Name:** `Endpoint.id()`, such as `todos_get`.
+- **Name:** `Endpoint.id()`, such as `books_get`.
 - **Description:** the doc comment of the operation. Write it for a model that has to choose a tool.
 - **Arguments:** each parameter under its name, and the body as `body`. A cookie and the header `Authorization` are never arguments, because they come from the caller.
 - **Result:** the reply as text and as structured content. A reply that is not an object is in the member `result`, because the protocol wants an object.
@@ -42,30 +42,30 @@ Put `Mcp` last in `provide`. A plugin after it sees only the request to `/mcp`, 
 
 ## Standard input and output
 
-A client on the same machine can start your app as a process. The command `todos mcp` of an [app with commands](cli.md) does this, and it needs no `Mcp` in `provide`.
+A client on the same machine can start your app as a process. The command `shelf mcp` of an [app with commands](cli.md) does this, and it needs no `Mcp` in `provide`.
 
 Without the commands, call the server yourself. Nothing else may write to standard output then:
 
 ```rust
-provide { std.sys.Host, TodosInMemory, Todos.App } { hyper.mcp.serve_stdio(hyper.mcp.StdioOptions {})? }
+provide { std.sys.Host, BooksInMemory, Books.App } { hyper.mcp.serve_stdio(hyper.mcp.StdioOptions {})? }
 ```
 
 `StdioOptions.headers` holds header lines for each call, such as `Authorization: Bearer ..`, because standard input has none.
 
 ## Resources
 
-A `GET` tool is also a resource, at `api://` and its path: `api:///todos`, or the template `api:///todos/{id}`. An operation that needs a header is only a tool.
+A `GET` tool is also a resource, at `api://` and its path: `api:///books`, or the template `api:///books/{id}`. An operation that needs a header is only a tool.
 
 ## Audit
 
-`hyper.mcp.audit(Todos.spec()).text()` lists the tools, and names the ones that change data without `auth: true`. Run it before you ship.
+`hyper.mcp.audit(Books.spec()).text()` lists the tools, and names the ones that change data without `auth: true`. Run it before you ship.
 
 ## The development server
 
 `hyper.dev_mcp.DevMcp` shows a coding agent the API that it works on. The tools are `list_routes`, `get_route` and `audit_tools`.
 
 ```rust
-provide { std.sys.Host, TodosInMemory, Todos.App, hyper.dev_mcp.DevMcp(hyper.dev_mcp.Options { enabled: true }) } { hyper.serve(8080)? }
+provide { std.sys.Host, BooksInMemory, Books.App, hyper.dev_mcp.DevMcp(hyper.dev_mcp.Options { enabled: true }) } { hyper.serve(8080)? }
 ```
 
 It is at `/.hyper/mcp`, and only when `enabled` is true. It refuses a `Host` or an `Origin` that is not this machine. A client can invent the `Host` header, so serve it on `127.0.0.1` only, or add `hyper_peers.SocketPeers`, which makes it check the address of the socket too.

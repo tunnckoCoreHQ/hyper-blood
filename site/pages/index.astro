@@ -2,8 +2,9 @@
 import { Code } from "astro:components";
 import PageLayout from "blume/components/layout/PageLayout.astro";
 import data from "blume:data";
+import GuideList from "../components/GuideList.astro";
 import benchmarks from "../../docs/guide/benchmarks.md?raw";
-import example from "../../examples/todos/main.blood?raw";
+import example from "../../examples/shelf/main.blood?raw";
 
 const { config } = data;
 const theme = "gruvbox-dark-hard";
@@ -15,7 +16,7 @@ const h2 = "text-3xl leading-tight font-bold tracking-[-0.025em] text-balance sm
 const wrap = "mx-auto w-[min(100%_-_2rem,81rem)] sm:w-[min(100%_-_3rem,81rem)]";
 
 // The definition is the file of the example, so it cannot differ from what the example runs.
-const definition = example.slice(example.indexOf("/// Something to do."), example.indexOf("\n\npub layer"));
+const definition = example.slice(example.indexOf("/// A book on the shelf."), example.indexOf("\n\npub layer"));
 
 // Marks each phrase in a block of code. A phrase that is not there any more fails the build.
 const marks = (code: string, phrases: string[], failure?: string) => ({
@@ -35,7 +36,7 @@ const outputs = [
     text: "A request that breaks a rule never reaches your code. The answer lists every problem, with a path and a code for programs.",
     href: "/docs/guide/api",
     guide: "Define an API",
-    command: `curl -s localhost:8080/todos --json '{"title":""}' | jq`,
+    command: `curl -s localhost:8080/books --json '{"title":""}' | jq`,
     lang: "json",
     marks: ["at least 1"],
     output: `{
@@ -58,17 +59,17 @@ const outputs = [
     text: "Parameters become arguments and flags. A list is a table on a terminal and JSON in a pipe.",
     href: "/docs/guide/cli",
     guide: "Command line",
-    command: "todos call todos list",
+    command: "shelf books list",
     lang: "text",
     marks: [],
-    output: `ID  TITLE  DONE
-1   milk   false
-2   bread  false`,
+    output: `ID  TITLE  READ
+1   Dune   false
+2   Emma   false`,
     next: {
-      command: "todos call todos get 7",
-      marks: ["There is no todo with this id."],
+      command: "shelf books get 7",
+      marks: ["There is no book with this id."],
       failure: "error:",
-      output: "error: There is no todo with this id. (404 todo_missing)",
+      output: "error: There is no book with this id. (404 book_missing)",
     },
   },
   {
@@ -77,19 +78,19 @@ const outputs = [
     href: "/docs/guide/mcp",
     guide: "Tools over MCP",
     command: `echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' \\
-  | todos mcp | jq '.result.tools[1] | {name, description, inputSchema}'`,
+  | shelf mcp | jq '.result.tools[1] | {name, description, inputSchema}'`,
     lang: "json",
-    marks: ["One todo.", "The id of the todo."],
+    marks: ["One book.", "The id of the book."],
     output: `{
-  "name": "todos_get",
-  "description": "One todo.",
+  "name": "books_get",
+  "description": "One book.",
   "inputSchema": {
     "type": "object",
     "properties": {
       "id": {
         "type": "integer",
         "minimum": 0,
-        "description": "The id of the todo."
+        "description": "The id of the book."
       }
     },
     "required": [
@@ -104,41 +105,41 @@ const outputs = [
     text: "The types, the doc comments and the failures of the server, as source files that you can read.",
     href: "/docs/guide/clients",
     guide: "Typed clients",
-    command: "todos client typescript && bun use.ts",
+    command: "shelf client typescript && bun use.ts",
     file: "use.ts",
-    code: `import { Client, TodoMissingError } from "./todos.ts"
+    code: `import { Client, BookMissingError } from "./books.ts"
 
 const api = new Client({ baseUrl: "http://localhost:8080" })
 
-const todo = await api.todos.add({ body: { title: "eggs" } })
-console.log(todo)
+const book = await api.books.add({ body: { title: "Ulysses" } })
+console.log(book)
 
 try {
-  await api.todos.get({ id: 7n })
+  await api.books.get({ id: 7n })
 } catch (error) {
-  if (error instanceof TodoMissingError) {
+  if (error instanceof BookMissingError) {
     console.log(error.status, error.message)
   }
 }`,
     lang: "text",
-    marks: ["There is no todo with this id."],
+    marks: ["There is no book with this id."],
     failure: "404",
-    output: `./todos.ts
+    output: `./books.ts
 {
   id: 3n,
-  title: "eggs",
-  done: false,
+  title: "Ulysses",
+  read: false,
 }
-404 There is no todo with this id.`,
+404 There is no book with this id.`,
   },
   {
     title: "OpenAPI 3.1",
     text: "The server also has the document at /openapi.json and a page to read it at /docs.",
     href: "/docs/guide/openapi",
     guide: "OpenAPI and JSON Schema",
-    command: "todos openapi | jq .components.schemas.NewTodo",
+    command: "shelf openapi | jq .components.schemas.NewBook",
     lang: "json",
-    marks: [`"minLength": 1`, `"maxLength": 200`, "What to do."],
+    marks: [`"minLength": 1`, `"maxLength": 200`, "The title on the cover."],
     output: `{
   "type": "object",
   "properties": {
@@ -146,7 +147,7 @@ try {
       "type": "string",
       "minLength": 1,
       "maxLength": 200,
-      "description": "What to do."
+      "description": "The title on the cover."
     }
   },
   "required": [
@@ -158,16 +159,36 @@ try {
 
 const languages = ["TypeScript", "Python", "Go", "Rust", "Blood", "Ruby", "PHP", "C#", "Java", "Kotlin", "Swift", "Dart", "Elixir", "C", "curl"];
 
-const inside: [string, [string, string, string][]][] = [
-  ["Who calls", [
-    ["Sign in with a provider", "oauth-sign-in", "Google, GitHub, Microsoft, Apple and any OpenID provider"],
-    ["An OAuth provider of your own", "oauth-provider", "your app signs people in for other apps"],
-    ["Protect an API with OAuth", "oauth-api", "take the tokens of a provider, with DPoP"],
-    ["Sessions", "sessions", "a cookie that other sites cannot use"],
-    ["JWT", "jwt", "the caller from a bearer token"],
-    ["API keys and passwords", "sign-in", "callers with a key or with Basic authentication"],
-    ["Webhooks", "webhooks", "check the signature of another service"],
+// This call goes to the server of the example too.
+const toolCall = {
+  command: `curl -s localhost:8080/mcp --json '{"jsonrpc":"2.0","id":1,"method":"tools/call",
+  "params":{"name":"books_get","arguments":{"id":1}}}' | jq .result.structuredContent`,
+  output: `{
+  "id": 1,
+  "title": "Dune",
+  "read": false
+}`,
+};
+
+const signIn: [string, [string, string, string][]][] = [
+  ["People", [
+    ["Sign in with a provider", "oauth-sign-in", "Google, GitHub, Microsoft, Apple or any OpenID provider"],
+    ["Sessions", "sessions", "a cookie, with a CSRF token against requests from other sites"],
+    ["Basic", "sign-in#basic-authentication", "a name and a password, for a staff page"],
   ]],
+  ["Programs", [
+    ["API keys", "sign-in#api-keys", "a key with its scopes, in a header"],
+    ["JWT", "jwt", "a bearer token of your issuer, and a new key of the issuer works at once"],
+    ["Webhooks", "webhooks", "the signatures of Stripe, GitHub, Slack and Standard Webhooks"],
+  ]],
+  ["OAuth and tokens", [
+    ["Be the provider", "oauth-provider", "your app is the OAuth 2.1 and OpenID provider for other apps"],
+    ["Protect an API", "oauth-api", "scopes, and DPoP, so that a stolen token alone is of no use"],
+    ["Sign and verify tokens", "jose", "12 algorithms, and key sets that rotate"],
+  ]],
+];
+
+const inside: [string, [string, string, string][]][] = [
   ["State", [
     ["Store", "store", "in memory, in a SQLite file or in Redis"],
     ["Rate limits", "rate-limit", "how many requests a caller sends"],
@@ -202,7 +223,7 @@ const notes: Record<string, string> = {
   "`hyper.run`, `quick`": "no worker for this route",
 };
 
-const install = `blood new todos && cd todos
+const install = `blood new shelf && cd shelf
 blood pkg add github:tunnckoCoreHQ/hyper-blood --path pkg/hyper --branch master
 # put the lines that it prints into package.blood, then:
 blood pkg lock`;
@@ -238,17 +259,17 @@ blood pkg lock`;
     </p>
   </section>
 
-  <section class="border-t border-border py-16 lg:py-24" aria-labelledby="todos">
+  <section class="border-t border-border py-16 lg:py-24" aria-labelledby="example">
     <div class={wrap}>
-      <h2 class={h2} id="todos">One definition, five outputs</h2>
+      <h2 class={h2} id="example">One definition, five outputs</h2>
       <p class="mt-4 max-w-[62ch] leading-relaxed text-muted-foreground text-pretty">
-        This is <a class={link} href={`${repo}/blob/master/examples/todos/main.blood`}>the Todos example</a>, and next to it what its program prints. The <span class="from-definition text-foreground">marked words</span> in an output come from the marked words in the definition.
+        This is <a class={link} href={`${repo}/blob/master/examples/shelf/main.blood`}>the bookshelf example</a>, and next to it what its program prints. The <span class="from-definition text-foreground">marked words</span> in an output come from the marked words in the definition.
       </p>
 
       <div class="mt-10 grid gap-x-10 gap-y-14 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <div>
           <div class="definition">
-            <p class="mb-3 font-mono text-sm text-muted-foreground">examples/todos/main.blood</p>
+            <p class="mb-3 font-mono text-sm text-muted-foreground">examples/shelf/main.blood</p>
             <Code
               class="landing-code"
               code={definition}
@@ -257,10 +278,10 @@ blood pkg lock`;
               transformers={[marks(definition, [
                 "min_len: 1",
                 "max_len: 200",
-                "What to do.",
-                "There is no todo with this id.",
-                "One todo.",
-                "The id of the todo.",
+                "The title on the cover.",
+                "There is no book with this id.",
+                "One book.",
+                "The id of the book.",
               ])]}
             />
           </div>
@@ -299,26 +320,51 @@ blood pkg lock`;
     </div>
   </section>
 
+  <section class="border-t border-border py-16 lg:py-24" aria-labelledby="mcp">
+    <div class={`${wrap} grid gap-x-16 gap-y-8 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]`}>
+      <div>
+        <h2 class={h2} id="mcp">Your API is an MCP server</h2>
+        <p class="mt-4 max-w-[58ch] leading-relaxed text-muted-foreground text-pretty">
+          Write <code class="font-mono text-[0.9em] text-foreground">tool: true</code> on an operation, and a model can call it. No operation is a tool without it.
+        </p>
+        <ul class="m-0 mt-6 grid list-none gap-4 p-0 leading-relaxed text-muted-foreground">
+          <li><strong class="font-semibold text-foreground">Over HTTP</strong> at <code class="font-mono text-[0.9em]">/mcp</code>, on the server that answers the API.</li>
+          <li><strong class="font-semibold text-foreground">Over standard input and output</strong> with <code class="font-mono text-[0.9em]">shelf mcp</code>, for a client on the same machine.</li>
+          <li><strong class="font-semibold text-foreground">With the same rules.</strong> A tool call goes through the checks, the access rules and the plugins of the operation.</li>
+          <li><strong class="font-semibold text-foreground">With a sign-in.</strong> An MCP client can find your OAuth provider, register itself and <a class={link} href="/docs/guide/oauth-provider#mcp-clients">sign the person in</a>.</li>
+        </ul>
+        <p class="mt-6"><a class={link} href="/docs/guide/mcp">The MCP guide</a></p>
+      </div>
+      <div class="terminal self-start">
+        <pre class="command" tabindex="0"><code>{toolCall.command}</code></pre>
+        <Code class="landing-code" code={toolCall.output} lang="json" theme={theme} />
+      </div>
+    </div>
+  </section>
+
+  <section class="border-t border-border py-16 lg:py-24" aria-labelledby="sign-in">
+    <div class={wrap}>
+      <h2 class={h2} id="sign-in">Sign-in, on both sides</h2>
+      <p class="mt-4 max-w-[62ch] leading-relaxed text-muted-foreground text-pretty">
+        Each way to sign in is a plugin. An operation says <code class="font-mono text-[0.9em] text-foreground">auth: true</code> or names its scopes, and OpenAPI, the CLI and the clients know how to sign in.
+      </p>
+      <p class="mt-6 max-w-[62ch] border-s-2 border-(--failure) ps-4 leading-relaxed text-pretty">
+        <strong class="font-semibold text-(--failure)">The cryptography is unaudited.</strong> Do not protect real accounts with it.
+      </p>
+      <div class="mt-10 grid gap-x-12 gap-y-12 md:grid-cols-2 lg:grid-cols-3">
+        {signIn.map(([group, items]) => <GuideList group={group} items={items} />)}
+      </div>
+    </div>
+  </section>
+
   <section class="border-t border-border py-16 lg:py-24" aria-labelledby="inside">
     <div class={wrap}>
-      <h2 class={h2} id="inside">What is inside</h2>
+      <h2 class={h2} id="inside">What else is inside</h2>
       <p class="mt-4 max-w-[62ch] leading-relaxed text-muted-foreground text-pretty">
         A plugin adds its failures to the spec, so the OpenAPI document and the clients know them too.
       </p>
-      <div class="mt-10 grid gap-x-12 gap-y-12 md:grid-cols-2 lg:grid-cols-3">
-        {inside.map(([group, items]) => (
-          <div>
-            <h3 class="border-b border-border pb-3 text-xl font-semibold tracking-[-0.01em]">{group}</h3>
-            <ul class="m-0 mt-4 grid list-none gap-4 p-0">
-              {items.map(([name, page, text]) => (
-                <li>
-                  <a class={`${link} font-medium`} href={`/docs/guide/${page}`}>{name}</a>
-                  <span class="mt-1 block text-[0.9375rem] leading-relaxed text-muted-foreground text-pretty">{text}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ))}
+      <div class="mt-10 grid gap-x-12 gap-y-12 md:grid-cols-2">
+        {inside.map(([group, items]) => <GuideList group={group} items={items} />)}
       </div>
     </div>
   </section>

@@ -1,43 +1,45 @@
 /// A command line for an API over HTTP, from its spec alone.
 ///
 ///     pub fn main() -> u8 needs { std.sys.Host } {
-///         hyper.cli.client(Todos.spec(), "todos", "https://todos.example.com")
+///         hyper.cli.client(Books.spec(), "shelf", "https://shelf.example.com")
 ///     }
 ///
-/// `todos todos list --done true`, `todos todos add --title milk`, `todos --completions zsh`.
+/// `shelf books list --read true`, `shelf books add --title Dune`, `shelf --completions zsh`.
 namespace hyper.cli
 
 /// Runs the command line of the process against the API and returns its exit code. `name` is the
 /// name of the program, and `url` is where the API is when neither `--url` nor `<NAME>_URL` says so.
 pub fn client(spec: hyper.Spec, name: str, url: str = "") -> u8 needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots } {
     let tree = cli.with_version(cli.root(name.clone(), title(spec)), spec.version)
-    let commands = grow(mut tree, cli.ROOT_CMD, spec, name, url)
+    let commands = grow(mut tree, spec, name, url)
     let m = try { cli.matches(move tree, std.os.args())? } catch { u => return cli.report(u) }
-    online(m, cli.ROOT_CMD, commands, spec, name, url)
+    online(m, commands, spec, name, url)
 }
 
 priv fn title(spec: hyper.Spec) -> str {
     if spec.description.is_empty() { spec.title.clone() } else { "${spec.title}\n\n${spec.description}" }
 }
 
-/// Runs the operation that `m` chose below `at`, over the network.
-priv fn online(m: cli.Matches, at: cli.CmdId, commands: Vec<Command>, spec: hyper.Spec, name: str, url: str) -> u8 needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots } {
+/// Runs the operation that `m` chose, over the network.
+priv fn online(m: cli.Matches, commands: Vec<Command>, spec: hyper.Spec, name: str, url: str) -> u8 needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots } {
     // The user names the server, so a plain or a private address is their choice.
     provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), http.Call.FromClient } {
-        chosen_one(m, at, commands, spec, name, url)
+        chosen_one(m, commands, spec, name, url)
     }
 }
 
-priv fn chosen_one(m: cli.Matches, at: cli.CmdId, commands: Vec<Command>, spec: hyper.Spec, name: str, url: str) -> u8 needs { http.Call, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
-    let id = cli.chosen(m, cli.chosen(m, at))
+priv fn chosen_one(m: cli.Matches, commands: Vec<Command>, spec: hyper.Spec, name: str, url: str) -> u8 needs { http.Call, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let api = cli.chosen(m, cli.ROOT_CMD)
+    let id = cli.chosen(m, api)
     for c in commands {
-        if c.id == id { return perform(m, at, c, spec, name, url) }
+        if c.id == id { return perform(m, api, c, spec, name, url) }
     }
     EXIT_USAGE
 }
 
-priv fn perform(m: cli.Matches, at: cli.CmdId, c: Command, spec: hyper.Spec, name: str, url: str) -> u8 needs { http.Call, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
-    let request = try { build(m, c, connection(m, at, spec, name, url)?, spec.defs)? } catch {
+/// `api` is the command that has the flags for the connection.
+priv fn perform(m: cli.Matches, api: cli.CmdId, c: Command, spec: hyper.Spec, name: str, url: str) -> u8 needs { http.Call, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let request = try { build(m, c, connection(m, api, spec, name, url)?, spec.defs)? } catch {
         Refused { lines } => {
             for line in lines { std.sys.Stdio.eprintln("error: ${harmless(line, false)}") }
             return EXIT_USAGE
@@ -46,5 +48,5 @@ priv fn perform(m: cli.Matches, at: cli.CmdId, c: Command, spec: hyper.Spec, nam
     let reply = try { http.Call.execute(request)? } catch {
         e => { std.sys.Stdio.eprintln("error: ${no_reply(e)}"); return EXIT_UNREACHABLE },
     }
-    show(reply, cli.count_hits(m, at, "json") > 0)
+    show(reply, cli.count_hits(m, api, "json") > 0)
 }

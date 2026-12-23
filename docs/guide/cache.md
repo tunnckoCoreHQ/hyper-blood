@@ -8,17 +8,17 @@ description: Answers from the store instead of from the operation
 `hyper.cache` keeps the answer of an operation in a [store](store.md), and gives it to the same caller for the same URL.
 
 ```rust
-@hyper.get(path: "/todos")
-@hyper.meta(cache: "60s", cache_stale: "5m", cache_tags: "todos")
-fn list(page: Option<u32>) -> Vec<Todo>
+@hyper.get(path: "/books")
+@hyper.meta(cache: "60s", cache_stale: "5m", cache_tags: "books")
+fn list(page: Option<u32>) -> Vec<Book>
 ```
 
 ```rust
 provide {
     std.sys.Host
     hyper.store.Memory(64 * 1024 * 1024)
-    TodosInMemory
-    Todos.App
+    BooksInMemory
+    Books.App
     hyper.cache.Plugin(hyper.cache.Config {})
 } { hyper.serve(8080)? }
 ```
@@ -47,9 +47,9 @@ When an answer is older than `cache`, the next request runs the operation and wa
 ## Purge
 
 ```rust
-fn add(todo: NewTodo) -> Todo needs { Db, hyper.store.Store, std.sys.Random } fails { hyper.store.Unavailable } {
-    let made = Db.insert(todo)
-    hyper.cache.purge("todos")?
+fn add(book: NewBook) -> Book needs { Db, hyper.store.Store, std.sys.Random } fails { hyper.store.Unavailable } {
+    let made = Db.insert(book)
+    hyper.cache.purge("books")?
     made
 }
 ```
