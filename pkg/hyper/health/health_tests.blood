@@ -1,0 +1,50 @@
+namespace hyper.health
+
+@derive(hyper.Api)
+priv service Empty {
+    @hyper.get(path: "/hi")
+    fn hi() -> str
+}
+priv layer EmptyLive: Empty { fn hi() -> str { "hi" } }
+
+/// Counts its runs in the message.
+priv layer Broken(required: bool): Checks {
+    let runs: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    fn run() -> Vec<Check> {
+        let n: u64 = runs.fetch_add(1, .SeqCst)
+        [Check { name: "db", ok: false, message: "10.0.0.7 refused, run $n", required }, Check { name: "disk", ok: true }]
+    }
+}
+
+priv fn text(r: http.Response) -> str { std.bytes.to_str(r.body.as_bytes()) ?? "" }
+
+test "an app without checks is ready until it drains" {
+    provide { std.sys.Clock.Fixed, std.Log.Null, EmptyLive, Empty.App, NoChecks, Drain.Live, Plugin(Config {}) } {
+        for path in ["/livez", "/readyz", "/healthz"] {
+            let r = hyper.call(.Get, path)
+            assert r.status == 200 && text(r) == r#"{"status":"ok","checks":[]}"# && r.header("Cache-Control") == .Some("no-store")
+        }
+        assert text(hyper.call(.Get, "/hi")) == "hi" && hyper.call(.Post, "/livez").status == 404
+        Drain.begin()
+        assert hyper.call(.Get, "/livez").status == 200
+        let r = hyper.call(.Get, "/readyz")
+        assert r.status == 503 && text(r).contains("draining")
+    }
+}
+
+test "a failed check answers 503 and keeps its message" {
+    provide { std.sys.Clock.Fixed, std.Log.Null, EmptyLive, Empty.App, Broken(true), Drain.Live, Plugin(Config {}) } {
+        assert hyper.call(.Get, "/readyz").status == 503 && !text(hyper.call(.Get, "/readyz")).contains("db")
+        let r = text(hyper.call(.Get, "/healthz"))
+        assert r == r#"{"status":"degraded","checks":[{"name":"db","ok":false,"required":true},{"name":"disk","ok":true,"required":true}]}"#
+    }
+}
+
+test "an optional dependency does not take the app down, and probes share one run" {
+    provide { std.sys.Clock.Fixed, std.Log.Null, EmptyLive, Empty.App, Broken(false), Drain.Live, Plugin(Config { expose: true }) } {
+        for _ in 0..3 {
+            let r = hyper.call(.Get, "/healthz")
+            assert r.status == 200 && text(r).contains("run 0")
+        }
+    }
+}

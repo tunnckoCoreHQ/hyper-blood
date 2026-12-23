@@ -1,0 +1,26 @@
+namespace hyper.timing
+
+@derive(hyper.Api)
+priv service Slow {
+    @hyper.get(path: "/")
+    fn index(mut c: hyper.Ctx) -> str
+}
+priv layer SlowLive: Slow needs { std.sys.Clock } {
+    fn index(mut c: hyper.Ctx) -> str {
+        add(mut c, "ca che\r\n", 1_230_000, "a \"b\"\r\nX: 1")
+        measure(mut c, "db", "SQL") { => "rows" }
+    }
+}
+
+test "the header lists each metric and the total" {
+    provide { std.sys.Clock.Fixed, SlowLive, Slow.App, Plugin(Config { allow_origin: "https://a.example" }) } {
+        let r = hyper.call(.Get, "/")
+        assert r.header("Server-Timing") == .Some("cache;dur=1.23;desc=\"a \\\"b\\\"??X: 1\", db;dur=0.00;desc=\"SQL\", total;dur=0.00;desc=\"Total\"")
+        assert r.header("Timing-Allow-Origin") == .Some("https://a.example")
+        assert hyper.call(.Get, "/missing").header("Server-Timing") == .Some("total;dur=0.00;desc=\"Total\"")
+    }
+}
+
+test "milliseconds have two decimals" {
+    assert millis(0) == "0.00" && millis(50_000) == "0.05" && millis(12_345_678) == "12.34" && millis(std.u64.MAX).ends_with(".55")
+}

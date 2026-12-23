@@ -1,0 +1,105 @@
+/// The probes of a load balancer: `/livez` says that the process runs, `/readyz` that it can work,
+/// and `/healthz` says why not.
+namespace hyper.health
+
+/// What one check of a dependency found.
+@derive(Eq, Show)
+pub struct Check {
+    pub name: str,
+    pub ok: bool,
+    /// Why it failed. It goes to the log, and to the caller only with `Config.expose`.
+    pub message: str = "",
+    /// `false` when the app stays ready without this dependency.
+    pub required: bool = true,
+}
+
+/// The checks of an app. A server answers one request at a time, so a check has a short timeout of its own.
+pub service Checks {
+    fn run() -> Vec<Check>
+}
+
+pub layer NoChecks: Checks { fn run() -> Vec<Check> { [] } }
+
+/// Takes the app out of the load balancer before it stops.
+pub service Drain default Drain.Live {
+    fn begin()
+    fn draining() -> bool
+}
+
+pub layer Drain.Live: Drain {
+    let flag: std.sync.Shared<std.sync.Mutex<bool>> = std.sync.Shared.new_mutex<bool>(false)
+
+    fn begin() { std.sync.Shared.with_mutex(flag, { mut f => f = true }) }
+    fn draining() -> bool { std.sync.Shared.with_mutex(flag, { f => f }) }
+}
+
+pub struct Config {
+    pub live: str = "/livez",
+    pub ready: str = "/readyz",
+    pub health: str = "/healthz",
+    /// How long the result of the checks is kept, so a storm of probes does not reach the database.
+    pub cache_ms: u64 = 1000,
+    /// Sends the messages of the checks to the caller. They can name internal hosts.
+    pub expose: bool = false,
+}
+
+@derive(std.Json)
+priv struct Line {
+    name: str,
+    ok: bool,
+    required: bool,
+    @std.Json(omit_empty: true) message: str,
+}
+
+@derive(std.Json)
+priv struct Report {
+    status: str,
+    checks: Vec<Line>,
+}
+
+priv struct Kept {
+    at: u64 = 0,
+    checks: Option<Vec<Check>> = .None,
+}
+
+priv fn nothing_kept() -> std.sync.Shared<std.sync.Mutex<Kept>> { std.sync.Shared.new_mutex<Kept>(Kept {}) }
+
+priv fn send(status: u16, report: Report) -> http.Response {
+    http.Response.json(status, report).with_header("Cache-Control", "no-store")
+}
+
+pub layer Plugin(move config: Config): hyper.App needs { hyper.App, Checks, Drain, std.sys.Clock, std.Log } {
+    let kept: std.sync.Shared<std.sync.Mutex<Kept>> = nothing_kept()
+
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        let path = c.path()
+        let probe: bool = !path.is_empty() && (path == config.live || path == config.ready || path == config.health)
+        if !probe || !(c.method() is .Get | .Head) { return hyper.App.handle(mut c) }
+        if path == config.live { return send(200, Report { status: "ok", checks: [] }) }
+
+        let now: u64 = std.sys.Clock.now()
+        let recent: Option<Vec<Check>> = std.sync.Shared.with_mutex(kept, { k =>
+            if now >= k.at && now - k.at < config.cache_ms.wrapping_mul(1_000_000) { k.checks.clone() } else { .None }
+        })
+        let checks: Vec<Check> = recent ?? {
+            let fresh = Checks.run()
+            for x in fresh {
+                if !x.ok { std.Log.warn("health check failed", [std.log.Field.Str("check", x.name), std.log.Field.Str("reason", x.message)]) }
+            }
+            std.sync.Shared.with_mutex(kept, { mut k => k = Kept { at: now, checks: .Some(fresh.clone()) } })
+            fresh
+        }
+
+        let ready: bool = !checks.any({ x => !x.ok && x.required })
+        let draining: bool = Drain.draining()
+        let status: str = if draining { "draining" } else if ready { "ok" } else { "degraded" }
+        let lines: Vec<Line> = []
+        if path == config.health {
+            for x in checks {
+                lines.push(Line { name: x.name.clone(), ok: x.ok, required: x.required, message: if config.expose { x.message.clone() } else { "" } })
+            }
+        }
+        send(if ready && !draining { 200 } else { 503 }, Report { status, checks: lines })
+    }
+    ..
+}

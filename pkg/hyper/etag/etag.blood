@@ -1,0 +1,56 @@
+/// An `ETag` on each complete answer to a `GET`, and `304` when the caller already has it.
+namespace hyper.etag
+
+@derive(Copy)
+pub struct Config {
+    /// A strong tag promises the same bytes, a weak one the same meaning.
+    pub weak: bool = true,
+    /// Smaller bodies get no tag.
+    pub min_bytes: u64 = 0,
+}
+
+/// Whether the value of `If-None-Match` holds `tag`, compared as RFC 9110 does it for a read.
+pub fn matches(header: str, tag: str) -> bool {
+    if header.trim() == "*" { return true }
+    let want: view str = if tag.starts_with("W/") { tag[2..] } else { tag[..] }
+    for part in header.split(",") {
+        let one = part.trim()
+        let bare: view str = if one.starts_with("W/") { one[2..] } else { one[..] }
+        if bare == want { return true }
+    }
+    false
+}
+
+/// Two hashes with the length, so a tag is 128 bits and two answers do not share one by accident.
+pub fn tag_of(body: [u8], weak: bool) -> str {
+    let a = std.text.fmt_hex_u64(std.hash.xxh64(body, 0), 16)
+    let b = std.text.fmt_hex_u64(std.hash.xxh64(body, body.len()), 16)
+    if weak { "W/\"$a$b\"" } else { "\"$a$b\"" }
+}
+
+pub layer Plugin(config: Config): hyper.App needs { hyper.App } {
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        let reads: bool = c.method() is .Get | .Head
+        let answer = hyper.App.handle(mut c)
+        if !reads || (answer.status != 200 && answer.status != 203) { return answer }
+
+        let cache = std.text.ascii_lower_str(c.reply_header(answer, "Cache-Control") ?? "")
+        let kind = c.reply_header(answer, "Content-Type") ?? ""
+        if cache.contains("no-store") || kind.starts_with("text/event-stream") { return answer }
+
+        let given = c.reply_header(answer, "ETag")
+        if given is .None && answer.body.len() < config.min_bytes { return answer }
+
+        let made: bool = given is .None
+        let tag: str = given ?? tag_of(answer.body.as_bytes(), config.weak)
+        if made { answer = answer.with_header("ETag", tag) }
+
+        // The headers stay, because a cache updates what it has stored with those of the `304`.
+        if c.header("If-None-Match") is .Some(held) && matches(held, tag) {
+            answer.status = 304
+            answer.body = .Empty
+        }
+        answer
+    }
+    ..
+}

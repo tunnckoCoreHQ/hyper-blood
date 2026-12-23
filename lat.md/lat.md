@@ -10,4 +10,5 @@ The documents for users are in [[docs/index.md]]. The glossary at [[docs/referen
 - [[openapi]]: the OpenAPI document and JSON Schema
 - [[website]]: the site, its previews, and its deploys
 - [[release]]: the changesets, the nightly, and the stable release
+- [[http-plugins]]: what the HTTP plugins refuse, and why
 - [[adr]]: the decisions

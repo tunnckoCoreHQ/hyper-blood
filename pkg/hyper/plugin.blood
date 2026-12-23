@@ -1,0 +1,62 @@
+/// What the plugins share: the refusal of a bad configuration, and the headers of an answer.
+namespace hyper
+
+/// A plugin refuses its configuration when the program starts, before it serves a request.
+@derive(Eq, Show)
+pub struct BadConfig {
+    pub plugin: str,
+    pub reason: str,
+}
+
+/// The first value of the response header `name`, on `r` or from [[Ctx.set_header]].
+pub fn Ctx.reply_header(c: Ctx, r: http.Response, name: str) -> Option<str> {
+    let low = std.text.ascii_lower_str(name)
+    for (k, v) in c.reply_headers {
+        if std.text.ascii_lower_str(k) == low { return .Some(v.clone()) }
+    }
+    if low == "content-type" {
+        return .Some(if r.content_type.is_empty() { "text/plain; charset=utf-8" } else { r.content_type.clone() })
+    }
+    r.header(name)
+}
+
+/// Whether the comma-separated list `list` holds `item`, in any letter case.
+pub fn hyper.internal.list_has(list: str, item: str) -> bool {
+    let want = std.text.ascii_lower_str(item)
+    for part in list.split(",") {
+        if std.text.ascii_lower_str(part.trim()) == want { return true }
+    }
+    false
+}
+
+/// `r` with `name` in `Vary`, so a cache keeps the answers for two values of that header apart.
+pub fn hyper.internal.vary(move r: http.Response, name: str) -> http.Response {
+    match r.header("Vary") {
+        .None => r.with_header("Vary", name),
+        .Some(old) => if old.trim() == "*" || hyper.internal.list_has(old, name) { r } else { r.with_header("Vary", "$old, $name") },
+    }
+}
+
+/// Whether `Accept` or `Accept-Encoding` names `token` with a weight above zero. A wildcard does
+/// not count, because a client that only sends `*` did not ask for it.
+pub fn hyper.internal.accepts(header: str, token: str) -> bool {
+    for part in header.split(",") {
+        let pieces = part.split(";")
+        if pieces.len() == 0 || std.text.ascii_lower_str(pieces[0].trim()) != token { continue }
+
+        for i in 1..pieces.len() {
+            let p = std.text.ascii_lower_str(pieces[i].replace(" ", ""))
+            if p.starts_with("q=") && (std.num.parse_f64(p[2..]) ?? 0.0) <= 0.0 { return false }
+        }
+        return true
+    }
+    false
+}
+
+/// Whether `value` can stand in a header: visible ASCII, spaces and tabs.
+pub fn hyper.internal.header_safe(value: str) -> bool {
+    for b in std.bytes.of_str(value) {
+        if (b < ' ' && b != '\t') || b >= 127 { return false }
+    }
+    true
+}

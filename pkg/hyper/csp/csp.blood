@@ -1,0 +1,133 @@
+/// `Content-Security-Policy` and the headers beside it. The default fits an API that sends no HTML.
+namespace hyper.csp
+
+pub struct Config {
+    /// Each one replaces the default for its name: `("script-src", "'self'")`.
+    pub directives: Vec<(str, str)> = [],
+    /// Reports what the policy would block, and blocks nothing.
+    pub report_only: bool = false,
+    /// A new nonce for each request in `script-src` and `style-src`. [[nonce]] reads it.
+    pub nonce: bool = false,
+    pub report_uri: str = "",
+    pub referrer_policy: str = "",
+    pub permissions_policy: str = "",
+    pub opener_policy: str = "",
+    pub embedder_policy: str = "",
+    pub resource_policy: str = "",
+}
+
+priv const NONCE: str = "csp.nonce"
+
+priv fn refuse(reason: str) fails { hyper.BadConfig } {
+    fail hyper.BadConfig { plugin: "csp", reason: reason.clone() }
+}
+
+priv fn defaults() -> Vec<(str, str)> {
+    [
+        ("default-src", "'none'"),
+        ("frame-ancestors", "'none'"),
+        ("base-uri", "'none'"),
+        ("form-action", "'none'"),
+        ("object-src", "'none'"),
+        ("upgrade-insecure-requests", ""),
+    ]
+}
+
+priv fn put(mut all: Vec<(str, str)>, name: str, value: str) {
+    for i in 0..all.len() {
+        if all[i].0 == name {
+            all[i] = (name.clone(), value.clone())
+            return
+        }
+    }
+    all.push((name.clone(), value.clone()))
+}
+
+priv fn join(all: Vec<(str, str)>) -> str {
+    std.text.join([if v.is_empty() { k.clone() } else { "$k $v" } for (k, v) in all], "; ")
+}
+
+/// The policy in two parts around the nonce of `script-src`, and the `style-src` after it.
+priv struct Policy {
+    fixed: str,
+    script: str,
+    style: str,
+}
+
+priv fn compile(c: Config) -> Policy fails { hyper.BadConfig } {
+    let all = defaults()
+    for (name, value) in c.directives {
+        if name.is_empty() || name.contains(" ") || !hyper.internal.header_safe(name) || name.contains(";") {
+            refuse("`$name` is not the name of a directive")?
+        }
+        if value.contains(";") || !hyper.internal.header_safe(value) {
+            refuse("the value of `$name` holds `;` or a control character")?
+        }
+        put(mut all, name, value)
+    }
+    if !c.report_uri.is_empty() {
+        if c.report_uri.contains(";") || c.report_uri.contains(" ") || !hyper.internal.header_safe(c.report_uri) {
+            refuse("`report_uri` is not a URL")?
+        }
+        put(mut all, "report-uri", c.report_uri)
+    }
+    for v in [c.referrer_policy.clone(), c.permissions_policy.clone(), c.opener_policy.clone(), c.embedder_policy.clone(), c.resource_policy.clone()] {
+        if !hyper.internal.header_safe(v) { refuse("a policy holds a control character")? }
+    }
+    if !c.nonce { return Policy { fixed: join(all), script: "", style: "" } }
+
+    let script: str = "script-src"
+    let style: str = "style-src"
+    let rest: Vec<(str, str)> = []
+    for (k, v) in all {
+        // `'none'` beside another source is ignored by a browser, so the nonce replaces it.
+        let kept: str = if v == "'none'" { "" } else { v.clone() }
+        if k == "script-src" { script = "script-src $kept".trim() }
+        else if k == "style-src" { style = "style-src $kept".trim() }
+        else { rest.push((k.clone(), v.clone())) }
+    }
+    Policy { fixed: join(rest), script, style }
+}
+
+/// The nonce of this request, for `<script nonce="..">`. Empty when the plugin makes none.
+pub fn nonce(c: hyper.Ctx) -> str { c.get(NONCE) ?? "" }
+
+priv fn siblings(c: Config) -> Vec<(str, str)> {
+    let all: Vec<(str, str)> = [
+        ("Referrer-Policy", c.referrer_policy.clone()),
+        ("Permissions-Policy", c.permissions_policy.clone()),
+        ("Cross-Origin-Opener-Policy", c.opener_policy.clone()),
+        ("Cross-Origin-Embedder-Policy", c.embedder_policy.clone()),
+        ("Cross-Origin-Resource-Policy", c.resource_policy.clone()),
+    ]
+    all.filter { h => !h.1.is_empty() }
+}
+
+priv fn fresh_nonce() -> str needs { std.sys.Random } {
+    let bytes: Vec<u8> = std.sys.Random.bytes(16) ?? []
+    std.text.to_hex(bytes)
+}
+
+pub layer Plugin(move config: Config): hyper.App needs { hyper.App, std.sys.Random } fails { hyper.BadConfig } {
+    let policy: Policy = compile(config)?
+    let extra: Vec<(str, str)> = siblings(config)
+
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        let value: str = policy.fixed.clone()
+        if config.nonce {
+            // Without random bytes there is no nonce, and the policy then blocks every inline script.
+            let fresh: str = fresh_nonce()
+            c.set(NONCE, fresh)
+            let token: str = if fresh.is_empty() { "'none'" } else { "'nonce-$fresh'" }
+            value = "$value; ${policy.script} $token; ${policy.style} $token"
+        }
+
+        let name: str = if config.report_only { "Content-Security-Policy-Report-Only" } else { "Content-Security-Policy" }
+        let answer = hyper.App.handle(mut c).with_header(name, value)
+        for (k, v) in extra {
+            answer = answer.with_header(k, v)
+        }
+        answer
+    }
+    ..
+}

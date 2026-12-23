@@ -1,0 +1,79 @@
+/// Smaller answers with zstd or gzip, when the caller accepts one.
+namespace hyper.compress
+
+@derive(Copy)
+pub struct Config {
+    /// Smaller bodies are sent as they are.
+    pub min_bytes: u64 = 1024,
+    pub zstd: bool = true,
+    /// `1` is the fastest and `9` the smallest.
+    pub gzip_level: u8 = 6,
+}
+
+/// A plugin sets it to `yes` on an answer that is the same for every caller.
+pub const PUBLIC: str = "compress.public"
+
+priv fn worth_it(kind: str) -> bool {
+    let low = std.text.ascii_lower_str(kind[0..kind.find(";") ?? kind.len()].trim())
+    if low.starts_with("text/") { return low != "text/event-stream" }
+    match low {
+        "application/json" | "application/problem+json" | "application/javascript" | "application/xml" => true,
+        "application/manifest+json" | "application/ld+json" | "image/svg+xml" | "application/wasm" => true,
+        _ => false,
+    }
+}
+
+/// Whether a page of another site could make the browser of a victim send this request with the
+/// victim's credentials. The size of a compressed answer then tells that page what is in it (BREACH).
+priv fn ambient(c: hyper.Ctx) -> bool {
+    c.header("Cookie").is_some() || std.text.ascii_lower_str(c.header("Authorization") ?? "").starts_with("basic ")
+}
+
+pub layer Plugin(config: Config): hyper.App needs { hyper.App } fails { hyper.BadConfig } {
+    let always: Set<u32> = marked("always")
+    let never: Set<u32> = marked("never")
+    let level: u8 = checked_level(config)?
+
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        let accept = c.header("Accept-Encoding") ?? ""
+        let risky: bool = ambient(c)
+        let route: u32 = c.route()
+        let answer = hyper.App.handle(mut c)
+
+        if !worth_it(c.reply_header(answer, "Content-Type") ?? "") || never.contains(route) { return answer }
+        if c.reply_header(answer, "Content-Encoding").is_some() { return answer }
+        if std.text.ascii_lower_str(c.reply_header(answer, "Cache-Control") ?? "").contains("no-transform") { return answer }
+
+        answer = hyper.internal.vary(answer, "Accept-Encoding")
+        if risky && !always.contains(route) && c.get(PUBLIC) != .Some("yes") { return answer }
+        if answer.status == 206 || answer.body.len() < config.min_bytes { return answer }
+
+        let name: str = if config.zstd && hyper.internal.accepts(accept, "zstd") { "zstd" }
+            else if hyper.internal.accepts(accept, "gzip") { "gzip" }
+            else { return answer }
+        let small: Vec<u8> = if name == "zstd" { std.compress.zstd.compress(answer.body.as_bytes()) }
+            else { std.compress.gzip.compress_level(answer.body.as_bytes(), level) }
+        if small.len() >= answer.body.len() { return answer }
+
+        answer.body = .Bytes(small)
+        // A strong tag promises the same bytes, and these are other bytes.
+        if answer.header("ETag") is .Some(tag) && !tag.starts_with("W/") { answer = answer.with_header("ETag", "W/$tag") }
+        answer.with_header("Content-Encoding", name)
+    }
+    ..
+}
+
+/// The routes whose `@hyper.meta(compress: ..)` says `want`.
+priv fn marked(want: str) -> Set<u32> needs { hyper.App } {
+    let out: Set<u32> = Set.new()
+    for e in hyper.App.spec().endpoints {
+        if e.meta_of("compress") == .Some(want.clone()) { let _ = out.insert(e.route) }
+    }
+    out
+}
+
+priv fn checked_level(c: Config) -> u8 fails { hyper.BadConfig } {
+    let level: u8 = c.gzip_level
+    if level < 1 || level > 9 { fail hyper.BadConfig { plugin: "compress", reason: "`gzip_level` is 1 to 9" } }
+    level
+}

@@ -1,0 +1,61 @@
+namespace hyper.etag
+
+@derive(hyper.Api)
+priv service Data {
+    @hyper.get(path: "/data")
+    fn data(mut c: hyper.Ctx) -> http.Response
+    @hyper.post(path: "/data")
+    fn write() -> str
+}
+
+/// Answers with the status, the body and the headers that the request asks for.
+priv layer DataLive: Data {
+    fn data(mut c: hyper.Ctx) -> http.Response {
+        c.set_header("Set-Cookie", "sid=new")
+        c.set_header("Set-Cookie", "theme=dark")
+        let status: u64 = std.num.parse_u64(c.header("X-Status") ?? "200") ?? 200
+        let r = http.Response.text(status.to_u16(), c.header("X-Body") ?? "hello").with_header("Cache-Control", c.header("X-Cache") ?? "max-age=5")
+        match c.header("X-Tag") { .Some(t) => r.with_header("ETag", t), .None => r }
+    }
+    fn write() -> str { "ok" }
+}
+
+test "a known tag gets a 304 that keeps the headers of the answer" {
+    provide { DataLive, Data.App, Plugin(Config {}) } {
+        let first = hyper.call(.Get, "/data")
+        let tag = first.header("ETag") ?? ""
+        assert first.status == 200 && tag.starts_with("W/\"") && tag.len() == 36
+        assert hyper.call(.Get, "/data", "X-Body: other\r\n").header("ETag") != .Some(tag.clone())
+        assert hyper.call(.Head, "/data").header("ETag") == .Some(tag.clone())
+
+        let again = hyper.call(.Get, "/data", "If-None-Match: \"x\", $tag\r\n")
+        assert again.status == 304 && again.body.is_empty() && again.header("ETag") == .Some(tag.clone())
+        assert again.header("Cache-Control") == .Some("max-age=5")
+        assert again.headers.contains("sid=new") && again.headers.contains("theme=dark")
+    }
+}
+
+test "only a complete answer to a read that may be stored gets a tag" {
+    provide { DataLive, Data.App, Plugin(Config { min_bytes: 5 }) } {
+        for status in ["201", "206", "404", "500"] {
+            assert hyper.call(.Get, "/data", "X-Status: $status\r\nIf-None-Match: *\r\n").header("ETag") is .None
+        }
+        assert hyper.call(.Get, "/data", "X-Cache: private, No-Store\r\n").header("ETag") is .None
+        assert hyper.call(.Post, "/data").header("ETag") is .None
+        let small = hyper.call(.Get, "/data", "X-Body: tiny\r\n")
+        assert small.header("ETag") is .None && small.body.len() == 4
+    }
+}
+
+test "the tag of the operation wins" {
+    provide { DataLive, Data.App, Plugin(Config { weak: false }) } {
+        assert !(hyper.call(.Get, "/data").header("ETag") ?? "W/").starts_with("W/")
+        let r = hyper.call(.Get, "/data", "X-Tag: \"v42\"\r\nIf-None-Match: \"v1\", \"v42\"\r\n")
+        assert r.status == 304 && r.header("ETag") == .Some("\"v42\"")
+    }
+}
+
+test "a tag matches as a whole" {
+    assert matches("*", "\"abc\"") && matches("W/\"abc\"", "\"abc\"") && matches(" \"x\" ,W/\"abc\" ", "W/\"abc\"")
+    assert !matches("\"abcd\"", "\"abc\"") && !matches("abc", "\"abc\"") && !matches("", "\"abc\"") && !matches("W/", "\"abc\"")
+}

@@ -1,0 +1,73 @@
+/// Cross-origin requests: which other origins may call the API from a browser.
+namespace hyper.cors
+
+pub struct Config {
+    /// The exact origins that may read the answers: `https://app.example.com`.
+    pub origins: Vec<str> = [],
+    /// Every site on the internet may read the answers. Only for a public API without cookies.
+    pub any_origin: bool = false,
+    pub methods: str = "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS",
+    pub headers: str = "Content-Type, Authorization, X-Request-Id",
+    /// The response headers that the page may read.
+    pub expose: str = "",
+    /// Lets the browser send cookies. Not possible with `any_origin`.
+    pub credentials: bool = false,
+    /// How long a browser keeps the answer to a preflight, in seconds.
+    pub max_age: u64 = 600,
+}
+
+priv fn refuse(reason: str) fails { hyper.BadConfig } {
+    fail hyper.BadConfig { plugin: "cors", reason: reason.clone() }
+}
+
+/// Whether `o` is an origin as a browser writes it: a scheme and a host, without a path.
+priv fn is_origin(o: str) -> bool {
+    let at: u64 = o.find("://") ?? 0
+    at > 0 && at + 3 < o.len() && !o[at + 3..].contains("/") && !o.contains("*") && !o.contains(" ")
+        && hyper.internal.header_safe(o) && std.text.ascii_lower_str(o) == o
+}
+
+priv fn compile(c: Config) -> http.CorsConfig fails { hyper.BadConfig } {
+    if c.any_origin && c.credentials {
+        refuse("a browser sends no cookies when every origin may read the answer: list the origins")?
+    }
+    if c.any_origin && c.origins.len() > 0 {
+        refuse("set `origins` or `any_origin`, not both")?
+    }
+    for o in c.origins {
+        if o == "*" { refuse("`*` lets every site read the answers: list the origins, or set `any_origin: true`")? }
+        if !is_origin(o) { refuse("`$o` is not an origin: write it as `https://app.example.com`, without a path")? }
+    }
+    for text in [c.methods.clone(), c.headers.clone(), c.expose.clone()] {
+        if !hyper.internal.header_safe(text) { refuse("a list of methods or headers holds a control character")? }
+    }
+
+    http.CorsConfig {
+        allow_origins: if c.any_origin { ["*"] } else { c.origins.clone() },
+        allow_methods: c.methods.clone(),
+        allow_headers: c.headers.clone(),
+        allow_credentials: c.credentials,
+        max_age_secs: .Some(c.max_age),
+    }
+}
+
+/// Answers each preflight, and marks each other answer, also a `404` and an error.
+pub layer Plugin(move config: Config): hyper.App needs { hyper.App } fails { hyper.BadConfig } {
+    let cors: http.CorsConfig = compile(config)?
+
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        let preflight: bool = c.method() is .Options && c.header("Access-Control-Request-Method").is_some()
+        if preflight {
+            let answer = c.req.cors_preflight(cors) ?? http.Response.no_content()
+            return hyper.internal.vary(hyper.internal.vary(answer, "Origin"), "Access-Control-Request-Headers")
+        }
+
+        let answer = hyper.App.handle(mut c)
+        c.req.apply_cors(mut answer, cors)
+        if !config.expose.is_empty() && answer.header("Access-Control-Allow-Origin").is_some() {
+            answer = answer.with_header("Access-Control-Expose-Headers", config.expose)
+        }
+        answer
+    }
+    ..
+}
