@@ -17,7 +17,6 @@ Blood is a pre-alpha language and its cryptography is unaudited, so do not use t
 - [Typed clients](guide/clients.md): a client in TypeScript, Python, Go, Rust and Blood
 - [Typed clients](guide/clients.md): a client in TypeScript and Python
 - [Run a server](guide/server.md): the address, the limits, a clean stop, and what every answer carries
-- [Events and streams](guide/live.md): server-sent events, and a body that is made while it is sent
 - [Store](guide/store.md): what plugins keep between requests
 - [Rate limit](guide/rate-limit.md): how many requests a caller sends
 - [Idempotency](guide/idempotency.md): a retry that runs once
@@ -29,6 +28,7 @@ Blood is a pre-alpha language and its cryptography is unaudited, so do not use t
 - [HTTP plugins](guide/http-plugins.md): CORS, security headers, files, a proxy, compression, health probes, logs, traces and metrics
 - [Sign and verify tokens](guide/jose.md): JWT, JWS, JWK and JWKS
 - [Sign-in with JWT](guide/jwt.md): the caller from a bearer token
+- [Take the tokens of an OAuth provider](guide/oauth-api.md): protect an API, and tell clients where to sign in
 - [Test an API](guide/testing.md): requests in memory, assertions, a check against the spec and a fuzzer
 - [Command line](guide/cli.md): the commands of your app, and a CLI for your API
 - [Sessions](guide/sessions.md): sign a person in with a cookie
