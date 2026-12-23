@@ -42,8 +42,11 @@ pub layer Static(users: Vec<User>): Users {
 pub struct Config {
     /// What the browser shows in its dialog.
     pub realm: str = "Restricted",
-    /// How many wrong passwords one name may have in a window. After that, also the right one gets `429` until the window ends.
+    /// How many wrong passwords one name may have in a window from one address ([[hyper.client_ip]]). After that, also the right one gets `429` there until the window ends.
+    /// Without a known address, the name counts for every caller together.
     pub max_failures: u64 = 10,
+    /// How many wrong passwords one address may have in a window, over all names. After that, the address gets `429`.
+    pub max_failures_per_ip: u64 = 50,
     pub window_ms: u64 = 60_000,
     /// Other origins that may send unsafe requests. A browser sends the password by itself, like a cookie.
     pub trusted_origins: Vec<str> = [],
@@ -90,14 +93,24 @@ priv fn caller(c: hyper.Ctx, given: str, config: Config) -> hyper.Principal need
         fail http.Answered { answer: hyper.Failure.one<hyper.csrf.Refused>(.CrossSite).response() }
     }
 
-    let counter = "basic:${hyper.auth.digest(name)}"
+    let ip = hyper.rate_limit.who(c)
+    // Without an address, every caller would share one counter, so then only the name counts.
+    let limits: Vec<(str, u64)> = [("basic:name:${hyper.auth.digest("$ip $name")}", config.max_failures)]
+    if ip != "unknown" { limits.push(("basic:ip:$ip", config.max_failures_per_ip)) }
+
     let scopes: Option<Vec<str>> = try {
-        let failures = std.num.parse_u64(hyper.store.Store.get(counter)? ?? "0") ?? 0
-        if failures >= config.max_failures { fail http.Answered { answer: too_many(config.window_ms) } }
+        for (counter, max) in limits {
+            let failures = std.num.parse_u64(hyper.store.Store.get(counter)? ?? "0") ?? 0
+            if failures >= max { fail http.Answered { answer: too_many(config.window_ms) } }
+        }
         let found = Users.check(name, password)?
         if found is .None {
-            let (_, left) = hyper.store.Store.incr(counter, 1, config.window_ms)?
-            if failures + 1 >= config.max_failures { fail http.Answered { answer: too_many(left) } }
+            let wait: Option<u64> = .None
+            for (counter, max) in limits {
+                let (failures, left) = hyper.store.Store.incr(counter, 1, config.window_ms)?
+                if failures >= max { wait = .Some(std.num.max(left, wait ?? 0)) }
+            }
+            if wait is .Some(left) { fail http.Answered { answer: too_many(left) } }
         }
         found
     } catch {

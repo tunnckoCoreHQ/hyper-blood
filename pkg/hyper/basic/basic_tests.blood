@@ -79,3 +79,35 @@ test "users that cannot be read let nobody in" {
         assert hyper.call(.Get, "/me", login("ada", PASSWORD)).status == 503
     }
 }
+
+layer From: hyper.App needs { hyper.App } {
+    fn handle(mut c: hyper.Ctx) -> http.Response { c.peer = c.header("X-Test-Peer") ?? ""; hyper.App.handle(mut c) }
+    ..
+}
+fn try_from(ip: str, name: str, password: str) -> u16 needs { hyper.App } { hyper.call(.Get, "/me", "X-Test-Peer: $ip\r\n${login(name, password)}").status }
+
+test "a stranger does not lock a name for its owner" {
+    let known = users()?
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), OfficeLive, Office.App, Static(known), Auth(Config { max_failures: 3, max_failures_per_ip: 100 }), From } {
+        for _ in 0..5 { let _ = try_from("1.1.1.1", "ada", "guess") }
+        assert try_from("1.1.1.1", "ada", PASSWORD) == 429 && try_from("2.2.2.2", "ada", PASSWORD) == 200
+        assert try_from("1.1.1.1", "bob", "correct horse") == 200
+        // One customer has a whole /64 of IPv6.
+        for i in 0..3 { let _ = try_from("2001:db8::$i", "ada", "guess") }
+        assert try_from("2001:db8::99", "ada", PASSWORD) == 429 && try_from("2001:db8:0:1::1", "ada", PASSWORD) == 200
+    }
+}
+
+test "one address cannot try many names" {
+    let known = users()?
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), OfficeLive, Office.App, Static(known), Auth(Config { max_failures: 3, max_failures_per_ip: 5 }), From } {
+        for i in 0..4 { assert try_from("1.1.1.1", "user$i", "guess") == 401 }
+        assert try_from("1.1.1.1", "user4", "guess") == 429 && try_from("1.1.1.1", "ada", PASSWORD) == 429
+        assert try_from("2.2.2.2", "ada", PASSWORD) == 200
+        // Callers without a known address do not share this limit.
+        for i in 0..9 { assert try_from("", "user$i", "guess") == 401 }
+        assert try_from("", "ada", PASSWORD) == 200
+        std.sys.Clock.Test.advance(std.time.seconds(61))
+        assert try_from("1.1.1.1", "ada", PASSWORD) == 200
+    }
+}

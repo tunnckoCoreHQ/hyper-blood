@@ -29,3 +29,9 @@ The server alone counts the idle time, so a normal answer has no `Set-Cookie`. A
 An auth plugin does not replace a caller that is already known. Tokens and keys go after `Sessions` in `provide`, so they see the request first, and their caller needs no CSRF token.
 
 `Basic` is different: a browser sends the password on its own, as it does with a cookie. So its caller does not turn the CSRF check off.
+
+## Wrong passwords count by name and address
+
+A limit by name alone lets a stranger lock out anybody whose name is known. So [[pkg/hyper/basic/basic.blood]] counts a name together with the address, and an address alone with a looser limit against one caller that tries many names.
+
+An unknown address has no limit of its own, because all callers would share it. Then the name alone counts: a lock by a stranger is better than no limit on guesses.
