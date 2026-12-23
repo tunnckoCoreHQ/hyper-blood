@@ -36,7 +36,7 @@ description: Where each package of Hyper for Bun is in hyper-blood
 | `session` | [`hyper.session`](sessions.md) |
 | `api-key`, `basic-auth` | [`hyper.api_key`, `hyper.basic`](sign-in.md) |
 | `webhook` | [`hyper.webhook`](webhooks.md) |
-| `mcp`, `dev-mcp` | Not here yet |
+| `mcp`, `dev-mcp` | [`hyper.mcp` and `hyper.dev_mcp`](mcp.md) |
 | `cli` | [`hyper.cli`](cli.md). It has no `add`, `diff` or `update`, because you copy nothing |
 | `subscribe` | Not here yet |
 | `create-hyper` | None. `blood new` makes a project |

@@ -1,0 +1,145 @@
+/// The JSON-RPC messages of the Model Context Protocol, without a transport. [[Mcp]] carries them
+/// over HTTP, [[serve_stdio]] over standard input and output, and `hyper.dev_mcp` has its own tools.
+namespace hyper.mcp
+
+pub const LATEST_VERSION: str = "2025-11-25"
+
+/// Whether the official SDKs and this server both speak the protocol version `v`.
+pub fn is_supported(v: str) -> bool {
+    match v {
+        "2025-11-25" | "2025-06-18" | "2025-03-26" | "2024-11-05" | "2024-10-07" => true,
+        _ => false,
+    }
+}
+
+/// What the server says to `initialize`.
+pub struct Hello {
+    pub name: str,
+    pub version: str,
+    pub instructions: str = "",
+    pub resources: bool = false,
+}
+
+/// The answer to one message. `body` is empty after a notification, which gets no answer.
+pub struct Reply {
+    pub status: u16,
+    pub body: str,
+}
+
+priv fn refusal(status: u16, id: jsonrpc.Id, move error: jsonrpc.RpcError) -> Reply {
+    let out = std.bytes.Bytes.new()
+    jsonrpc.encode_error_into(id, error, mut out)
+    Reply { status, body: out.to_str() ?? "" }
+}
+
+pub fn hyper.mcp.internal.refuse(status: u16, message: str) -> http.Response {
+    let r = refusal(status, .Null, .new(jsonrpc.ERR_INVALID_REQUEST, message.clone()))
+    http.Response.text(status, r.body).with_content_type("application/json")
+}
+
+/// What a method came to. A closure cannot name its failures, so this holds them.
+pub enum Outcome {
+    Done { value: std.json.Value },
+    Failed { error: jsonrpc.RpcError },
+    /// The whole request needs another HTTP answer, such as a `401`.
+    Answered { answer: http.Response },
+}
+
+/// Answers one JSON-RPC message. `run` gets the methods that this function does not know, with
+/// their params.
+pub fn converse(message: [u8], hello: Hello, run: (str, std.json.Value) -> Outcome) -> Reply fails { http.Answered } {
+    let incoming = try { jsonrpc.parse_incoming_bytes(message)? } catch {
+        e => return refusal(400, .Null, .new(e.code, e.message.clone())),
+    }
+    let .Single { item } = incoming else {
+        return refusal(400, .Null, .invalid_request_msg("Send one message in each request, not a batch."))
+    }
+    let request: jsonrpc.Request = match item {
+        .Invalid { id, error } => return refusal(400, id, error.clone()),
+        .Notification { .. } => return Reply { status: 202, body: "" },
+        .Request { request } => request.clone(),
+    }
+    let params = std.json.Value.parse(request.params ?? "{}") ?? std.json.Value.Null
+
+    let outcome: Outcome = match request.method {
+        "initialize" => .Done { value: initialized(params, hello) },
+        "ping" => .Done { value: hyper.openapi.Members.new().finish() },
+        _ => run(request.method, params),
+    }
+    let result: std.json.Value = match move outcome {
+        .Done { value } => value,
+        .Failed { error } => return refusal(200, request.id, error),
+        .Answered { answer } => fail http.Answered { answer },
+    }
+    let out = std.bytes.Bytes.new()
+    jsonrpc.encode_result_into(request.id, result, mut out)
+    Reply { status: 200, body: out.to_str() ?? "" }
+}
+
+/// The version that the client asks for when this server speaks it, else the latest one.
+pub fn negotiate(params: std.json.Value) -> str {
+    let asked = text_of(params, "protocolVersion")
+    if is_supported(asked) { asked } else { LATEST_VERSION.clone() }
+}
+
+priv fn initialized(params: std.json.Value, hello: Hello) -> std.json.Value {
+    let info = hyper.openapi.Members.new()
+    info.text("name", hello.name)
+    info.text("version", hello.version)
+    let can = hyper.openapi.Members.new()
+    can.put("tools", hyper.openapi.Members.new().finish())
+    if hello.resources { can.put("resources", hyper.openapi.Members.new().finish()) }
+
+    let m = hyper.openapi.Members.new()
+    m.text("protocolVersion", negotiate(params))
+    m.put("capabilities", can.finish())
+    m.put("serverInfo", info.finish())
+    m.text_if("instructions", hello.instructions)
+    m.finish()
+}
+
+/// The text at `key`, or `""` when it is absent or not a string.
+pub fn text_of(v: std.json.Value, key: str) -> str {
+    if v.get_first_view(key) is .Some(x) { x.as_str() ?? "" } else { "" }
+}
+
+/// Whether a web page at `origin` may call the server: a loopback host, or one of `allowed`.
+/// A browser cannot leave `Origin` out, so this stops a page that points its name at this machine.
+pub fn origin_allowed(origin: str, allowed: Vec<str>) -> bool {
+    if allowed.contains(origin) { return true }
+    let rest: str = if origin.starts_with("http://") { origin[7..].clone() } else if origin.starts_with("https://") { origin[8..].clone() } else { return false }
+    is_loopback(rest)
+}
+
+/// Whether `authority`, a host with an optional port, names this machine.
+pub fn is_loopback(authority: str) -> bool {
+    for host in ["localhost", "127.0.0.1", "[::1]"] {
+        if authority == host { return true }
+        if authority.starts_with(host) {
+            let rest: str = authority[host.len()..].clone()
+            if rest.starts_with(":") && rest.len() > 1 && (std.num.parse_u64(rest[1..]) ?? 65536) < 65536 { return true }
+        }
+    }
+    false
+}
+
+/// Refuses what no MCP client sends, before the message is read. The type of the body matters:
+/// a page may send any other type to another site without asking first.
+pub fn hyper.mcp.internal.check_transport(c: hyper.Ctx, allowed: Vec<str>) fails { http.Answered } {
+    if c.header("Origin") is .Some(origin) && !origin_allowed(origin, allowed) {
+        fail http.Answered { answer: hyper.mcp.internal.refuse(403, "This origin may not call the server.") }
+    }
+    let media = std.text.ascii_lower_str(c.header("Content-Type") ?? "")
+    if media[0..media.find(";") ?? media.len()].trim() != "application/json" {
+        fail http.Answered { answer: hyper.mcp.internal.refuse(415, "Set the header Content-Type: application/json.") }
+    }
+    if c.header("MCP-Protocol-Version") is .Some(v) && !is_supported(v) {
+        fail http.Answered { answer: hyper.mcp.internal.refuse(400, "This server does not speak that MCP-Protocol-Version.") }
+    }
+}
+
+pub fn hyper.mcp.internal.respond(move r: Reply) -> http.Response {
+    let Reply { status, body } = move r
+    if body.is_empty() { return http.Response.empty(status) }
+    http.Response.text(status, body).with_content_type("application/json")
+}

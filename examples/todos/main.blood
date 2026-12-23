@@ -62,6 +62,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
         TodosInMemory, Todos.App,
         hyper.openapi.Serve(hyper.openapi.Options {}),
         hyper.llms.Serve(hyper.llms.Options {}),
+        hyper.mcp.Mcp(hyper.mcp.Options {}),
     } { hyper.cli.run("todos") }
 }
 

@@ -1,0 +1,368 @@
+namespace hyper.mcp
+
+@derive(hyper.Schema, Eq, Show)
+struct Order { id: u64, @hyper.Schema(min_len: 1) item: str, note: Option<str> = .None }
+
+@derive(hyper.Failure)
+enum OrderError {
+    /// There is no order with this id.
+    @hyper.Failure(status: 404, fix: "List the orders first.") OrderMissing { secret: str },
+}
+
+@derive(hyper.Api)
+@hyper.api(prefix: "/v1", title: "Orders", version: "2.0.0", description: "Orders of a shop.")
+service Orders {
+    /// One order.
+    @hyper.get(path: "/orders/{id}", tool: true)
+    @hyper.docs(id: "The id of the order.")
+    fn get(id: str) -> Order fails { OrderError }
+
+    /// Every order.
+    @hyper.get(path: "/orders", tool: true)
+    @hyper.query_params(tags: "tag", limit: "limit")
+    fn list(limit: Option<u32>, tags: Vec<str>) -> Vec<Order>
+
+    @hyper.post(path: "/orders", status: 201, tool: true)
+    fn add(order: Order) -> Order
+
+    @hyper.delete(path: "/orders/{id}", tool: true, scopes: "orders:write")
+    fn remove(id: str, who: hyper.Principal)
+
+    @hyper.get(path: "/whoami", tool: true)
+    @hyper.headers(tenant: "X-Tenant", auth: "Authorization")
+    @hyper.cookies(sid)
+    fn whoami(tenant: Option<str>, auth: Option<str>, sid: Option<str>) -> str
+
+    @hyper.put(path: "/blob", tool: true)
+    @hyper.raw_body(data)
+    fn blob(data: Vec<u8>) -> Vec<u8>
+
+    @hyper.get(path: "/files/*rest", tool: true)
+    fn file(rest: str) -> str
+
+    /// Not a tool.
+    @hyper.get(path: "/orders/secret")
+    fn secret() -> str
+
+    @hyper.get(path: "/hidden", tool: true, hidden: true)
+    fn hidden() -> str
+}
+
+layer OrdersLive: Orders {
+    fn get(id: str) -> Order fails { OrderError } {
+        if id == "0" { fail .OrderMissing { secret: "hunter2" } }
+        Order { id: 7, item: id.clone() }
+    }
+    fn list(limit: Option<u32>, tags: Vec<str>) -> Vec<Order> { [Order { id: (limit ?? 0).to_u64(), item: std.text.join(tags, "+") }] }
+    fn add(order: Order) -> Order { order.clone() }
+    fn remove(id: str, who: hyper.Principal) {}
+    fn whoami(tenant: Option<str>, auth: Option<str>, sid: Option<str>) -> str { "${tenant ?? "-"} ${auth ?? "-"} ${sid ?? "-"}" }
+    fn blob(data: Vec<u8>) -> Vec<u8> { data.clone() }
+    fn file(rest: str) -> str { rest.clone() }
+    fn secret() -> str { "SECRET" }
+    fn hidden() -> str { "SECRET" }
+}
+
+layer TokenAuth(): hyper.App needs { hyper.App } {
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        match c.header("Authorization") ?? "" {
+            "Bearer good" => { c.principal = .Some(hyper.Principal { subject: "ada", scopes: ["orders:write"] }) },
+            "Bearer weak" => { c.principal = .Some(hyper.Principal { subject: "bob" }) },
+            _ => {},
+        }
+        hyper.App.handle(mut c)
+    }
+    ..
+}
+
+/// Refuses every request with the header `X-Block`.
+layer Blocker(): hyper.App needs { hyper.App } {
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        if c.header("X-Block").is_some() { return hyper.problem(429, "rate_limited", "Too many.", "Wait.") }
+        hyper.App.handle(mut c)
+    }
+    ..
+}
+
+const JSON: str = "Content-Type: application/json\r\n"
+
+fn text_in(r: http.Response) -> str { std.bytes.to_str(r.body.as_bytes()) ?? "" }
+
+fn rpc(method: str, params: str, headers: str = "") -> http.Response needs { hyper.App } {
+    hyper.call(.Post, "/mcp", JSON.concat(headers), "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":$params}")
+}
+fn tool(name: str, args: str, headers: str = "") -> str needs { hyper.App } {
+    text_in(rpc("tools/call", "{\"name\":\"$name\",\"arguments\":$args}", headers))
+}
+
+test "the handshake takes the version of the client or gives the latest one" {
+    provide { OrdersLive, Orders.App, Mcp(Options {}) } {
+        for v in ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"] {
+            let r = rpc("initialize", "{\"protocolVersion\":\"$v\"}")
+            assert r.status == 200 && r.content_type == "application/json"
+            assert text_in(r).contains("\"protocolVersion\":\"$v\"")
+        }
+        let r = text_in(rpc("initialize", "{\"protocolVersion\":\"1999-01-01\"}"))
+        assert r.contains(r#""protocolVersion":"2025-11-25""#)
+        assert r.contains(r#""serverInfo":{"name":"Orders","version":"2.0.0"}"#) && r.contains(r#""instructions":"Orders of a shop.""#)
+        assert r.contains(r#""tools":{}"#) && r.contains(r#""resources":{}"#)
+        assert text_in(rpc("ping", "{}")) == r#"{"jsonrpc":"2.0","id":1,"result":{}}"# || text_in(rpc("ping", "{}")).contains(r#""result":{}"#)
+        for n in ["notifications/initialized", "notifications/cancelled"] {
+            let note = hyper.call(.Post, "/mcp", JSON, "{\"jsonrpc\":\"2.0\",\"method\":\"$n\"}")
+            assert note.status == 202 && note.body.is_empty()
+        }
+    }
+}
+
+test "only the operations that say so are tools" {
+    let names: Vec<str> = [e.id() for e in tools_of(Orders.spec())]
+    assert names == ["orders_get", "orders_list", "orders_add", "orders_remove", "orders_whoami", "orders_blob", "orders_file"]
+    let s = Orders.spec()
+    s.endpoints[0].stream = true
+    assert !tools_of(s).any({ e => e.id() == "orders_get" })
+}
+
+test "a tool says its input, its output and what it does" {
+    let s = Orders.spec()
+    let get = describe_tool(s.endpoints[0], s.defs).encode()
+    assert get.contains(r#""name":"orders_get","description":"One order.""#)
+    assert get.contains(r#""id":{"type":"string","description":"The id of the order."}"#) && get.contains(r#""required":["id"],"additionalProperties":false"#)
+    assert get.contains(r#""outputSchema":{"type":"object","properties":{"id":"#)
+    assert get.contains(r#""annotations":{"readOnlyHint":true,"idempotentHint":true}"#)
+    let list = describe_tool(s.endpoints[1], s.defs).encode()
+    assert list.contains(r##""outputSchema":{"type":"object","properties":{"result":{"type":"array","items":{"$ref":"#/$defs/Order"}}},"required":["result"],"$defs":{"Order":"##)
+    assert !get.contains("uint64") && !get.contains("$$defs") && get.contains(r#""id":{"type":"integer","minimum":0}"#)
+    let add = describe_tool(s.endpoints[2], s.defs).encode()
+    assert add.contains(r##""properties":{"body":{"$ref":"#/$defs/Order"}},"required":["body"]"##)
+    assert add.contains(r#""destructiveHint":true,"idempotentHint":false"#)
+    let who = describe_tool(s.endpoints[4], s.defs).encode()
+    assert who.contains(r#""tenant""#) && !who.contains(r#""auth":"#) && !who.contains(r#""sid""#)
+}
+
+test "a call answers with text and structured content" {
+    provide { OrdersLive, Orders.App, Mcp(Options {}) } {
+        let one = tool("orders_get", r#"{"id":"milk"}"#)
+        assert one.contains(r#""content":[{"type":"text","text":"{\"id\":7,\"item\":\"milk\",\"note\":null}"}]"#)
+        assert one.contains(r#""structuredContent":{"id":7,"item":"milk","note":null}"#) && !one.contains("isError")
+        assert tool("orders_list", r#"{"limit":5,"tags":["a b","c&d"]}"#).contains(r#""structuredContent":{"result":[{"id":5,"item":"a b+c&d","note":null}]}"#)
+        assert tool("orders_add", r#"{"body":{"id":18446744073709551615,"item":"é"}}"#).contains(r#""structuredContent":{"id":18446744073709551615,"item":"é","note":null}"#)
+        assert tool("orders_file", r#"{"rest":"a b/c.txt"}"#).contains("a b/c.txt")
+        assert tool("orders_blob", r#"{"body":"/wA="}"#).contains(r#""mimeType":"application/octet-stream","blob":"/wA=""#)
+    }
+}
+
+test "a failure is a tool error with its code and fix, and without its fields" {
+    provide { OrdersLive, Orders.App, Mcp(Options {}) } {
+        let gone = tool("orders_get", r#"{"id":"0"}"#)
+        assert gone.contains(r#""isError":true"#) && gone.contains("order_missing") && gone.contains("List the orders first.") && !gone.contains("hunter2")
+        let broken = tool("orders_add", r#"{"body":{"id":1,"item":""}}"#)
+        assert broken.contains(r#""isError":true"#) && broken.contains("body.item") && broken.contains("too_short")
+        for args in ["{}", "{\"id\":null}", "{\"id\":\"a\",\"other\":1}", "[]", "\"x\"", "{\"id\":\"..\"}", "{\"id\":\"a/b\"}", "{\"id\":\"\"}"] {
+            assert tool("orders_get", args).contains(r#""isError":true"#)
+        }
+        assert tool("orders_blob", r#"{"body":"***"}"#).contains("must be base64")
+        assert tool("orders_file", r#"{"rest":"../x"}"#).contains(r#""isError":true"#)
+        assert tool("orders_whoami", r#"{"tenant":"a\r\nCookie: sid=x"}"#).contains("control characters")
+    }
+}
+
+test "a path argument cannot reach an operation that is not the tool" {
+    provide { OrdersLive, Orders.App, Mcp(Options {}) } {
+        assert text_in(hyper.call(.Get, "/v1/orders/secret")).contains("SECRET")
+        let r = tool("orders_get", r#"{"id":"secret"}"#)
+        assert r.contains(r#""isError":true"#) && !r.contains("SECRET")
+        assert !text_in(rpc("resources/read", r#"{"uri":"api:///v1/orders/secret"}"#)).contains("SECRET")
+        assert !text_in(rpc("resources/read", r#"{"uri":"api:///v1/hidden"}"#)).contains("SECRET")
+        assert tool("orders_secret", "{}").contains("-32602") && tool("orders_hidden", "{}").contains("-32602")
+    }
+}
+
+test "a tool call goes through the plugins with the credentials of its caller" {
+    provide { OrdersLive, Orders.App, TokenAuth(), Blocker(), Mcp(Options {}) } {
+        let args = r#"{"id":"1"}"#
+        assert tool("orders_remove", args).contains("unauthorized")
+        assert tool("orders_remove", args, "Authorization: Bearer weak\r\n").contains("forbidden")
+        assert !tool("orders_remove", args, "Authorization: Bearer good\r\n").contains("isError")
+        assert tool("orders_get", args, "X-Block: 1\r\n").contains("rate_limited")
+        let who = tool("orders_whoami", r#"{"tenant":"acme"}"#, "Authorization: Bearer x\r\nCookie: sid=s1\r\nX-Tenant: other\r\n")
+        assert who.contains("acme Bearer x s1")
+        assert tool("orders_whoami", "{}", "X-Tenant: other\r\n").contains("other - -")
+    }
+    provide { OrdersLive, Orders.App, Mcp(Options {}), TokenAuth() } {
+        assert !tool("orders_remove", r#"{"id":"1"}"#, "Authorization: Bearer good\r\n").contains("isError")
+        assert tool("orders_remove", r#"{"id":"1"}"#).contains("unauthorized")
+    }
+}
+
+test "only the headers of the caller go with a call" {
+    for name in ["Host", "content-length", "Content-Type", "Origin", "Mcp-Session-Id", "MCP-Protocol-Version", "Transfer-Encoding", "Idempotency-Key", "Accept"] { assert !is_forwarded(name) }
+    for name in ["Authorization", "Cookie", "X-Tenant", "X-Forwarded-For", "User-Agent"] { assert is_forwarded(name) }
+}
+
+test "sign-in starts with a 401 that names the metadata" {
+    let url = "https://api.example.com/.well-known/oauth-protected-resource"
+    provide { OrdersLive, Orders.App, TokenAuth(), Mcp(Options { resource_metadata: url.clone() }) } {
+        let call = r#"{"name":"orders_remove","arguments":{"id":"1"}}"#
+        let r = rpc("tools/call", call)
+        assert r.status == 401 && r.header("WWW-Authenticate") == .Some("Bearer scope=\"orders:write\", resource_metadata=\"$url\"")
+        let bad = rpc("tools/call", call, "Authorization: Bearer bad\r\n")
+        assert bad.status == 401 && (bad.header("WWW-Authenticate") ?? "").contains("error=\"invalid_token\"")
+        let weak = rpc("tools/call", call, "Authorization: Bearer weak\r\n")
+        assert weak.status == 403 && (weak.header("WWW-Authenticate") ?? "").contains("error=\"insufficient_scope\"")
+        assert rpc("tools/call", call, "Authorization: Bearer good\r\n").status == 200
+        assert rpc("tools/list", "{}").status == 200
+    }
+    provide { OrdersLive, Orders.App, Mcp(Options { auth: true }), TokenAuth() } {
+        let r = rpc("initialize", "{}")
+        assert r.status == 401 && r.header("WWW-Authenticate") == .Some("Bearer")
+        assert rpc("initialize", "{}", "Authorization: Bearer weak\r\n").status == 200
+    }
+}
+
+test "foreign pages, other media types and unknown versions are refused" {
+    provide { OrdersLive, Orders.App, Mcp(Options { allowed_origins: ["https://app.example.com"] }) } {
+        for bad in ["https://evil.example", "null", "http://localhost.evil.example", "http://127.0.0.1:x", "file://localhost"] {
+            assert rpc("tools/list", "{}", "Origin: $bad\r\n").status == 403
+        }
+        for good in ["http://localhost:6274", "http://127.0.0.1", "http://[::1]:3000", "https://app.example.com"] {
+            assert rpc("tools/list", "{}", "Origin: $good\r\n").status == 200
+        }
+        assert hyper.call(.Post, "/mcp", "Content-Type: text/plain\r\n", "{}").status == 415
+        assert hyper.call(.Post, "/mcp", "", "{}").status == 415
+        assert rpc("ping", "{}", "MCP-Protocol-Version: 2099-01-01\r\n").status == 400
+        assert rpc("ping", "{}", "MCP-Protocol-Version: 2025-06-18\r\n").status == 200
+        let stream = hyper.call(.Get, "/mcp")
+        assert stream.status == 405 && stream.header("Allow") == .Some("POST, OPTIONS")
+        assert hyper.call(.Get, "/v1/orders/1").status == 200
+    }
+}
+
+test "a broken message gets the code of JSON-RPC" {
+    provide { OrdersLive, Orders.App, Mcp(Options {}) } {
+        for (body, code) in [
+            ("{", "-32700"), ("null", "-32600"), ("123", "-32600"), ("[]", "-32600"), ("{}", "-32600"),
+            ("{\"jsonrpc\":\"1.0\",\"id\":1,\"method\":\"ping\"}", "-32600"), ("{\"jsonrpc\":\"2.0\",\"id\":{},\"method\":\"ping\"}", "-32600"),
+            ("[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}]", "-32600"),
+        ] {
+            let r = hyper.call(.Post, "/mcp", JSON, body)
+            assert r.status == 400 && text_in(r).contains(code)
+        }
+        let open: str = ""
+        let close: str = ""
+        for _ in 0..200 { open.push("["); close.push("]") }
+        assert rpc("ping", "$open$close").status == 400
+        assert text_in(rpc("tools/call", "{}")).contains("-32602")
+        assert tool("nope", "{}").contains("Unknown tool: nope")
+        assert text_in(rpc("nope", "{}")).contains("-32601")
+    }
+}
+
+test "a tool that reads is a resource" {
+    provide { OrdersLive, Orders.App, Mcp(Options {}) } {
+        let list = text_in(rpc("resources/list", "{}"))
+        assert list.contains(r#""uri":"api:///v1/orders","name":"orders_list""#) && !list.contains("orders_get") && !list.contains("orders_add")
+        let templates = text_in(rpc("resources/templates/list", "{}"))
+        assert templates.contains(r#""uriTemplate":"api:///v1/orders/{id}","name":"orders_get""#) && templates.contains("api:///v1/files/{+rest}")
+        assert text_in(rpc("resources/read", r#"{"uri":"api:///v1/orders/tea"}"#)).contains(r#""uri":"api:///v1/orders/tea","mimeType":"application/json","text":"{\"id\":7,\"item\":\"tea\""#)
+        assert text_in(rpc("resources/read", r#"{"uri":"api:///v1/orders?limit=3"}"#)).contains(r#"\"id\":3"#)
+        let gone = text_in(rpc("resources/read", r#"{"uri":"api:///v1/orders/0"}"#))
+        assert gone.contains("-32002") && gone.contains("order_missing")
+        for uri in ["", "file:///etc/passwd", "api:///nope", "api:///v1/orders/a b", "api:///v1/orders\\r\\nX: y", "api:///v1/orders#x"] {
+            assert text_in(rpc("resources/read", "{\"uri\":\"$uri\"}")).contains(r#""error":"#)
+        }
+    }
+}
+
+test "the audit names the tools that change data without auth" {
+    let a = audit(Orders.spec())
+    assert a.operations == 8 && a.tools.len() == 7
+    assert a.open_writes == ["orders_add", "orders_blob"] && a.undescribed.contains("orders_blob")
+    let text = a.text()
+    assert text.contains("7 of 8 operations are tools.") && text.contains("DELETE /v1/orders/{id}  orders_remove [auth]") && text.contains("Anybody can change data with: orders_add, orders_blob.")
+}
+
+fn answer_stdio(input: str, options: StdioOptions) -> str needs { hyper.App } {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text(input)
+        serve_stdio(options) ?? {}
+        std.sys.Stdio.Capture.stdout_text() ?? ""
+    }
+}
+
+test "standard input holds one message in each line" {
+    provide { OrdersLive, Orders.App, TokenAuth() } {
+        let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#
+        let note = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
+        let remove = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"orders_remove","arguments":{"id":"1"}}}"#
+        let out = answer_stdio("$ping\r\n\n$note\n{\n$remove", StdioOptions { headers: "Authorization: Bearer good" })
+        let lines = out.lines()
+        assert lines.len() == 3
+        assert lines[0].contains(r#""id":1"#) && lines[1].contains("-32700") && lines[2].contains(r#""id":2"#) && !lines[2].contains("isError")
+        assert answer_stdio(remove, StdioOptions {}).contains("unauthorized")
+        assert answer_stdio("$ping$ping$ping", StdioOptions { max_message: 40 }) == ""
+    }
+}
+
+test "no bytes break the server" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let parts: Vec<str> = [
+        "{", "}", "[", "]", "\"", ":", ",", "\\", "null", "1e999", "-0", "\"jsonrpc\":\"2.0\"", "\"id\":1", "\"method\":\"tools/call\"", "\"method\":\"resources/read\"",
+        "\"params\":", "\"name\":\"orders_get\"", "\"name\":\"orders_add\"", "\"arguments\":", "\"id\":\"%\"", "\"uri\":\"api:///v1/orders/", "\"uri\":\"api:///?", "%00", "\\u0000", "\\ud800", "é", "\"body\":", "{}", "\"limit\":", "?#&=",
+    ]
+    provide { OrdersLive, Orders.App, Mcp(Options {}) } {
+        for _ in 0..60 {
+            let body: str = ""
+            for _ in 0..rng.below(14) { body.push(parts[rng.below(parts.len())]) }
+            let r = hyper.call(.Post, "/mcp", JSON, body)
+            assert r.status < 500
+            let args = "{\"id\":${std.json.encode(body)}}"
+            assert tool("orders_get", args).contains(r#""jsonrpc""#)
+            assert text_in(rpc("resources/read", "{\"uri\":${std.json.encode("api://".concat(body))}}")).contains(r#""jsonrpc""#)
+        }
+    }
+}
+
+@derive(hyper.Api)
+service Ip { @hyper.get(path: "/ip", tool: true) fn ip(mut c: hyper.Ctx) -> http.Response }
+layer IpLive: Ip { fn ip(mut c: hyper.Ctx) -> http.Response { http.Response.text(200, hyper.client_ip(c)) } }
+
+layer FromSocket(ip: str): hyper.App needs { hyper.App } {
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        c.peer = ip.clone()
+        hyper.App.handle(mut c)
+    }
+    ..
+}
+
+test "an operation sees the address of the MCP caller" {
+    provide { IpLive, Ip.App, Mcp(Options {}), FromSocket("203.0.113.9") } { assert tool("ip_ip", "{}").contains("203.0.113.9") }
+}
+
+test "a resource cannot name a path that the server refuses" {
+    provide { OrdersLive, Orders.App, Mcp(Options {}) } {
+        for path in ["/v1/files/../../etc/passwd", "/v1/files/a/%2e%2e/b", "/v1/files/./x", "/v1/files/a%2Fb"] {
+            assert hyper.call(.Get, path).status >= 400
+            assert text_in(rpc("resources/read", "{\"uri\":\"api://$path\"}")).contains(r#""error":"#)
+        }
+        assert text_in(rpc("resources/read", r#"{"uri":"api:///v1/files/a/b"}"#)).contains(r#""text":"a/b""#)
+    }
+}
+
+test "the OAuth guard around the server leads a client to the sign-in" {
+    let resource = "https://api.example.com/mcp"
+    let url = hyper.oauth.resource_url(resource)
+    let config = hyper.oauth.resource.Config { resource: resource.clone(), authorization_servers: ["https://id.example"] }
+    provide {
+        std.sys.Clock.Live, OrdersLive, Orders.App, Mcp(Options { resource_metadata: url.clone() }),
+        hyper.jose.Keys.Fixed(hyper.jose.KeySet.new()), hyper.oauth.resource.Tokens.Jwt("https://id.example", resource, false), hyper.oauth.resource.Guard(config),
+    } {
+        let call = r#"{"name":"orders_remove","arguments":{"id":"1"}}"#
+        let r = rpc("tools/call", call)
+        assert r.status == 401 && r.header("WWW-Authenticate") == .Some("Bearer scope=\"orders:write\", resource_metadata=\"$url\"")
+        let bad = rpc("tools/call", call, "Authorization: Bearer x.y.z\r\n")
+        assert bad.status == 401 && (bad.header("WWW-Authenticate") ?? "").contains("invalid_token")
+        assert rpc("tools/list", "{}").status == 200
+        let path = url["https://api.example.com".len()..]
+        assert text_in(hyper.call(.Get, path)).contains(resource)
+    }
+}

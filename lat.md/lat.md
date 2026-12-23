@@ -15,6 +15,7 @@ The documents for users are in [[docs/index.md]]. The glossary at [[docs/referen
 - [[openapi]]: the OpenAPI document and JSON Schema
 - [[website]]: the site, its previews, and its deploys
 - [[release]]: the nightly and the stable release
+- [[mcp]]: the tools for models, and why a call has one path
 - [[http-plugins]]: what the HTTP plugins refuse, and why
 - [[testing]]: the test kit, and what its fuzzer can prove
 - [[cli]]: the commands of an app, and the CLI for an API

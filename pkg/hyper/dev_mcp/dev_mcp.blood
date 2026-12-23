@@ -1,0 +1,160 @@
+/// `hyper.dev_mcp`: an MCP server that shows a coding agent the API that it works on: the routes,
+/// the description of each one, and an audit of the tools. It is for development only.
+namespace hyper.dev_mcp
+
+pub struct Options {
+    /// Off unless the app says otherwise. When off, the route does not exist.
+    pub enabled: bool = false,
+    pub path: str = "/.hyper/mcp",
+    /// Hosts besides loopback that may be in `Host`, such as the name of a container. Whoever
+    /// reaches the server under such a name can read the whole description.
+    pub allowed_hosts: Vec<str> = [],
+}
+
+pub layer DevMcp(move options: Options): hyper.App needs { hyper.App } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        hyper.App.routes(mut b)?
+        if options.enabled {
+            b.add(.Post, options.path, hyper.route_id("hyper.dev_mcp", 0), http.RoutePolicy { max_body: .Some(65536) })?
+        }
+    }
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        if c.route() != hyper.route_id("hyper.dev_mcp", 0) { return hyper.App.handle(mut c) }
+        try { post(options, c)? } catch { http.Answered { answer } => answer }
+    }
+    ..
+}
+
+priv fn post(options: Options, c: hyper.Ctx) -> http.Response needs { hyper.App } fails { http.Answered } {
+    if !c.peer.is_empty() && !c.peer.starts_with("127.") && c.peer != "::1" {
+        fail http.Answered { answer: hyper.mcp.internal.refuse(403, "Only this machine may call the development server.") }
+    }
+    // A page can point its own name at 127.0.0.1, and then only `Host` gives it away.
+    let host = c.header("Host") ?? ""
+    if !hyper.mcp.is_loopback(host) && !options.allowed_hosts.contains(host) {
+        fail http.Answered { answer: hyper.mcp.internal.refuse(403, "This host may not call the development server.") }
+    }
+    hyper.mcp.internal.check_transport(c, [])?
+
+    let spec = hyper.App.spec()
+    let hello = hyper.mcp.Hello { name: "hyper-dev", version: spec.version.clone(), instructions: "The API that is under development, as its definition says it." }
+    hyper.mcp.internal.respond(hyper.mcp.converse(c.req.body_bytes(), hello, { method, params => run(spec, method, params) })?)
+}
+
+priv fn run(spec: hyper.Spec, method: str, params: std.json.Value) -> hyper.mcp.Outcome {
+    match method {
+        "tools/list" => {
+            let m = hyper.openapi.Members.new()
+            m.put("tools", hyper.openapi.list_of([
+                tool("list_routes", "Every operation of the running app, without the hidden ones.", false),
+                tool("get_route", "Everything about one operation: its input and output schemas, access and failures.", true),
+                tool("audit_tools", "The operations that models can call, and the ones that change data without auth.", false),
+            ]))
+            .Done { value: m.finish() }
+        },
+        "tools/call" => call(spec, params),
+        _ => .Failed { error: jsonrpc.RpcError.method_not_found_name(method) },
+    }
+}
+
+priv fn tool(name: str, description: str, takes_route: bool) -> std.json.Value {
+    let props = hyper.openapi.Members.new()
+    let input = hyper.openapi.Members.new()
+    input.text("type", "object")
+    if takes_route {
+        for key in ["method", "path"] {
+            let text = hyper.openapi.Members.new()
+            text.text("type", "string")
+            props.put(key, text.finish())
+        }
+        input.put("properties", props.finish())
+        input.put("required", hyper.openapi.texts(["method", "path"]))
+    }
+    input.put("additionalProperties", .Bool { value: false })
+
+    let notes = hyper.openapi.Members.new()
+    notes.put("readOnlyHint", .Bool { value: true })
+    let m = hyper.openapi.Members.new()
+    m.text("name", name)
+    m.text("description", description)
+    m.put("inputSchema", input.finish())
+    m.put("annotations", notes.finish())
+    m.finish()
+}
+
+priv fn call(spec: hyper.Spec, params: std.json.Value) -> hyper.mcp.Outcome {
+    match hyper.mcp.text_of(params, "name") {
+        "list_routes" => {
+            let m = hyper.openapi.Members.new()
+            m.put("routes", hyper.openapi.list_of([route(e) for e in spec.endpoints if !e.hidden]))
+            done(m.finish(), false)
+        },
+        "get_route" => {
+            let args: std.json.Value = if params.get_first_view("arguments") is .Some(a) { a.to_owned() } else { .Null }
+            let method = std.text.ascii_upper_str(hyper.mcp.text_of(args, "method"))
+            let path = hyper.mcp.text_of(args, "path")
+            for e in spec.endpoints {
+                if !e.hidden && e.path == path && http.method_name(e.method) == method { return done(whole_route(e, spec.defs), false) }
+            }
+            let m = hyper.openapi.Members.new()
+            m.text("code", "route_not_found")
+            m.text("fix", "Take a method and a path from list_routes.")
+            done(m.finish(), true)
+        },
+        "audit_tools" => done(std.json.Value.parse(std.json.encode(hyper.mcp.audit(spec))) ?? std.json.Value.Null, false),
+        name => .Failed { error: jsonrpc.RpcError.invalid_params("Unknown tool: $name") },
+    }
+}
+
+priv fn done(value: std.json.Value, is_error: bool) -> hyper.mcp.Outcome {
+    let text = hyper.openapi.Members.new()
+    text.text("type", "text")
+    text.text("text", value.encode())
+    let m = hyper.openapi.Members.new()
+    m.put("content", hyper.openapi.list_of([text.finish()]))
+    if is_error { m.put("isError", .Bool { value: true }) } else { m.put("structuredContent", value.clone()) }
+    .Done { value: m.finish() }
+}
+
+priv fn put_route(mut m: hyper.openapi.Members, e: hyper.Endpoint) {
+    m.text("id", e.id())
+    m.text("method", http.method_name(e.method))
+    m.text("path", e.path)
+    m.text_if("summary", e.summary)
+    m.put("tags", hyper.openapi.texts(e.tags))
+    m.flag("deprecated", e.deprecated)
+    m.flag("tool", e.tool)
+    m.flag("auth", e.auth)
+}
+
+priv fn route(e: hyper.Endpoint) -> std.json.Value {
+    let m = hyper.openapi.Members.new()
+    put_route(mut m, e)
+    m.finish()
+}
+
+priv fn whole_route(e: hyper.Endpoint, defs: hyper.Defs) -> std.json.Value {
+    let m = hyper.openapi.Members.new()
+    put_route(mut m, e)
+    m.text_if("description", e.description)
+    m.put("scopes", hyper.openapi.texts(e.scopes))
+    m.put("status", .from_u64(e.status.to_u64()))
+    m.put("input", hyper.mcp.input_schema(e, defs))
+    if hyper.mcp.output_schema(e, defs) is .Some(out) { m.put("output", out) }
+
+    let failures: Vec<std.json.Value> = []
+    for f in e.failures {
+        let one = hyper.openapi.Members.new()
+        one.put("status", .from_u64(f.status.to_u64()))
+        one.text("code", f.code)
+        one.text("message", f.message)
+        one.text_if("fix", f.fix)
+        failures.push(one.finish())
+    }
+    m.put("failures", hyper.openapi.list_of(move failures))
+
+    let meta = hyper.openapi.Members.new()
+    for (k, v) in e.meta { meta.text(k, v) }
+    m.put("meta", meta.finish())
+    m.finish()
+}

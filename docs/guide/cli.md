@@ -16,6 +16,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
 | Command | What it does |
 | --- | --- |
 | `todos serve` | Serves the app on `127.0.0.1`. The port comes from `--port`, then `PORT`, then the second argument of `run`, which is 8080. |
+| `todos mcp` | Serves the [MCP tools](mcp.md) over the standard input and output. `--token` or `TODOS_TOKEN`, and `--header`, go with each call. |
 | `todos routes` | Lists every operation with its access. `--json` prints JSON. |
 | `todos openapi` | Prints the [OpenAPI document](openapi.md). `--server URL` names a server in it. |
 | `todos client typescript` | Writes a [typed client](clients.md) to the folder `--out`, and prints its path. |
