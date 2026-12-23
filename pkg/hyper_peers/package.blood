@@ -1,0 +1,10 @@
+/// `hyper_peers`: the address of the caller from the socket. A package of its own, because it needs the C library.
+Package {
+    name: "hyper_peers"
+    version: "0.1.0"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "hyper", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+    ]
+}

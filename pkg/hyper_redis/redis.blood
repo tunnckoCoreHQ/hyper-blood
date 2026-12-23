@@ -1,5 +1,5 @@
 /// The store in Redis, or in a server that speaks its protocol and runs Lua scripts.
-namespace hyper.store
+namespace hyper_redis
 
 /// The open connections that wait for the next call. More than this are closed after use.
 const REDIS_IDLE: u64 = 16
@@ -18,12 +18,12 @@ const REDIS_METER: str = "local limit, window = tonumber(ARGV[1]), tonumber(ARGV
 linear struct RedisIdle { client: redis.Client, since: u64 }
 linear struct RedisPool { idle: Vec<RedisIdle>, config: redis.Config }
 
-priv fn redis_open(url: str) -> std.sync.Shared<std.sync.Mutex<RedisPool>> needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { Unavailable } {
-    let config = try { redis.Config.from_url(url)? } catch { e => fail Unavailable { why: "redis: $e" } }
+priv fn redis_open(url: str) -> std.sync.Shared<std.sync.Mutex<RedisPool>> needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { hyper.store.Unavailable } {
+    let config = try { redis.Config.from_url(url)? } catch { e => fail hyper.store.Unavailable { why: "redis: $e" } }
     if config.read_timeout_ms == 0 { config.read_timeout_ms = REDIS_WAIT_MS }
     if config.write_timeout_ms == 0 { config.write_timeout_ms = REDIS_WAIT_MS }
     if !url.contains("connect_timeout_ms=") { config.connect_timeout_ms = REDIS_WAIT_MS }
-    let client = try { redis.Client.connect(config)? } catch { e => fail Unavailable { why: "redis: $e" } }
+    let client = try { redis.Client.connect(config)? } catch { e => fail hyper.store.Unavailable { why: "redis: $e" } }
     let idle: Vec<RedisIdle> = Vec.new_linear()
     idle.push_linear(RedisIdle { client: move client, since: std.sys.Clock.now() })
     std.sync.Shared.new_mutex<RedisPool>(RedisPool { idle: move idle, config })
@@ -68,13 +68,13 @@ priv fn redis_give(pool: std.sync.Shared<std.sync.Mutex<RedisPool>>, move client
 }
 
 /// Runs one command. It never runs a command twice, because a lost answer does not say whether it ran.
-priv fn redis_call(pool: std.sync.Shared<std.sync.Mutex<RedisPool>>, args: Vec<str>) -> redis.Value needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { Unavailable } {
-    let client = try { redis_take(pool)? } catch { e => fail Unavailable { why: "redis: $e" } }
+priv fn redis_call(pool: std.sync.Shared<std.sync.Mutex<RedisPool>>, args: Vec<str>) -> redis.Value needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { hyper.store.Unavailable } {
+    let client = try { redis_take(pool)? } catch { e => fail hyper.store.Unavailable { why: "redis: $e" } }
     let answer = try client.cmd_strs(args.view_of())
     redis_give(pool, move client)
     match answer {
         .Ok(v) => v.clone(),
-        .Err(e) => fail Unavailable { why: "redis: $e" },
+        .Err(e) => fail hyper.store.Unavailable { why: "redis: $e" },
     }
 }
 
@@ -82,7 +82,7 @@ priv fn redis_set_args(key: str, value: str, ttl_ms: u64) -> Vec<str> {
     let args: Vec<str> = ["SET", key.clone(), value.clone()]
     if ttl_ms != 0 {
         args.push("PX")
-        args.push("${std.num.min(ttl_ms, MAX_TTL_MS)}")
+        args.push("${std.num.min(ttl_ms, hyper.store.MAX_TTL_MS)}")
     }
     args
 }
@@ -91,48 +91,48 @@ priv fn redis_set_args(key: str, value: str, ttl_ms: u64) -> Vec<str> {
 ///
 /// It opens a connection for each call that runs at the same time and keeps up to 16 of them. A call waits 2 seconds at most, unless the URL says otherwise.
 /// The keys go to the server as they are, so give the app a database number of its own.
-pub layer Redis(url: str): Store needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { Unavailable } {
+pub layer Store(url: str): hyper.store.Store needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { hyper.store.Unavailable } {
     let pool: std.sync.Shared<std.sync.Mutex<RedisPool>> = redis_open(url)?
     defer redis_close(move pool)
 
-    fn get(key: str) -> Option<str> fails { Unavailable } {
+    fn get(key: str) -> Option<str> fails { hyper.store.Unavailable } {
         match redis_call(pool, ["GET", key.clone()])? {
             .Null => .None,
-            .Bulk(b) => .Some(std.bytes.to_str(b) ?? fail Unavailable { why: "redis: the entry is not text" }),
-            _ => fail Unavailable { why: "redis: an unknown answer" },
+            .Bulk(b) => .Some(std.bytes.to_str(b) ?? fail hyper.store.Unavailable { why: "redis: the entry is not text" }),
+            _ => fail hyper.store.Unavailable { why: "redis: an unknown answer" },
         }
     }
-    fn set(key: str, value: str, ttl_ms: u64) fails { Unavailable } {
+    fn set(key: str, value: str, ttl_ms: u64) fails { hyper.store.Unavailable } {
         let _ = redis_call(pool, redis_set_args(key, value, ttl_ms))?
     }
-    fn add(key: str, value: str, ttl_ms: u64) -> bool fails { Unavailable } {
+    fn add(key: str, value: str, ttl_ms: u64) -> bool fails { hyper.store.Unavailable } {
         let args = redis_set_args(key, value, ttl_ms)
         args.push("NX")
         !(redis_call(pool, args)? is .Null)
     }
-    fn swap(key: str, old: Option<str>, new: str, ttl_ms: u64) -> bool fails { Unavailable } {
-        let ttl = "${std.num.min(ttl_ms, MAX_TTL_MS)}"
+    fn swap(key: str, old: Option<str>, new: str, ttl_ms: u64) -> bool fails { hyper.store.Unavailable } {
+        let ttl = "${std.num.min(ttl_ms, hyper.store.MAX_TTL_MS)}"
         let args: Vec<str> = ["EVAL", REDIS_SWAP, "1", key.clone(), if old is .Some(_) { "1" } else { "0" }, old.clone() ?? "", new.clone(), ttl]
         redis_call(pool, args)? is .Int(n) && n == 1
     }
-    fn incr(key: str, by: u64, ttl_ms: u64) -> (u64, u64) fails { Unavailable } {
-        if by > MAX_COUNT { fail Unavailable { why: "the counter is full" } }
-        let args: Vec<str> = ["EVAL", REDIS_INCR, "1", key.clone(), "$by", "${std.num.min(ttl_ms, MAX_TTL_MS)}", "$MAX_COUNT"]
+    fn incr(key: str, by: u64, ttl_ms: u64) -> (u64, u64) fails { hyper.store.Unavailable } {
+        if by > hyper.store.MAX_COUNT { fail hyper.store.Unavailable { why: "the counter is full" } }
+        let args: Vec<str> = ["EVAL", REDIS_INCR, "1", key.clone(), "$by", "${std.num.min(ttl_ms, hyper.store.MAX_TTL_MS)}", "${hyper.store.MAX_COUNT}"]
         let answer = redis_call(pool, args)?
         if answer is .Array(parts) && parts.len() == 2 && parts[0] is .Int(n) && parts[1] is .Int(left) && n >= 0 {
             return (n.to_u64(), if left > 0 { left.to_u64() } else { 0 })
         }
-        fail Unavailable { why: "redis: an unknown answer" }
+        fail hyper.store.Unavailable { why: "redis: an unknown answer" }
     }
-    fn meter(key: str, limit: u64, window_ms: u64) -> Metered fails { Unavailable } {
-        meter_check(limit, window_ms)?
+    fn meter(key: str, limit: u64, window_ms: u64) -> hyper.store.Metered fails { hyper.store.Unavailable } {
+        hyper.store.meter_check(limit, window_ms)?
         let answer = redis_call(pool, ["EVAL", REDIS_METER, "1", key.clone(), "$limit", "$window_ms"])?
         if answer is .Array(p) && p.len() == 4 && p[0] is .Int(ok) && p[1] is .Int(left) && p[2] is .Int(wait) && p[3] is .Int(reset) && left >= 0 && wait >= 0 && reset >= 0 {
-            return Metered { ok: ok == 1, left: left.to_u64(), wait_ms: wait.to_u64(), reset_ms: reset.to_u64() }
+            return hyper.store.Metered { ok: ok == 1, left: left.to_u64(), wait_ms: wait.to_u64(), reset_ms: reset.to_u64() }
         }
-        fail Unavailable { why: "redis: an unknown answer" }
+        fail hyper.store.Unavailable { why: "redis: an unknown answer" }
     }
-    fn delete(key: str) -> bool fails { Unavailable } {
+    fn delete(key: str) -> bool fails { hyper.store.Unavailable } {
         redis_call(pool, ["DEL", key.clone()])? is .Int(n) && n > 0
     }
 }

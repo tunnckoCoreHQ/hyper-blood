@@ -33,6 +33,10 @@ _Avoid_: Projection, target
 The service `hyper.App`: a spec, routes, and the function that answers a request.
 _Avoid_: Server
 
+**Worker**:
+A thread that runs operations. Another thread has the sockets.
+_Avoid_: Job, task, process
+
 **Plugin**:
 A layer that wraps an app and is itself an app.
 _Avoid_: Middleware, component

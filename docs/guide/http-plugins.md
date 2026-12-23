@@ -34,7 +34,7 @@ provide {
     hyper_otel.Metrics(hyper_otel.MetricsConfig { token })
     hyper_otel.Spans.Live("todos")
     hyper_otel.Plugin(hyper_otel.Config {})
-    hyper.SocketPeers
+    hyper_peers.SocketPeers
 } { hyper_otel.sending(otel.OtlpHttpConfig.from_env()?) { hyper.serve(8080)? } }
 ```
 
@@ -44,7 +44,7 @@ Take out what you do not need, and keep the order of the rest:
 - CORS comes after an auth plugin, because a preflight has no credentials, and a browser hides a `401` without CORS headers from the page.
 - The log comes after the IP filter, so it has the refused requests too.
 - The traces come after the log, so an event of the log has the id of its trace.
-- `hyper.SocketPeers` is the last one, because the others ask for the [address of the caller](api.md#the-address-of-the-caller).
+- `hyper_peers.SocketPeers` is the last one, because the others ask for the [address of the caller](api.md#the-address-of-the-caller).
 
 The folder `examples/plugins` holds an app with all of them.
 
@@ -168,7 +168,7 @@ hyper.ip_filter.Plugin(hyper.ip_filter.Config { allow: .Some(["10.0.0.0/8", "::1
 
 `deny` is read before `allow`. With `allow`, every other address is refused, and an empty list lets nobody in. A rule that is not an exact address or network stops the start.
 
-The address is [`hyper.client_ip`](api.md#the-address-of-the-caller). Without `hyper.SocketPeers` or a trusted header the server does not start. An address that stays unknown for one request is refused.
+The address is [`hyper.client_ip`](api.md#the-address-of-the-caller). Without `hyper_peers.SocketPeers` or a trusted header the server does not start. An address that stays unknown for one request is refused.
 
 ## Proxy
 
@@ -214,13 +214,13 @@ deps: [
     Dep {
         name: "hyper_otel"
         source: .Git { url: "https://github.com/tunnckoCoreHQ/hyper-blood.git", branch: "master", path: "pkg/hyper_otel" }
-        caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty]
+        caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     }
     Dep { name: "otel", source: .Blood, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
 ]
 ```
 
-`hyper` and `hyper_otel` have to be at the same commit. When you add `hyper_otel` later, run `blood pkg update hyper` first.
+`hyper` and `hyper_otel` have to be at the same commit. When you add `hyper_otel` later, run `blood pkg update` first.
 
 `hyper_otel.Plugin` makes one span for each request, with the name `GET /todos/{id}`. `hyper_otel.sending(config) { .. }` sends the spans to an OTLP collector from a second thread. `otel.OtlpHttpConfig.from_env()` reads the `OTEL_EXPORTER_OTLP_*` variables, and the default is `http://localhost:4318`.
 

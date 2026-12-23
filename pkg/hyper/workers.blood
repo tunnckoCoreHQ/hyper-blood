@@ -43,7 +43,9 @@ priv layer WkPeersLive: WkPeers needs { App } {
 }
 
 /// The side of the reactor. It gives the paths without a route to the workers too, and it notes who connected.
-priv layer WkFront: http.Exchange needs { http.Exchange, App, WkPeers } {
+priv layer WkFront: http.Exchange needs { http.Exchange, App, WkPeers } fails { http.RouteConflict } {
+    let own: http.Router = wk_router()?
+
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.Exchange.routes(mut b)?
         for i in 0..WK_METHODS.len() {
@@ -59,7 +61,19 @@ priv layer WkFront: http.Exchange needs { http.Exchange, App, WkPeers } {
         WkPeers.arrived(meta.conn_id)
         http.Exchange.check_head(meta, req)
     }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
+        if wk_forgot(own, meta.route_id) {
+            return .Reply(problem(500, "route_not_on_worker", "This path runs on the thread of the sockets, where a slow answer holds up everybody.", "Add the route with the policy `hyper.worker_route()`."))
+        }
+        http.Exchange.handle(meta, mut req, body)
+    }
     ..
+}
+
+/// Whether a plugin added the route without [[worker_route]]. A route for a stream has to stay on the reactor.
+priv fn wk_forgot(own: http.Router, id: u32) -> bool {
+    match own.policy(id) { .Some(p) => !(p.body_plan is .Worker { .. }) && !(p.route_kind is .Sse), .None => false }
 }
 
 priv fn wk_add_rest(mut b: http.RouterBuilder, method: u64) fails { http.RouteConflict } {

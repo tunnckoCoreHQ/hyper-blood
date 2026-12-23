@@ -1,0 +1,10 @@
+/// `hyper_sqlite`: the store of `hyper` in a SQLite file. A package of its own, so that an app without it does not fetch and approve SQLite.
+Package {
+    name: "hyper_sqlite"
+    version: "0.1.0"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "hyper", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+    ]
+}

@@ -30,9 +30,9 @@ RFC 9110 asks for a few headers on a `304`. The plugin sends all that the `200` 
 
 ## Outbound sockets are not callers
 
-`pkg/http` gives an app no address of the caller, so [[pkg/hyper/client_ip.blood]] notes the last socket that the server used. A proxy or an exporter uses sockets of the same network.
+`pkg/http` gives an app no address of the caller, so [[pkg/hyper_peers/peers.blood]] notes the last socket that the server used. A proxy or an exporter uses sockets of the same network.
 
-So the core counts only sockets that the server accepted, and forgets one when it closes. Without that, a pipelined request after a proxied one had the address of the server behind the proxy, or none.
+So it counts only sockets that the server accepted, and forgets one when it closes. Without that, a pipelined request after a proxied one had the address of the server behind the proxy, or none.
 
 ## Two ways through the proxy
 

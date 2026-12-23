@@ -1,9 +1,9 @@
 /// The store in a SQLite file.
-namespace hyper.store
+namespace hyper_sqlite
 
 const NEVER: i64 = std.i64.MAX
 /// How many writes go by before the expired rows are deleted.
-const SWEEP_EVERY: u64 = 256
+pub const SWEEP_EVERY: u64 = 256
 /// How long a call waits for another process that writes.
 const SQLITE_WAIT_MS: i64 = 2000
 
@@ -20,12 +20,12 @@ enum SqliteOp {
     Delete,
 }
 
-struct SqliteOut { metered: Metered = Metered { ok: false, left: 0, wait_ms: 0, reset_ms: 0 }, done: bool = false, text: Option<str> = .None, count: u64 = 0, until: i64 = 0 }
+struct SqliteOut { metered: hyper.store.Metered = hyper.store.Metered { ok: false, left: 0, wait_ms: 0, reset_ms: 0 }, done: bool = false, text: Option<str> = .None, count: u64 = 0, until: i64 = 0 }
 
 priv fn sqlite_now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
 
 priv fn sqlite_until(now: i64, ttl_ms: u64) -> i64 {
-    if ttl_ms == 0 { NEVER } else { now + std.num.min(ttl_ms, MAX_TTL_MS).to_i64() }
+    if ttl_ms == 0 { NEVER } else { now + std.num.min(ttl_ms, hyper.store.MAX_TTL_MS).to_i64() }
 }
 
 priv fn sqlite_try_open(path: str, key: std.crypto.SipKey) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
@@ -40,20 +40,20 @@ priv fn sqlite_try_open(path: str, key: std.crypto.SipKey) -> bsqlite.Database n
 }
 
 /// The busy timeout does not cover the opening of a file, so this waits for a process that opens it at the same time.
-priv fn sqlite_connect(path: str) -> bsqlite.Database needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Unavailable } {
-    let key = try { std.crypto.SipKey.random()? } catch { e => fail Unavailable { why: "no random bytes: $e" } }
-    let end = std.sys.Clock.now() + SQLITE_WAIT_MS.to_u64() * MS
+priv fn sqlite_connect(path: str) -> bsqlite.Database needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { hyper.store.Unavailable } {
+    let key = try { std.crypto.SipKey.random()? } catch { e => fail hyper.store.Unavailable { why: "no random bytes: $e" } }
+    let end = std.sys.Clock.now() + SQLITE_WAIT_MS.to_u64() * 1_000_000
     loop {
         try { return sqlite_try_open(path, key)? } catch {
             e => {
-                if !(e is .Busy) || std.sys.Clock.now() >= end { fail Unavailable { why: "sqlite: ${bsqlite.error_text(e)}" } }
+                if !(e is .Busy) || std.sys.Clock.now() >= end { fail hyper.store.Unavailable { why: "sqlite: ${bsqlite.error_text(e)}" } }
                 std.sys.Clock.sleep(std.time.millis(10))
             },
         }
     }
 }
 
-priv fn sqlite_open(path: str) -> std.sync.Shared<std.sync.Mutex<SqliteState>> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Unavailable } {
+priv fn sqlite_open(path: str) -> std.sync.Shared<std.sync.Mutex<SqliteState>> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { hyper.store.Unavailable } {
     let open: Vec<bsqlite.Database> = Vec.new_linear()
     errdefer sqlite_drop(move open)
     open.push_linear(sqlite_connect(path)?)
@@ -84,7 +84,7 @@ priv fn sqlite_write(mut db: bsqlite.Database, key: str, value: str, until: i64)
     let _ = db.exec_params("INSERT INTO hyper_store (key, value, until) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value, until = excluded.until", params.view_of())?
 }
 
-priv fn sqlite_step(mut db: bsqlite.Database, key: str, op: SqliteOp, now: i64) -> SqliteOut needs { std.sys.Fs } fails { bsqlite.Error, Unavailable } {
+priv fn sqlite_step(mut db: bsqlite.Database, key: str, op: SqliteOp, now: i64) -> SqliteOut needs { std.sys.Fs } fails { bsqlite.Error, hyper.store.Unavailable } {
     let found = sqlite_read(mut db, key, now)?
     match op {
         .Get => SqliteOut { text: match found { .Some((v, _)) => .Some(v.clone()), .None => .None } },
@@ -98,14 +98,14 @@ priv fn sqlite_step(mut db: bsqlite.Database, key: str, op: SqliteOp, now: i64) 
             SqliteOut { done: same }
         },
         .Incr { by, until } => {
-            let (count, end) = match found { .Some((v, u)) => (count_of(v)?, u), .None => (0u64, until) }
-            let next = count_up(count, by)?
+            let (count, end) = match found { .Some((v, u)) => (hyper.store.count_of(v)?, u), .None => (0u64, until) }
+            let next = hyper.store.count_up(count, by)?
             sqlite_write(mut db, key, "$next", end)?
             SqliteOut { count: next, until: end }
         },
         .Meter { limit, window_ms } => {
             let old: Option<str> = match found { .Some((v, _)) => .Some(v.clone()), .None => .None }
-            let (metered, text) = meter_step(old, limit, window_ms, std.num.max<i64>(0, now).to_u64())?
+            let (metered, text) = hyper.store.meter_step(old, limit, window_ms, std.num.max<i64>(0, now).to_u64())?
             if text is .Some(t) { sqlite_write(mut db, key, t, sqlite_until(now, metered.reset_ms))? }
             SqliteOut { metered }
         },
@@ -118,7 +118,7 @@ priv fn sqlite_step(mut db: bsqlite.Database, key: str, op: SqliteOp, now: i64) 
 }
 
 /// `op` in one transaction, which takes the write lock before it reads.
-priv fn sqlite_atomic(mut db: bsqlite.Database, key: str, op: SqliteOp, now: i64, sweep: bool) -> SqliteOut needs { std.sys.Fs } fails { bsqlite.Error, Unavailable } {
+priv fn sqlite_atomic(mut db: bsqlite.Database, key: str, op: SqliteOp, now: i64, sweep: bool) -> SqliteOut needs { std.sys.Fs } fails { bsqlite.Error, hyper.store.Unavailable } {
     let _ = db.exec("BEGIN IMMEDIATE")?
     errdefer { let _ = (try db.exec("ROLLBACK")).ok() }
     let out = sqlite_step(mut db, key, op, now)?
@@ -130,14 +130,14 @@ priv fn sqlite_atomic(mut db: bsqlite.Database, key: str, op: SqliteOp, now: i64
     out
 }
 
-priv fn sqlite_do(mut db: bsqlite.Database, key: str, op: SqliteOp, now: i64, sweep: bool) -> SqliteOut needs { std.sys.Fs } fails { Unavailable } {
+priv fn sqlite_do(mut db: bsqlite.Database, key: str, op: SqliteOp, now: i64, sweep: bool) -> SqliteOut needs { std.sys.Fs } fails { hyper.store.Unavailable } {
     try { if op is .Get { sqlite_step(mut db, key, op, now)? } else { sqlite_atomic(mut db, key, op, now, sweep)? } } catch {
-        Unavailable { why } => fail Unavailable { why },
-        e => fail Unavailable { why: "sqlite: ${bsqlite.error_text(e)}" },
+        hyper.store.Unavailable { why } => fail hyper.store.Unavailable { why },
+        e => fail hyper.store.Unavailable { why: "sqlite: ${bsqlite.error_text(e)}" },
     }
 }
 
-priv fn sqlite_run(state: std.sync.Shared<std.sync.Mutex<SqliteState>>, key: str, op: SqliteOp, now: i64) -> SqliteOut needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Unavailable } {
+priv fn sqlite_run(state: std.sync.Shared<std.sync.Mutex<SqliteState>>, key: str, op: SqliteOp, now: i64) -> SqliteOut needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { hyper.store.Unavailable } {
     std.sync.Shared.with_mutex(state, { mut s =>
         let db = try { s.open.pop_linear()? } catch { NotFound { .. } => sqlite_connect(s.path)? }
         if !(op is .Get) { s.writes = (s.writes + 1) % SWEEP_EVERY }
@@ -150,31 +150,31 @@ priv fn sqlite_run(state: std.sync.Shared<std.sync.Mutex<SqliteState>>, key: str
 /// Keeps the entries in the table `hyper_store` of the SQLite file at `path`, and makes both when they are missing.
 ///
 /// Processes on one machine can share the file. The write-ahead log is on, so a power cut can lose the last writes, and a crash of the process does not.
-pub layer Sqlite(path: str): Store needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Unavailable } {
+pub layer Store(path: str): hyper.store.Store needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { hyper.store.Unavailable } {
     let state: std.sync.Shared<std.sync.Mutex<SqliteState>> = sqlite_open(path)?
     defer sqlite_close(move state)
 
-    fn get(key: str) -> Option<str> fails { Unavailable } { sqlite_run(state, key, .Get, sqlite_now())?.text.clone() }
-    fn set(key: str, value: str, ttl_ms: u64) fails { Unavailable } {
+    fn get(key: str) -> Option<str> fails { hyper.store.Unavailable } { sqlite_run(state, key, .Get, sqlite_now())?.text.clone() }
+    fn set(key: str, value: str, ttl_ms: u64) fails { hyper.store.Unavailable } {
         let now = sqlite_now()
         let _ = sqlite_run(state, key, .Set { value: value.clone(), until: sqlite_until(now, ttl_ms) }, now)?
     }
-    fn add(key: str, value: str, ttl_ms: u64) -> bool fails { Unavailable } {
+    fn add(key: str, value: str, ttl_ms: u64) -> bool fails { hyper.store.Unavailable } {
         let now = sqlite_now()
         sqlite_run(state, key, .Swap { old: .None, new: value.clone(), until: sqlite_until(now, ttl_ms) }, now)?.done
     }
-    fn swap(key: str, old: Option<str>, new: str, ttl_ms: u64) -> bool fails { Unavailable } {
+    fn swap(key: str, old: Option<str>, new: str, ttl_ms: u64) -> bool fails { hyper.store.Unavailable } {
         let now = sqlite_now()
         sqlite_run(state, key, .Swap { old: old.clone(), new: new.clone(), until: sqlite_until(now, ttl_ms) }, now)?.done
     }
-    fn incr(key: str, by: u64, ttl_ms: u64) -> (u64, u64) fails { Unavailable } {
+    fn incr(key: str, by: u64, ttl_ms: u64) -> (u64, u64) fails { hyper.store.Unavailable } {
         let now = sqlite_now()
         let out = sqlite_run(state, key, .Incr { by, until: sqlite_until(now, ttl_ms) }, now)?
         (out.count, if out.until == NEVER { 0 } else { (out.until - now).to_u64() })
     }
-    fn meter(key: str, limit: u64, window_ms: u64) -> Metered fails { Unavailable } {
-        meter_check(limit, window_ms)?
+    fn meter(key: str, limit: u64, window_ms: u64) -> hyper.store.Metered fails { hyper.store.Unavailable } {
+        hyper.store.meter_check(limit, window_ms)?
         sqlite_run(state, key, .Meter { limit, window_ms }, sqlite_now())?.metered
     }
-    fn delete(key: str) -> bool fails { Unavailable } { sqlite_run(state, key, .Delete, sqlite_now())?.done }
+    fn delete(key: str) -> bool fails { hyper.store.Unavailable } { sqlite_run(state, key, .Delete, sqlite_now())?.done }
 }

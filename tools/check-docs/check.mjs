@@ -117,8 +117,12 @@ function program(block, i) {
 
 const isManifest = (b) => /^(Package|deps:)/.test(b.code[0])
 const manifest = blocks.find((b) => b.page.endsWith("/install.md") && b.code[0] === "Package {")
+const beside = blocks.find((b) => b.page.endsWith("/install.md") && b.code[0] === "deps: [")
 const otel = blocks.find((b) => b.page.endsWith("/http-plugins.md") && b.code[0] === "deps: [")
-if (!manifest || !otel) fail("install.md has no `Package`, or http-plugins.md has no `deps`")
+if (!manifest || !beside || !otel) fail("install.md has no `Package` or no `deps`, or http-plugins.md has no `deps`")
+const cut = beside.code.indexOf("grants: [")
+const besideDeps = beside.code.slice(1, cut - 1).join("\n")
+const besideGrants = beside.code.slice(cut + 1, -1).join("\n")
 
 // The library as a Git repo, because Blood checks the access of a package that it fetches only.
 rmSync(lib, { recursive: true, force: true })
@@ -133,8 +137,9 @@ const local = (text) => text.replaceAll("https://github.com/tunnckoCoreHQ/hyper-
 writeFileSync(
   join(app, "package.blood"),
   local(manifest.code.join("\n"))
-    // What the pages say to add: the C library (api.md), traces and a log (http-plugins.md).
-    .replace("    deps: [\n", () => `    ffi: Ffi {}\n    deps: [\n${local(otel.code.slice(1, -1).join("\n"))}\n        Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }\n`),
+    // What the pages say to add: the packages beside hyper (install.md), traces and a log (http-plugins.md).
+    .replace("    grants: [\n", () => `    grants: [\n${besideGrants}\n`)
+    .replace("    deps: [\n", () => `    ffi: Ffi {}\n    deps: [\n${local(besideDeps)}\n${local(otel.code.slice(1, -1).join("\n"))}\n        Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }\n`),
 )
 cpSync(join(root, "examples/todos/main.blood"), join(app, "main.blood"))
 rmSync(join(app, "package.lock"), { force: true })

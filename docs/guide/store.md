@@ -47,7 +47,7 @@ An entry that is larger than the whole store is refused.
 
 ## SQLite
 
-`hyper.store.Sqlite("app.db")` keeps the entries in the table `hyper_store` of a SQLite file, and makes both when they are missing. They are there after a restart, and other processes on the machine can share the file.
+`hyper_sqlite.Store("app.db")` is in [a package of its own](install.md#the-packages-beside-it). It keeps the entries in the table `hyper_store` of a SQLite file, and makes both when they are missing. They are there after a restart, and other processes on the machine can share the file.
 
 - A call waits up to 2 seconds for another process that writes, and then fails with `Unavailable`.
 - A power cut can lose the last writes. A crash of the process does not.
@@ -55,7 +55,7 @@ An entry that is larger than the whole store is refused.
 
 ## Redis
 
-`hyper.store.Redis("redis://:password@host:6379/0")` keeps the entries in Redis, for any number of machines. Use `rediss://` for TLS. Blood's TLS is unaudited.
+`hyper_redis.Store("redis://:password@host:6379/0")` is in [a package of its own](install.md#the-packages-beside-it). It keeps the entries in Redis, for any number of machines. Use `rediss://` for TLS. Blood's TLS is unaudited.
 
 - A call waits 2 seconds at most. Set `connect_timeout_ms`, `read_timeout_ms` and `write_timeout_ms` in the URL for another time.
 - A call that gets no answer fails and is not sent again, because it may have run. The next call opens a new connection.

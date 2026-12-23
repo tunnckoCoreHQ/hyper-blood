@@ -49,7 +49,7 @@ provide {
 - `User.of` refuses a password shorter than 12 bytes, and keeps only its hash.
 - After 10 wrong passwords in a minute for one name from one address, that address gets `429` with `Retry-After` for that name until the minute ends, also with the right password. An address with 50 wrong passwords over all names gets `429` for every name. `max_failures`, `max_failures_per_ip` and `window_ms` change this.
 - The name and the address count together, because a limit by name alone lets a stranger lock out anybody whose name is known. The price is that somebody with many addresses gets more tries, so use long passwords.
-- The address is [`hyper.client_ip`](api.md#the-address-of-the-caller), so add `hyper.SocketPeers`, and behind a proxy `hyper.TrustedProxies` too. Without `SocketPeers`, only the name counts, and a stranger can lock it. Behind a proxy without `TrustedProxies`, every caller has the address of the proxy and shares its limits.
+- The address is [`hyper.client_ip`](api.md#the-address-of-the-caller), so add `hyper_peers.SocketPeers`, and behind a proxy `hyper.TrustedProxies` too. Without `SocketPeers`, only the name counts, and a stranger can lock it. Behind a proxy without `TrustedProxies`, every caller has the address of the proxy and shares its limits.
 - An unsafe request from another site gets `403`, because a browser sends the password on its own. `trusted_origins` lets an origin in.
 - When the store is down, a request with a password gets `503`.
 - For users in a database, write a layer of `hyper.basic.Users`, and compare with `std.crypto.argon2id` there.

@@ -40,20 +40,6 @@ test "a trusted header wins, and the socket answers when it is absent" {
     }
 }
 
-test "a socket that the server did not accept is never the caller" {
-    provide { PeerSlot.Live } {
-        PeerSlot.accepted(7)
-        PeerSlot.note(7)
-        PeerSlot.note(9)
-        assert PeerSlot.current() == 7
-        PeerSlot.closed(7)
-        assert PeerSlot.current() == -1
-        // Number 7 comes back as a socket to another server.
-        PeerSlot.note(7)
-        assert PeerSlot.current() == -1
-    }
-}
-
 /// A plugin that guards something by the address.
 layer Guard: App needs { App } {
     fn spec() -> Spec { let s = App.spec(); s.needs_address.push("guard"); s }

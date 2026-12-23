@@ -3,7 +3,7 @@
 /// that believes it is open to everybody.
 namespace hyper
 
-/// The caller's IP address, or `""` when it is unknown. Without [[SocketPeers]] it is unknown.
+/// The caller's IP address, or `""` when it is unknown. Without `SocketPeers` of the package `hyper_peers` it is unknown.
 /// [[TrustedProxies]] and [[TrustedHeader]] say which header of a proxy to believe.
 pub fn client_ip(c: Ctx) -> str {
     if !c.ip_header.is_empty() {
@@ -25,9 +25,9 @@ pub fn client_ip(c: Ctx) -> str {
 
 /// `count` proxies stand in front of the app, and each one appends the address that it saw to
 /// `X-Forwarded-For`. The caller is the entry `count` places from the right. The caller itself
-/// wrote every entry further left. Put it after [[SocketPeers]] in `provide`.
+/// wrote every entry further left. Put it after `SocketPeers` in `provide`.
 pub layer TrustedProxies(count: u64): App needs { App } {
-    fn spec() -> Spec { ci_from(.Header) }
+    fn spec() -> Spec { ci_header() }
     fn handle(mut c: Ctx) -> http.Response { c.proxies = count; App.handle(mut c) }
     ..
 }
@@ -35,7 +35,7 @@ pub layer TrustedProxies(count: u64): App needs { App } {
 /// The edge in front of the app always overwrites the header `name`, such as `CF-Connecting-IP`,
 /// with the address of the caller. Only safe when nobody can reach the app without that edge.
 pub layer TrustedHeader(name: str): App needs { App } {
-    fn spec() -> Spec { ci_from(.Header) }
+    fn spec() -> Spec { ci_header() }
     fn handle(mut c: Ctx) -> http.Response { c.ip_header = name.clone(); App.handle(mut c) }
     ..
 }
@@ -67,93 +67,10 @@ priv fn ci_plain(ip: str) -> str {
     if http.parse_ip(low).is_some() { low } else { "" }
 }
 
-/// Which socket the server works on. [[PeerNet]] notes it, and [[PeerApp]] asks for it. Only a
-/// socket that the server accepted counts: a plugin that calls another server uses sockets too.
-pub shareable service PeerSlot {
-    fn accepted(fd: i32)
-    fn closed(fd: i32)
-    fn note(fd: i32)
-    fn current() -> i32
-}
-
-priv struct Peers { open: Set<i32>, now: i32 = -1 }
-
-priv fn no_peers() -> std.sync.Shared<std.sync.Mutex<Peers>> { std.sync.Shared.new_mutex<Peers>(Peers { open: Set.new() }) }
-
-pub layer PeerSlot.Live: PeerSlot {
-    let seen: std.sync.Shared<std.sync.Mutex<Peers>> = no_peers()
-    fn accepted(fd: i32) { std.sync.Shared.with_mutex(seen, { mut p => let _ = p.open.insert(fd) }) }
-    fn closed(fd: i32) {
-        std.sync.Shared.with_mutex(seen, { mut p =>
-            let _ = p.open.remove(fd)
-            if p.now == fd { p.now = -1 }
-        })
-    }
-    fn note(fd: i32) {
-        std.sync.Shared.with_mutex(seen, { mut p =>
-            if p.open.contains(fd) { p.now = fd }
-        })
-    }
-    fn current() -> i32 { std.sync.Shared.with_mutex(seen, { p => p.now }) }
-}
-
-/// The network of the server, which notes the socket of each read and write. The server reads or
-/// writes the socket of a request right before it answers that request, all on one thread.
-pub layer PeerNet: std.sys.Net needs { std.sys.Net, PeerSlot } {
-    fn accept(listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } {
-        let fd = std.sys.Net.accept(listener)?
-        PeerSlot.accepted(fd.borrow().raw_fd())
-        fd
-    }
-    fn accept_nonblocking(listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } {
-        let fd = std.sys.Net.accept_nonblocking(listener)?
-        PeerSlot.accepted(fd.borrow().raw_fd())
-        fd
-    }
-    fn close(move fd: std.os.Fd) fails { std.sys.IoError } {
-        // Before the number is free, because the next socket can get it at once.
-        PeerSlot.closed(fd.borrow().raw_fd())
-        std.sys.Net.close(move fd)?
-    }
-    fn recv_upto(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
-        PeerSlot.note(fd.borrow().raw_fd())
-        std.sys.Net.recv_upto(fd, mut into, max_bytes)?
-    }
-    fn send_from(fd: std.os.Fd, tx: std.bytes.Bytes, from: u64) -> u64 fails { std.sys.IoError } {
-        PeerSlot.note(fd.borrow().raw_fd())
-        std.sys.Net.send_from(fd, tx, from)?
-    }
-    /// `None` keeps the server on this layer: `io_uring` would read the sockets behind its back.
-    fn native_fd(_fd: std.os.Fd) -> Option<std.sys.NativeSocketFd> { .None }
-    ..
-}
-
-pub layer PeerApp: App needs { App, PeerSlot, std.os.Libc } {
-    fn spec() -> Spec { ci_from(.Socket) }
-    fn peer() -> str {
-        let raw = PeerSlot.current()
-        if raw < 0 { return "" }
-        let fd = std.os.from_raw(raw)
-        let ip = match (try std.os.peer_addr(fd)) { .Ok(bits) => "${std.sys.Ipv4Addr.from_bits(bits)}", .Err(_) => "" }
-        let _ = std.os.into_raw(move fd)
-        ip
-    }
-    ..
-}
-
-/// The address of the socket for [[client_ip]]. It asks the C library, so the package of the app
-/// has `ffi: Ffi {}` and its `main` provides `std.os.Libc`:
-///
-///     provide { std.sys.Host, std.os.Libc, TodosInMemory, Todos.App, hyper.SocketPeers } { hyper.serve(8080)? }
-///
-/// It knows IPv4 addresses, and none on a server that speaks TLS itself: put TLS in a proxy and use
-/// [[TrustedProxies]].
-pub bundle SocketPeers = { PeerSlot.Live, PeerNet, PeerApp }
-
-/// The spec of the app, which now knows the address from `source`. A header stays the better one.
-priv fn ci_from(source: Address) -> Spec needs { App } {
+/// The spec of the app, which now knows the address from a header.
+priv fn ci_header() -> Spec needs { App } {
     let s = App.spec()
-    if !(s.address is .Header) { s.address = source }
+    s.address = .Header
     s
 }
 
@@ -163,7 +80,7 @@ pub fn hyper.internal.address_gap(s: Spec, socket_works: bool) -> Option<str> {
     if s.needs_address.is_empty() || s.address is .Header || (s.address is .Socket && socket_works) { return .None }
     let who = std.text.join(s.needs_address, ", ")
     .Some(if socket_works {
-        "$who needs the address of the caller: add hyper.SocketPeers, or behind a proxy hyper.TrustedProxies or hyper.TrustedHeader"
+        "$who needs the address of the caller: add SocketPeers of the package hyper_peers, or behind a proxy hyper.TrustedProxies or hyper.TrustedHeader"
     } else {
         "$who needs the address of the caller, and a server with TLS or a Unix socket cannot read it: put a proxy in front, and add hyper.TrustedProxies or hyper.TrustedHeader"
     })

@@ -68,7 +68,7 @@ A `GET` tool is also a resource, at `api://` and its path: `api:///todos`, or th
 provide { std.sys.Host, TodosInMemory, Todos.App, hyper.dev_mcp.DevMcp(hyper.dev_mcp.Options { enabled: true }) } { hyper.serve(8080)? }
 ```
 
-It is at `/.hyper/mcp`, and only when `enabled` is true. It refuses a `Host` or an `Origin` that is not this machine. A client can invent the `Host` header, so serve it on `127.0.0.1` only, or add `hyper.SocketPeers`, which makes it check the address of the socket too.
+It is at `/.hyper/mcp`, and only when `enabled` is true. It refuses a `Host` or an `Origin` that is not this machine. A client can invent the `Host` header, so serve it on `127.0.0.1` only, or add `hyper_peers.SocketPeers`, which makes it check the address of the socket too.
 
 ## Limits
 

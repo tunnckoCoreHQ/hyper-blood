@@ -39,13 +39,13 @@ pub const MAX_COUNT: u64 = 9_000_000_000_000_000
 /// The longest time to live, 100 years. A longer one is cut to it.
 pub const MAX_TTL_MS: u64 = 3_155_760_000_000
 
-priv fn count_of(text: str) -> u64 fails { Unavailable } {
+pub fn count_of(text: str) -> u64 fails { Unavailable } {
     try { std.num.parse_u64(text)? } catch {
         _ => fail Unavailable { why: "the entry is not a counter" },
     }
 }
 
-priv fn count_up(count: u64, by: u64) -> u64 fails { Unavailable } {
+pub fn count_up(count: u64, by: u64) -> u64 fails { Unavailable } {
     let next = count.checked_add(by) ?? (MAX_COUNT + 1)
     if next > MAX_COUNT { fail Unavailable { why: "the counter is full" } }
     next

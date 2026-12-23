@@ -9,11 +9,20 @@ The folder `site` builds the landing page and the docs from `docs`. The other pa
 | Part | What it is |
 | --- | --- |
 | `pkg/hyper` | The library. The core at the top level, and one folder for each plugin and output. |
-| `pkg/hyper_otel` | Traces and metrics, in a package of its own so that an app without them does not fetch OpenTelemetry. |
+| `pkg/hyper_peers`, `pkg/hyper_sqlite`, `pkg/hyper_redis`, `pkg/hyper_cron`, `pkg/hyper_otel` | What needs more rights than the library, each in a package of its own. |
 | `examples` | Small apps that run, with their tests. |
 | `bench` | The benchmark against Hyper. Its numbers are in [[docs/guide/benchmarks.md]]. |
 | `docs` | The documents for users and their agents. |
 | `site` | The site, which publishes `docs` under `/docs`. |
+
+### Why some layers are packages
+
+Blood checks a whole package, so an app approves the rights of code that it never calls. A layer that brings the C library or a package with rights of its own is therefore not in `pkg/hyper`, unless most apps use it.
+
+- The configuration and the command line need `.Env` and `.Stdio`. They stay, because most apps have both. The entry of the command line names each service and not `std.sys.Host`, which would add `.Tty`.
+- A fetched package may use only its own name as namespace, so the names are `hyper_sqlite` and not `hyper.sqlite`.
+- Each of these packages passes the rights of `hyper` on to it. Blood wants them in both manifests and in the `Dep` of the app, so that list is long also for `hyper_peers`.
+- The tests of the store layers are in `pkg/hyper`, because all layers pass the same ones. A `test_deps` may point back, and Blood does not fetch it for an app.
 
 ## The core
 
@@ -34,7 +43,7 @@ The core is small, and every output and plugin reads it. The decision is in [[00
 
 ### The address of the socket
 
-The server of `pkg/http` does not tell an app who connected. The layer `PeerNet` therefore wraps the network of the server and notes the socket of each read and write.
+The server of `pkg/http` does not tell an app who connected. The layer `PeerNet` of [[pkg/hyper_peers/peers.blood]] therefore wraps the network of the server and notes the socket of each read and write.
 
 Without workers this is sound, because one thread reads or writes the socket of a request right before it answers that request. It is not sound for TLS, where the server can answer from bytes that it already holds. So the address stays unknown there.
 
@@ -58,6 +67,7 @@ Blood lets only a `shareable service` cross to a thread, and every layer of it m
 
 - One server for each core on the same port was the other way. It keeps a layer on one thread, but a slow operation still stops the connections of its server, and each server would have its own `store.Memory`.
 - A worker cannot upgrade a connection, and an event can get lost when a worker subscribes. So a route with `stream: true` stays on the thread of the sockets.
+- A route of a plugin without `hyper.worker_route()` would run on the thread of the sockets. The builder of `pkg/http` does not list its routes, so the start cannot name it. The server answers `500` there instead, also to the first request that a developer sends.
 - A path without a route also goes to a worker, because a plugin such as the proxy can answer it slowly. `WkFront` adds a route for every path, and the worker then finds out again whether it is `404` or `405`.
 - An app provides `std.tasks.PoolTasks` itself, because Blood refuses a library that starts threads on its own. `hyper.serve` stays without it, for the shortest start.
 

@@ -108,7 +108,7 @@ pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict, hyper.BadConfig
         hyper.oauth.provider.OwnTokens(ISSUER, "$ISSUER/api")
         hyper.oauth.resource.Guard(hyper.oauth.resource.Config { resource: "$ISSUER/api", authorization_servers: [ISSUER], scopes: ["notes"] })
         hyper.oauth.provider.Provider(config)
-        hyper.SocketPeers
+        hyper_peers.SocketPeers
     } {
         std.sys.Stdio.eprintln("$ISSUER/.well-known/openid-configuration")
         hyper.serve(4000)?

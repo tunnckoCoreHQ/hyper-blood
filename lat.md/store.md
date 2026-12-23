@@ -24,13 +24,13 @@ It counts in whole numbers, so no request is lost to rounding, and Redis uses it
 
 ## The SQLite layer
 
-[[pkg/hyper/store/sqlite.blood]] uses `pkg/bsqlite` and one connection behind a lock. The layer `sql.sqlite` has a pool, but its service `sql.Db` is not `shareable`, and a store must be.
+[[pkg/hyper_sqlite/sqlite.blood]] uses `pkg/bsqlite` and one connection behind a lock. The layer `sql.sqlite` has a pool, but its service `sql.Db` is not `shareable`, and a store must be.
 
 Each write is a transaction that takes the write lock before it reads, so two processes never read the same count. A connection that a fault left broken or inside a transaction is closed, and the next call opens another.
 
 ## The Redis layer
 
-[[pkg/hyper/store/redis.blood]] does `swap` and `incr` in Lua, because Redis runs a script in one step. The largest count is below 2^53, the last integer that Lua holds exactly, and every layer has the same limit.
+[[pkg/hyper_redis/redis.blood]] does `swap` and `incr` in Lua, because Redis runs a script in one step. The largest count is below 2^53, the last integer that Lua holds exactly, and every layer has the same limit.
 
 It never sends a command twice. A lost answer does not say whether the command ran, and a second `incr` or `swap` would give a wrong result. A connection that waited for more than a second is tested with a `PING` first.
 
@@ -57,6 +57,6 @@ A tag that the store dropped gets a new random version, never an old one, so an 
 
 ### Cron claims each tick
 
-Each process computes the same ticks, and [[pkg/hyper/cron/cron.blood]] claims a tick with `add` on its time. So no process is the leader, and a process that dies takes no job with it.
+Each process computes the same ticks, and [[pkg/hyper_cron/cron.blood]] claims a tick with `add` on its time. So no process is the leader, and a process that dies takes no job with it.
 
 A second entry says that a run goes on, because a run can be longer than the time between two ticks. Without the store no job runs: a job that is left out has a next tick, and a job that ran everywhere cannot be taken back.

@@ -474,7 +474,7 @@ test "sessions live in SQLite, and after a restart" {
         defer std.r#test.TempDir.close(move dir)?
         let path = dir.join("s.sqlite")?
         let jar = Jar {}
-        provide { hyper.store.Sqlite(path), SiteLive, Site.App, Sessions(Config {}) } {
+        provide { hyper_sqlite.Store(path), SiteLive, Site.App, Sessions(Config {}) } {
             sign_in_twice()?
             login(mut jar)
             let id = write_new(Record { handle: "h", created: 0, seen: 0 }, 1, Config {})?
@@ -482,7 +482,7 @@ test "sessions live in SQLite, and after a restart" {
             for w in wrote { assert w == 40 }
             assert (record_of(hyper.store.Store.get(key_of(id))?) ?? Record { handle: "", created: 0, seen: 0 }).data.len() == 160
         }
-        provide { hyper.store.Sqlite(path), SiteLive, Site.App, Sessions(Config {}) } { assert who(mut jar) == "ada session" }
+        provide { hyper_sqlite.Store(path), SiteLive, Site.App, Sessions(Config {}) } { assert who(mut jar) == "ada session" }
     }
 }
 
@@ -502,7 +502,7 @@ test "sessions live in Redis" {
     provide { std.sys.Host } {
         let url = std.sys.Env.var("HYPER_REDIS_URL") ?? ""
         if url.is_empty() { return }
-        provide { hyper.store.Redis(url), SiteLive, Site.App, Sessions(Config {}) } { sign_in_twice()? }
+        provide { hyper_redis.Store(url), SiteLive, Site.App, Sessions(Config {}) } { sign_in_twice()? }
     }
 }
 
