@@ -196,6 +196,7 @@ test "keys with a word of their own do not make a list without an end" {
 
 test "no entry traps the meter" (seed: u64) {
     let t = std.tape.fresh(seed)
+    let read: u64 = 0
     let pieces = ["0", "7", ":", "-", "1000", "9000000000000000", "18446744073709551615", "99999999999999999999", "x", ""]
     for _ in 0..2000 {
         let text: str = ""
@@ -203,7 +204,9 @@ test "no entry traps the meter" (seed: u64) {
         let limit = t.pick(1_000_000) + 1
         let window = t.pick(9_000_000_000) + 1
         if (try meter_step(.Some(text), limit, window, t.pick(std.u64.MAX))) is .Ok(r) {
+            read += 1
             assert r.0.left <= limit && r.0.wait_ms <= window && r.0.reset_ms <= window && r.0.ok == r.1.is_some()
         }
     }
+    assert read > 0
 }
