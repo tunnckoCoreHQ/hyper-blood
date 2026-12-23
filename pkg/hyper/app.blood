@@ -64,6 +64,7 @@ pub layer Http: http.App needs { App } {
         let owned = std.mem.replace(mut req, http.Request.from_wire(wire, std.bytes.Bytes.new()))
         let c = Ctx.new(move owned)
         let answer = hyper.internal.answer(mut c)
+        if c.live is .Socket { .. } && answer.status == 101 { answer = problem(501, "no_websockets", "This server does not run WebSockets.") }
         let Ctx { req: back, .. } = move c
         req = move back
         answer

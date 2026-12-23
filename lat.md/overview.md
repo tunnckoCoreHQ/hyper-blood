@@ -27,6 +27,7 @@ The core is small, and every output and plugin reads it. The decision is in [[00
 - [[pkg/hyper/client_ip.blood]] is the address of the caller.
 - [[pkg/hyper/reply.blood]] is what holds for every answer. [[pkg/hyper/server.blood]] listens and stops.
 - [[pkg/hyper/live.blood]] keeps an answer open, for events and for a body in parts.
+- [[pkg/hyper/socket.blood]] runs the WebSockets in a task beside the server, because a connection that `pkg/http` hands over leaves its loop.
 
 ### The address of the socket
 
