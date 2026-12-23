@@ -127,8 +127,10 @@ test "random text never stops the program" (seed: u64) {
         let text: str = ""
         for _ in 0..t.pick(12) { text.push(words[t.pick(words.len())]) }
         let _ = try Params.parse(text)
+        let path = local_path("/$text")
+        assert path.starts_with("/") && !path.starts_with("//") && !path.contains("\\")
         let _ = try presented(.Some(text.clone()), Params.new())
         let _ = try Metadata.parse(text, "https://id.example")
-        let _ = (Error.parse(text), local_path(text), is_safe_url(text), openid_url(text), metadata_url(text), resource_url(text))
+        let _ = (Error.parse(text), is_safe_url(text), openid_url(text), metadata_url(text), resource_url(text))
     }
 }

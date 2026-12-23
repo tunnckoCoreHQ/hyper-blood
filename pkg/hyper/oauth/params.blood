@@ -33,7 +33,7 @@ priv fn decoded(text: str) -> str fails { Error } {
 }
 
 /// The form body of a request, or an error when its type is another one.
-pub fn Params.of_form(c: hyper.Ctx, repeatable: Vec<str> = []) -> Params fails { Error } {
+pub fn Params.from_form(c: hyper.Ctx, repeatable: Vec<str> = []) -> Params fails { Error } {
     let kind = std.text.ascii_lower_str(c.header("Content-Type") ?? "")
     if kind.split(";")[0].trim() != "application/x-www-form-urlencoded" { fail invalid_request("the body is not a form") }
     let text = std.bytes.to_str(c.req.body_bytes()) catch { std.Malformed { .. } => fail invalid_request("the body is not UTF-8") }
@@ -41,7 +41,7 @@ pub fn Params.of_form(c: hyper.Ctx, repeatable: Vec<str> = []) -> Params fails {
 }
 
 /// The query of a request.
-pub fn Params.of_query(c: hyper.Ctx, repeatable: Vec<str> = []) -> Params fails { Error } {
+pub fn Params.from_query(c: hyper.Ctx, repeatable: Vec<str> = []) -> Params fails { Error } {
     let text = std.bytes.to_str(c.req.query()) catch { std.Malformed { .. } => fail invalid_request("the query is not UTF-8") }
     Params.parse(text, repeatable)?
 }
