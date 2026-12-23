@@ -27,3 +27,21 @@ Blood opens a path, not a name inside an open folder. So [[pkg/hyper/static_file
 ## The 304 keeps its headers
 
 RFC 9110 asks for a few headers on a `304`. The plugin sends all that the `200` had, because the caller updates its stored copy with them, and `pkg/http` would otherwise add `Content-Type: text/plain`.
+
+## Outbound sockets are not callers
+
+`pkg/http` gives an app no address of the caller, so [[pkg/hyper/client_ip.blood]] notes the last socket that the server used. A proxy or an exporter uses sockets of the same network.
+
+So the core counts only sockets that the server accepted, and forgets one when it closes. Without that, a pipelined request after a proxied one had the address of the server behind the proxy, or none.
+
+## Two ways through the proxy
+
+[[pkg/hyper/proxy/proxy.blood]] has a plugin for a target of the app, which may be private, and a function for a target of a caller, which may not. One function with an option would make the unsafe one a typo away.
+
+The plugin refuses `%2f` and `%25` in a path. The server behind it can decode once more than this one, and then read `..` where this one read a name.
+
+## Why OpenTelemetry is its own package
+
+`pkg/otel` reads the environment, and Blood asks every app that depends on it for that capability. In `pkg/hyper` each user would have to grant it, with or without traces.
+
+The spans leave on a second thread, because the server answers one request at a time and a slow collector would stop it. The metrics are in the same package and not in `health`: both plugins measure the same request, and a probe has to stay open while the metrics do not.

@@ -9,6 +9,7 @@ The folder `site` builds the landing page and the docs from `docs`. The other pa
 | Part | What it is |
 | --- | --- |
 | `pkg/hyper` | The library. The core at the top level, and one folder for each plugin and output. |
+| `pkg/hyper_otel` | Traces and metrics, in a package of its own because of what it may read. |
 | `examples` | Small apps that run, with their tests. |
 | `docs` | The documents for users and their agents. |
 | `site` | The site, which publishes `docs` under `/docs`. |

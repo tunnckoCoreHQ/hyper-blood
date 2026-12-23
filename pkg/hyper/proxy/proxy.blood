@@ -1,0 +1,211 @@
+/// Passes requests on to another HTTP server.
+///
+/// [[Plugin]] has one target, which the app sets, and it may be on the private network. [[forward]]
+/// takes a target from a caller, and it reaches public addresses only.
+namespace hyper.proxy
+
+pub struct Config {
+    /// The server, with an optional path before every request: `http://10.0.0.7:9000/v2`.
+    pub target: str,
+    /// The requests to pass on: `/files` takes `/files` and everything below it.
+    pub prefix: str = "/",
+    /// Leaves `prefix` out of the path that the server gets.
+    pub strip_prefix: bool = false,
+    /// Headers that go on every request to the server, such as its credentials.
+    pub headers: Vec<(str, str)> = [],
+    /// `https` when a proxy in front of the app speaks TLS. The server gets it as `X-Forwarded-Proto`.
+    pub scheme: str = "http",
+    pub timeout_ms: u64 = 30_000,
+    /// A larger answer of the server is refused with `502`.
+    pub max_bytes: u64 = 33_554_432,
+}
+
+/// They belong to one connection, or this proxy writes them itself.
+priv fn stays_here(name: str) -> bool {
+    match name {
+        "connection" | "keep-alive" | "proxy-connection" | "proxy-authenticate" | "proxy-authorization" | "te" | "trailer" => true,
+        "transfer-encoding" | "upgrade" | "http2-settings" | "content-length" | "expect" | "host" | "date" | "user-agent" => true,
+        _ => false,
+    }
+}
+
+/// A server believes them, so what the caller sent does not go on.
+priv fn is_forwarded(name: str) -> bool {
+    name == "forwarded" || name == "x-real-ip" || name.starts_with("x-forwarded-") || name == "traceparent" || name == "tracestate"
+}
+
+priv struct Target { base: str, path: str, prefix: str }
+
+priv fn refuse(reason: str) fails { hyper.BadConfig } {
+    fail hyper.BadConfig { plugin: "proxy", reason: reason.clone() }
+}
+
+priv fn trimmed(path: str) -> str {
+    let out: str = path.clone()
+    while out.ends_with("/") { out = out[0..out.len() - 1].clone() }
+    out
+}
+
+priv fn compile(c: Config) -> Target fails { hyper.BadConfig } {
+    let url: http.Url = try { http.parse_url(c.target)? } catch {
+        _ => { refuse("`target` is not a URL, such as `http://10.0.0.7:9000`")?; return Target { base: "", path: "", prefix: "" } },
+    }
+    if url.target.contains("?") || c.target.contains("#") { refuse("`target` has a query or a fragment")? }
+    let prefix = trimmed(c.prefix)
+    if !prefix.is_empty() && !prefix.starts_with("/") { refuse("`prefix` starts with `/`")? }
+    if c.scheme != "http" && c.scheme != "https" { refuse("`scheme` is `http` or `https`")? }
+    for (name, value) in c.headers {
+        if !http.is_valid_header(name, value) || stays_here(std.text.ascii_lower_str(name)) { refuse("the header `$name` cannot be set")? }
+    }
+    let scheme: str = if url.scheme is .Https { "https" } else { "http" }
+    Target { base: "$scheme://${url.host}:${url.port}", path: trimmed(url.target), prefix }
+}
+
+/// Whether a server could read `path` as another one: a segment `.` or `..`, also when it is
+/// encoded, a backslash or a byte that does not belong in a path.
+pub fn is_plain_path(path: str) -> bool {
+    if !path.starts_with("/") { return false }
+    let low = std.text.ascii_lower_str(path)
+    for b in std.bytes.of_str(low) {
+        if b <= ' ' || b >= 127 || b == '\\' || b == '#' || b == '?' { return false }
+    }
+    if low.contains("%5c") || low.contains("%00") || low.contains("%2f") { return false }
+    for part in low.replace("%2e", ".").split("/") {
+        // `;` starts a parameter, and some servers cut it off before they read the segment.
+        let name: str = part[0..part.find(";") ?? part.len()].clone()
+        if name == "." || name == ".." { return false }
+    }
+    // `%25` can become `%` in one server and the start of `%2e` in the next.
+    !low.contains("%25")
+}
+
+/// The header lines of the request, with names in lower case.
+priv fn lines_of(c: hyper.Ctx) -> Vec<(str, Vec<u8>)> {
+    let rx: [u8] = c.req.rx.view_of()
+    let span = c.req.head.headers
+    let at: u64 = span.off.to_u64()
+    let end: u64 = std.num.min<u64>(at + span.len.to_u64(), rx.len())
+    let out: Vec<(str, Vec<u8>)> = []
+    while at < end {
+        let eol: u64 = at
+        while eol < end && rx[eol] != '\r' && rx[eol] != '\n' { eol += 1 }
+        let colon: u64 = at
+        while colon < eol && rx[colon] != ':' { colon += 1 }
+        if colon < eol {
+            let (from, to): (u64, u64) = (colon + 1, eol)
+            while from < to && (rx[from] == ' ' || rx[from] == '\t') { from += 1 }
+            while to > from && (rx[to - 1] == ' ' || rx[to - 1] == '\t') { to -= 1 }
+            out.push((std.text.ascii_lower_str(std.bytes.to_str(rx[at..colon]) ?? ""), rx[from..to].to_vec()))
+        }
+        at = eol + 1
+    }
+    out
+}
+
+/// The names in every `Connection` line, which end at this proxy too.
+priv fn named(lines: Vec<(str, Vec<u8>)>) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for (name, value) in lines {
+        if name != "connection" { continue }
+        for one in (std.bytes.to_str(value) ?? "").split(",") { let _ = out.insert(std.text.ascii_lower_str(one.trim())) }
+    }
+    out
+}
+
+priv fn build(c: hyper.Ctx, url: str, config: Config, private: bool) -> http.ClientRequest fails { http.InvalidHeader } {
+    let r = http.ClientRequest.new(c.method(), url)
+    let lines = lines_of(c)
+    let ends_here = named(lines)
+    for (name, value) in lines {
+        if stays_here(name) || is_forwarded(name) || ends_here.contains(name) { continue }
+        if !private && (name == "cookie" || name == "authorization") { continue }
+        r.headers.append_bytes(name, value)?
+    }
+    if private {
+        r.headers.set("X-Forwarded-Proto", config.scheme)?
+        if c.header("Host") is .Some(host) { r.headers.set("X-Forwarded-Host", host)? }
+        let ip = hyper.client_ip(c)
+        if !ip.is_empty() { r.headers.set("X-Forwarded-For", ip)? }
+        if c.get(hyper.TRACEPARENT) is .Some(parent) { r.headers.set("traceparent", parent)? }
+    }
+    for (name, value) in config.headers { r.headers.set(name, value)? }
+
+    if !c.req.body_bytes().is_empty() { r = r.with_bytes_body(c.req.body_bytes().to_vec()) }
+    r.with_timeout(http.ClientTimeout { total_ms: config.timeout_ms }).with_max_response_bytes(config.max_bytes)
+}
+
+priv fn answer_of(move r: http.ClientResponse) -> http.Response {
+    let ends_here: Set<str> = Set.new()
+    for line in r.headers.get_all("Connection") {
+        for one in line.split(",") { let _ = ends_here.insert(std.text.ascii_lower_str(one.trim())) }
+    }
+    let answer = http.Response.bytes(r.status, r.bytes().to_vec())
+    for h in r.headers.entries() {
+        let name = std.text.ascii_lower_str(h.name)
+        if stays_here(name) || ends_here.contains(name) { continue }
+        if (try std.bytes.to_str(h.value)) is .Ok(value) { answer = answer.with_added_header(h.name, value) }
+    }
+    answer
+}
+
+/// Sends the request and turns every way to fail into `502` or `504`. The caller learns no detail,
+/// and the log gets the kind of the failure without the URL, which can hold a secret.
+priv fn relay(c: hyper.Ctx, url: str, config: Config, private: bool) -> http.Response needs { http.Client, std.Log } {
+    if c.method() is .Connect { return hyper.problem(405, "method_not_allowed", "This is not a tunnel.") }
+    let made = try build(c, url, config, private)
+    let .Ok(request) = made else { return hyper.problem(400, "bad_header", "A header cannot be passed on.") }
+    try { answer_of(http.Client.execute(request)?) } catch {
+        e => {
+            let late: bool = match e { .Request { kind, .. } => kind is .Timeout { .. }, _ => false }
+            std.Log.warn("proxy failed", [std.log.Field.Str("reason", why(e))])
+            if late { hyper.problem(504, "gateway_timeout", "The server behind this one did not answer in time.") }
+            else { hyper.problem(502, "bad_gateway", "The server behind this one did not answer.") }
+        },
+    }
+}
+
+priv fn why(e: http.ClientError) -> str {
+    match e {
+        .Response { kind, .. } => match kind { .BodyTooLarge { .. } => "answer too large", _ => "bad answer" },
+        .Request { kind, .. } => match kind {
+            .Timeout { .. } => "timeout",
+            .Connect { .. } => "no connection",
+            .Dns { .. } => "no address",
+            .Tls { .. } => "tls",
+            .Insecure => "not https",
+            .InvalidUrl { .. } => "bad url",
+            _ => "transport",
+        },
+    }
+}
+
+/// The URL for a request that belongs to `t`, `None` for another one, and `400` for a path that the
+/// server could read as a path outside.
+priv fn url_of(c: hyper.Ctx, t: Target, strip: bool) -> Option<str> fails { http.Answered } {
+    let path = c.path()
+    if path != t.prefix && !path.starts_with("${t.prefix}/") { return .None }
+    if !is_plain_path(path) { fail http.Answered { answer: hyper.problem(400, "bad_path", "The path cannot be passed on.") } }
+    let rest: str = if strip { path[t.prefix.len()..].clone() } else { path }
+    let query: str = std.bytes.to_str(c.req.query()) ?? ""
+    let tail: str = if query.is_empty() { "" } else { "?$query" }
+    .Some("${t.base}${t.path}${if rest.is_empty() { "/" } else { rest }}$tail")
+}
+
+/// Passes on every request below `prefix`, before the routes of the app.
+pub layer Plugin(move config: Config): hyper.App needs { hyper.App, std.Log, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup } fails { hyper.BadConfig } {
+    let target: Target = compile(config)?
+
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        let found = try { url_of(c, target, config.strip_prefix)? } catch { http.Answered { answer } => return answer }
+        let .Some(url) = found else { return hyper.App.handle(mut c) }
+        provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } { relay(c, url, config, true) }
+    }
+    ..
+}
+
+/// Passes the request on to a `url` that a caller chose. Only `https` and only public addresses, checked
+/// on the address that the name has at that moment. Cookies, `Authorization` and the address of the
+/// caller stay here, and a redirect goes back to the caller.
+pub fn forward(c: hyper.Ctx, url: str, timeout_ms: u64 = 10_000, max_bytes: u64 = 8_388_608) -> http.Response needs { std.Log, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    provide { http.ClientFetch(http.ClientFetchConfig {}) } { relay(c, url, Config { target: "", timeout_ms, max_bytes }, false) }
+}

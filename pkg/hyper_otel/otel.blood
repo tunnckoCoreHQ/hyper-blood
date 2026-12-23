@@ -1,0 +1,129 @@
+/// One span for each request, sent to an OTLP collector from a thread of its own.
+///
+///     provide { .., hyper.otel.Spans.Live("notes"), hyper.otel.Plugin(hyper.otel.Config {}) } {
+///         hyper.otel.sending(otel.OtlpHttpConfig {}) { hyper.serve(8080)? }
+///     }
+namespace hyper.otel
+
+pub struct Config {
+    /// Continues the trace of the caller. Off for a public API: any caller could pick the id of the
+    /// trace, and make this app record it.
+    pub accept_traceparent: bool = true,
+    /// The part of the new traces that is recorded, from 0 to 1. The caller decides for its own trace.
+    pub ratio: f64 = 1.0,
+}
+
+/// The spans that wait for the collector. A full queue drops the new ones, and a request never waits.
+pub shareable service Spans {
+    fn add(move span: otel.SpanData)
+    fn take(now_ms: u64) -> Vec<otel.SpanData>
+    fn resource() -> otel.Resource
+    /// How many spans were dropped because the queue was full.
+    fn dropped() -> u64
+    /// Ends [[sending]] after it has sent what waits.
+    fn stop()
+    fn stopped() -> bool
+}
+
+pub layer Spans.Live(service_name: str): Spans {
+    let queue: otel.SharedBatchProcessor = new_queue(service_name)
+    let ended: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
+    defer otel.SharedBatchProcessor.release(move queue)
+
+    fn add(move span: otel.SpanData) { let _ = queue.on_end(move span) }
+    fn take(now_ms: u64) -> Vec<otel.SpanData> { queue.take_batch(now_ms) }
+    fn resource() -> otel.Resource { queue.resource() }
+    fn dropped() -> u64 { queue.stats().dropped }
+    fn stop() { ended.store(true, .Release) }
+    fn stopped() -> bool { ended.load(.Acquire) }
+}
+
+priv fn new_queue(service_name: str) -> otel.SharedBatchProcessor {
+    otel.SharedBatchProcessor.new(otel.Resource.with_service_name(service_name))
+}
+
+/// The `traceparent` for a request to another service, so its spans join this trace. Empty without
+/// the plugin. Send it only to services that may know the ids.
+pub fn traceparent(c: hyper.Ctx) -> str { c.get(hyper.TRACEPARENT) ?? "" }
+
+priv fn open_tracer(c: Config) -> std.sync.Shared<std.sync.Mutex<otel.Tracer>> needs { std.sys.Random } fails { hyper.BadConfig } {
+    if !(c.ratio >= 0.0 && c.ratio <= 1.0) { fail hyper.BadConfig { plugin: "otel", reason: "`ratio` is 0 to 1" } }
+    let config = otel.TracerConfig { scope: otel.Scope.new("hyper"), sampler: otel.Sampler.parent_based(otel.SampleRule.ratio(c.ratio)) }
+    let tracer: otel.Tracer = try { otel.Tracer.new(config)? } catch {
+        _ => fail hyper.BadConfig { plugin: "otel", reason: "the system gives no random bytes" },
+    }
+    std.sync.Shared.new_mutex<otel.Tracer>(tracer)
+}
+
+priv fn caller_of(c: hyper.Ctx) -> otel.SpanContext {
+    let parent = c.header("traceparent") ?? ""
+    if parent.is_empty() { return otel.SpanContext.invalid() }
+    otel.extract_trace_context_from_str(parent, c.header("tracestate") ?? "") ?? otel.SpanContext.invalid()
+}
+
+pub layer Plugin(config: Config): hyper.App needs { hyper.App, Spans, std.sys.Clock, std.sys.Random } fails { hyper.BadConfig } {
+    let tracer: std.sync.Shared<std.sync.Mutex<otel.Tracer>> = open_tracer(config)?
+
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        let method = http.method_name(c.method())
+        // The pattern and never the path: a path in the name makes one name for each id.
+        let route: str = match c.req.route_pattern() { .Some(p) => p.to_owned(), .None => "" }
+        let parent = if config.accept_traceparent { caller_of(c) } else { otel.SpanContext.invalid() }
+
+        let started: u64 = now_ns()
+        let span = std.sync.Shared.with_mutex(tracer, { mut t => t.start_span(if route.is_empty() { method.clone() } else { "$method $route" }, .Server, parent, started) })
+        c.set(hyper.TRACEPARENT, otel.format_traceparent(span.context))
+        c.set(hyper.TRACE_ID, span.context.trace_id.to_hex())
+
+        let answer = hyper.App.handle(mut c)
+
+        if span.is_recording() {
+            span.set_str("http.request.method", method)
+            if !route.is_empty() { span.set_str("http.route", route) }
+            span.set_int("http.response.status_code", answer.status.to_i64())
+            let ip = hyper.client_ip(c)
+            if !ip.is_empty() { span.set_str("client.address", ip) }
+            if answer.status >= 500 {
+                span.set_str("error.type", "${answer.status}")
+                span.set_status(.Error)
+            }
+        }
+        if span.finish(std.num.max<u64>(now_ns(), started)) is .Some(done) { Spans.add(done) }
+        answer
+    }
+    ..
+}
+
+priv fn now_ns() -> u64 needs { std.sys.Clock } {
+    let ns: i64 = std.sys.Clock.wall().ns
+    if ns > 0 { ns.to_u64() } else { 0 }
+}
+
+/// Runs `body`, which serves the app, and sends the spans beside it on another thread. When `body`
+/// ends, the spans that wait are sent before this returns.
+@inline
+pub fn sending(to: otel.OtlpHttpConfig, body: () -> () from { body } fails E) needs { Spans, std.Log, std.tasks.Tasks, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup } fails E {
+    scope {
+        let sender = fork { send_all(to) }
+        defer std.tasks.Task.join_ok(move sender)
+        defer Spans.stop()
+        body()?
+    }
+}
+
+priv fn send_all(to: otel.OtlpHttpConfig) needs { Spans, std.Log, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        let exporter = otel.OtlpHttpExporter.new(to.clone())
+        while true {
+            let last: bool = Spans.stopped()
+            let batch = Spans.take(std.sys.Clock.now() / 1_000_000)
+            if !batch.is_empty() {
+                // The reason has no headers and no URL, which can hold a key.
+                if (try exporter.export_spans(Spans.resource(), batch)).is_err() { std.Log.warn("the collector took no spans", [std.log.Field.Uint("spans", batch.len())]) }
+                continue
+            }
+            if last { return }
+            std.sys.Clock.sleep(std.time.millis(200))
+        }
+    }
+}

@@ -1,0 +1,108 @@
+/// One wide event for each request: the operation, the status, the time, the request id and the
+/// caller. It goes to `std.Log`, so a layer such as `log.Stderr` says where and in which format.
+namespace hyper.log
+
+pub struct Config {
+    /// Takes the id of the caller's `X-Request-Id`. Off, every request gets a new one.
+    pub trust_request_id: bool = true,
+}
+
+priv const ID: str = "log.id"
+priv const FIELD: str = "log.field."
+
+/// The id of this request, which the answer carries in `X-Request-Id`.
+pub fn request_id(c: hyper.Ctx) -> str { c.get(ID) ?? "" }
+
+/// Whether the name of a field says that its value is secret.
+priv fn is_secret(key: str) -> bool {
+    let low = std.text.ascii_lower_str(key)
+    for word in ["password", "passwd", "secret", "token", "authorization", "cookie", "api_key", "apikey", "api-key", "credential", "private", "ssn"] {
+        if low.contains(word) { return true }
+    }
+    false
+}
+
+/// Adds a field to the event of this request. The value of a field with a name such as `token` is never written.
+pub fn set(mut c: hyper.Ctx, key: str, value: str) {
+    c.set("$FIELD$key", if is_secret(key) { "[redacted]" } else { value.clone() })
+}
+
+/// An id that is safe in a header and in a log line: a caller writes it.
+priv fn is_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 128 { return false }
+    for b in std.bytes.of_str(id) {
+        let ok: bool = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.'
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn new_id() -> str needs { std.sys.Random } {
+    let id: std.Uuid = std.Uuid.v4() ?? std.Uuid.nil()
+    id.text()
+}
+
+/// What an operation is called in the log. The path of a matched route is its pattern, because the
+/// real one can hold a secret, and the query is never written.
+priv struct Name { operation: str, path: str }
+
+priv fn names() -> Map<u32, Name> needs { hyper.App } {
+    let out: Map<u32, Name> = Map.new()
+    for e in hyper.App.spec().endpoints { out.insert(e.route, Name { operation: e.id(), path: e.path.clone() }) }
+    out
+}
+
+pub layer Plugin(config: Config): hyper.App needs { hyper.App, std.Log, std.sys.Clock, std.sys.Random } {
+    let known: Map<u32, Name> = names()
+
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        let start: u64 = std.sys.Clock.now()
+        let given: str = if config.trust_request_id { c.header("X-Request-Id") ?? "" } else { "" }
+        let id: str = if is_id(given) { given } else { new_id() }
+        c.set(ID, id)
+
+        let answer = hyper.App.handle(mut c)
+        answer = answer.with_header("X-Request-Id", id)
+
+        let end: u64 = std.sys.Clock.now()
+        write(c, answer, known, id, if end > start { end - start } else { 0 })
+        answer
+    }
+    ..
+}
+
+priv struct Text { key: str, value: str }
+
+priv fn as_field(t: Text) -> std.log.Field from { t } { std.log.Field.Str(t.key, t.value) }
+
+priv fn write(c: hyper.Ctx, answer: http.Response, known: Map<u32, Name>, id: str, ns: u64) needs { std.Log } {
+    let status: u64 = answer.status.to_u64()
+    let level: std.log.Level = if status >= 500 { .Error } else if status >= 400 { .Warn } else { .Info }
+    if !std.Log.enabled(level, "hyper") { return }
+
+    let name: Name = known.lookup(c.route()) ?? Name { operation: "", path: "" }
+    let texts: Vec<Text> = [
+        Text { key: "request_id", value: id.clone() },
+        Text { key: "method", value: http.method_name(c.method()) },
+        Text { key: "operation", value: name.operation },
+        Text { key: "route", value: name.path },
+        Text { key: "ip", value: hyper.client_ip(c) },
+        Text { key: "trace_id", value: c.get(hyper.TRACE_ID) ?? "" },
+    ]
+    if c.principal is .Some(who) {
+        texts.push(Text { key: "caller", value: who.subject.clone() })
+        texts.push(Text { key: "auth", value: who.scheme.clone() })
+    }
+    c.vars.for_each { key, value =>
+        if key.starts_with(FIELD) { texts.push(Text { key: key[FIELD.len()..].clone(), value: value.clone() }) }
+    }
+    emit(level, status, ns / 1000, texts)
+}
+
+priv fn emit(level: std.log.Level, status: u64, us: u64, texts: Vec<Text>) needs { std.Log } {
+    let fields: Vec<std.log.Field> = [std.log.Field.Uint("status", status), std.log.Field.Uint("duration_us", us)]
+    for i in 0..texts.len() {
+        if !texts[i].value.is_empty() { fields.push(as_field(texts[i])) }
+    }
+    std.Log.emit(level, "hyper", .None, "request", fields)
+}

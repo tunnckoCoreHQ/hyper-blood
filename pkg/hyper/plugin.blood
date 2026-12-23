@@ -60,3 +60,8 @@ pub fn hyper.internal.header_safe(value: str) -> bool {
     }
     true
 }
+
+/// A tracing plugin sets it to the id of the trace, for the log.
+pub const TRACE_ID: str = "trace.id"
+/// A tracing plugin sets it to the `traceparent` that a request to another service carries.
+pub const TRACEPARENT: str = "trace.parent"
