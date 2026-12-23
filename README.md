@@ -50,7 +50,7 @@ This one definition gives all of these, and none of them needs more code:
 You need Blood 0.0.19 and Clang 16 or newer. It is tested on Linux only. On NixOS, `nix develop github:tunnckoCoreHQ/hyper-blood` has both.
 
 1. Make a project with `blood new shelf`.
-2. Copy the `package.blood` from the page [Install](docs/guide/install.md). It names each access that the library gets, because Blood gives a package from outside nothing by default.
+2. Copy the `package.blood` from the page [Install](docs/guide/install.md). It pins a release, and it names each access that the library gets, because Blood gives a package from outside nothing by default.
 3. Run `blood pkg lock`.
 4. Put the example above into `main.blood`, below the line `namespace shelf`.
 5. Run `blood run shelf.main -- serve`.
