@@ -11,7 +11,7 @@ priv struct Route { method: str, path: str, operation: str, auth: bool, scopes: 
 
 /// Runs the command line of the process and returns its exit code. `port` is for `serve` when
 /// neither `--port` nor `PORT` says one, and `call` goes to the same port of this machine.
-pub fn run(name: str, port: u16 = 8080) -> u8 needs { hyper.App, std.sys.Host } {
+pub fn run(name: str, port: u16 = 8080) -> u8 needs { hyper.App, std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots } {
     let spec = hyper.App.spec()
     let url = "http://127.0.0.1:$port"
     let tree = cli.with_version(cli.root(name.clone(), title(spec)), spec.version)

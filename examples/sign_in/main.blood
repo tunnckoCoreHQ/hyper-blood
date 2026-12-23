@@ -86,7 +86,7 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict, hyper.store.Unavailab
         hyper.webhook.Webhooks([payments]),
         hyper.api_key.Static([key]), hyper.api_key.Auth(hyper.api_key.Config { prefix: "sk_" }),
         hyper.basic.Static([boss]), hyper.basic.Auth(hyper.basic.Config { realm: "Staff" }),
-        hyper.SocketPeers,
+        hyper_peers.SocketPeers,
     } {
         std.sys.Stdio.eprintln("http://localhost:8080")
         hyper.serve(8080)?

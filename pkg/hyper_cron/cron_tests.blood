@@ -1,4 +1,4 @@
-namespace hyper.cron
+namespace hyper_cron
 
 shareable service Runs { fn note(name: str); fn seen() -> Vec<str> }
 layer RunsLive: Runs {

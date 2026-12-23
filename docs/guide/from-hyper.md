@@ -32,7 +32,7 @@ description: Where each package of Hyper for Bun is in hyper-blood
 | `idempotency` | [`hyper.idempotency`](idempotency.md), with a [store](store.md) |
 | `cache` | [`hyper.cache`](cache.md), with a [store](store.md) |
 | `circuit-breaker` | [`hyper.circuit`](circuit.md) |
-| `cron` | [`hyper.cron`](cron.md) |
+| `cron` | [`hyper_cron`](cron.md), a package of its own |
 | `session` | [`hyper.session`](sessions.md) |
 | `api-key`, `basic-auth` | [`hyper.api_key`, `hyper.basic`](sign-in.md) |
 | `webhook` | [`hyper.webhook`](webhooks.md) |

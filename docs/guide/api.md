@@ -130,7 +130,7 @@ layer Timing: hyper.App needs { hyper.App } {
 }
 ```
 
-A plugin with a path of its own adds it in `routes` with the policy `hyper.worker_route()`. Without that policy the path runs on the thread of the sockets, and a slow answer [holds up everybody](server.md#slow-operations).
+A plugin with a path of its own adds it in `routes` with the policy `hyper.worker_route()`. Without that policy the path would run on the thread of the sockets, where a slow answer [holds up everybody](server.md#slow-operations). So a server with workers answers `500` with the code `route_not_on_worker` there.
 
 A plugin reads free keys of an operation, such as `@hyper.meta(cache: 60)`, with `Endpoint.meta_of`.
 
@@ -154,10 +154,10 @@ layer Limit: hyper.App needs { hyper.App } {
 
 `hyper.client_ip(c)` is the IP address of the caller, or `""` when it is unknown. It never reads a header by default, because any client can send `X-Forwarded-For`.
 
-`hyper.SocketPeers` reads the address from the socket. It asks the C library, so the package of your app needs the line `ffi: Ffi {}` beside its `name`:
+`hyper_peers.SocketPeers` reads the address from the socket. It asks the C library, so it is in [a package of its own](install.md#the-packages-beside-it), and the package of your app needs the line `ffi: Ffi {}` beside its `name`:
 
 ```rust
-provide { std.sys.Host, std.os.Libc, TodosInMemory, Todos.App, hyper.SocketPeers } { hyper.serve(8080)? }
+provide { std.sys.Host, std.os.Libc, TodosInMemory, Todos.App, hyper_peers.SocketPeers } { hyper.serve(8080)? }
 ```
 
 A plugin that guards something by the address, such as a rate limit, says so in the spec. The server then refuses to start when nothing tells the address, and the error names the plugin and what to add. A plugin of your own does the same with `s.needs_address.push("my plugin")` in its `spec()`.

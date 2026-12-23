@@ -1,5 +1,5 @@
 /// Jobs that run at a time. Each tick runs in one process, also when many processes have the same jobs.
-namespace hyper.cron
+namespace hyper_cron
 
 @derive(Eq, Show)
 pub struct Job {
@@ -149,7 +149,7 @@ priv fn follow(p: Plan) needs { Jobs, hyper.store.Store, std.sys.Clock, std.sys.
 /// Runs the jobs until the task is cancelled. Each job has a task of its own, so a slow one delays no other.
 ///
 ///     scope {
-///         let jobs = fork { hyper.cron.run(plans) }
+///         let jobs = fork { hyper_cron.run(plans) }
 ///         hyper.serve(8080)?
 ///         std.tasks.Task.cancel(move jobs)
 ///     }

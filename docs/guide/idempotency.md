@@ -10,7 +10,7 @@ A client that gets no answer does not know whether its payment went through. Wit
 ```rust
 provide {
     std.sys.Host
-    hyper.store.Sqlite("app.db")
+    hyper_sqlite.Store("app.db")
     PaymentsLive
     Payments.App
     hyper.idempotency.Plugin(hyper.idempotency.Config {})

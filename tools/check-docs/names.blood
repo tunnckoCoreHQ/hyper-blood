@@ -132,9 +132,9 @@ pub shareable service Mail { fn send_report() }
 
 pub layer MailLive: Mail { fn send_report() {} }
 
-pub layer MyJobs: hyper.cron.Jobs {
-    fn list() -> Vec<hyper.cron.Job> { [] }
-    fn run(name: str) fails { hyper.cron.Failed } {}
+pub layer MyJobs: hyper_cron.Jobs {
+    fn list() -> Vec<hyper_cron.Job> { [] }
+    fn run(name: str) fails { hyper_cron.Failed } {}
 }
 
 pub shareable service Rows {

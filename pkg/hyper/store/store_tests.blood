@@ -115,13 +115,13 @@ test "the SQLite store does what every store does, in a real file" {
         let dir = std.r#test.TempDir.with_prefix("hyper-store")?
         defer std.r#test.TempDir.close(move dir)?
         let path = dir.join("app.db")?
-        provide { Sqlite(path) } { check_store("s")? }
+        provide { hyper_sqlite.Store(path) } { check_store("s")? }
         // What was written is there after the file is opened again.
-        provide { Sqlite(path) } {
+        provide { hyper_sqlite.Store(path) } {
             assert Store.get("s:kept")? == .Some("y") && Store.get("s:long")? == .Some("z")
-            for i in 0..SWEEP_EVERY { Store.set("s:sweep", "$i", 1)? }
+            for i in 0..hyper_sqlite.SWEEP_EVERY { Store.set("s:sweep", "$i", 1)? }
             std.sys.Clock.sleep(std.time.millis(5))
-            for i in 0..SWEEP_EVERY { Store.set("s:sweep2", "$i", 0)? }
+            for i in 0..hyper_sqlite.SWEEP_EVERY { Store.set("s:sweep2", "$i", 0)? }
         }
         let db = bsqlite.Database.open(path)?
         defer bsqlite.Database.close(move db)
@@ -134,7 +134,7 @@ test "the SQLite store counts right from many tasks" {
         let dir = std.r#test.TempDir.with_prefix("hyper-store")?
         defer std.r#test.TempDir.close(move dir)?
         let path = dir.join("app.db")?
-        provide { Sqlite(path) } { check_parallel("s", 40)? }
+        provide { hyper_sqlite.Store(path) } { check_parallel("s", 40)? }
     }
 }
 
@@ -152,7 +152,7 @@ test "the Redis store does what every store does" {
     provide { std.sys.Host } {
         let url = redis_url()
         if url.is_empty() { return }
-        provide { Redis(url) } { check_store("r${std.sys.Clock.wall().ns}")? }
+        provide { hyper_redis.Store(url) } { check_store("r${std.sys.Clock.wall().ns}")? }
     }
 }
 
@@ -160,13 +160,13 @@ test "the Redis store counts right from many tasks" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let url = redis_url()
         if url.is_empty() { return }
-        provide { Redis(url) } { check_parallel("p${std.sys.Clock.wall().ns}", 500)? }
+        provide { hyper_redis.Store(url) } { check_parallel("p${std.sys.Clock.wall().ns}", 500)? }
     }
 }
 
 test "a Redis server that is not there is an error at the start" {
     provide { std.sys.Host } {
-        let started = try { provide { Redis("redis://127.0.0.1:1/0") } { true } } catch { Unavailable { .. } => false }
+        let started = try { provide { hyper_redis.Store("redis://127.0.0.1:1/0") } { true } } catch { Unavailable { .. } => false }
         assert !started
     }
 }

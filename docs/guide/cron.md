@@ -5,19 +5,19 @@ description: Jobs that run at a time, in one of many processes
 
 # Cron
 
-`hyper.cron` runs jobs beside the server. With a shared [store](store.md), each tick runs in one process, also when ten processes have the same jobs.
+`hyper_cron` is [a package of its own](install.md#the-packages-beside-it) that runs jobs beside the server. With a shared [store](store.md), each tick runs in one process, also when ten processes have the same jobs.
 
-A layer of `hyper.cron.Jobs` says what the jobs are and what they do:
+A layer of `hyper_cron.Jobs` says what the jobs are and what they do:
 
 ```rust
-layer MyJobs: hyper.cron.Jobs needs { Db, Mail } {
-    fn list() -> Vec<hyper.cron.Job> {
+layer MyJobs: hyper_cron.Jobs needs { Db, Mail } {
+    fn list() -> Vec<hyper_cron.Job> {
         [
-            hyper.cron.Job { name: "report", schedule: "0 9 * * MON-FRI", zone: "Europe/Sofia" }
-            hyper.cron.Job { name: "clean", schedule: "@every 10m", max_run: "5m" }
+            hyper_cron.Job { name: "report", schedule: "0 9 * * MON-FRI", zone: "Europe/Sofia" }
+            hyper_cron.Job { name: "clean", schedule: "@every 10m", max_run: "5m" }
         ]
     }
-    fn run(name: str) fails { hyper.cron.Failed } {
+    fn run(name: str) fails { hyper_cron.Failed } {
         match name {
             "report" => Mail.send_report(),
             _ => Db.clean(),
@@ -28,13 +28,13 @@ layer MyJobs: hyper.cron.Jobs needs { Db, Mail } {
 
 A service that a job needs must be a `shareable service`, because jobs run on several threads.
 
-`hyper.cron.run` waits for the ticks, in a task beside the server:
+`hyper_cron.run` waits for the ticks, in a task beside the server:
 
 ```rust
-provide { std.sys.Host, std.Log.Null, std.tasks.PoolTasks, hyper.store.Sqlite("app.db"), DbLive, MailLive, MyJobs, TodosInMemory, Todos.App } {
-    let plans = hyper.cron.plans(hyper.cron.Jobs.list())?
+provide { std.sys.Host, std.Log.Null, std.tasks.PoolTasks, hyper_sqlite.Store("app.db"), DbLive, MailLive, MyJobs, TodosInMemory, Todos.App } {
+    let plans = hyper_cron.plans(hyper_cron.Jobs.list())?
     scope {
-        let jobs = fork { hyper.cron.run(plans) }
+        let jobs = fork { hyper_cron.run(plans) }
         defer std.tasks.Task.cancel(move jobs)
         hyper.serve(8080)?
     }
@@ -51,7 +51,7 @@ A wrong job stops the start with `hyper.BadConfig`: a schedule that does not par
 | `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly` | At the start of each |
 | `@every 30s` | Also `500ms`, `5m`, `1h` and `1d`. The ticks count from 1970, so all processes have the same ones |
 
-`zone` is the time zone of the schedule, `UTC` when you leave it out. The zones come from `/usr/share/zoneinfo`. Give `plans` another folder when they are elsewhere, such as `hyper.cron.plans(jobs, "/etc/zoneinfo")` on NixOS.
+`zone` is the time zone of the schedule, `UTC` when you leave it out. The zones come from `/usr/share/zoneinfo`. Give `plans` another folder when they are elsewhere, such as `hyper_cron.plans(jobs, "/etc/zoneinfo")` on NixOS.
 
 When the clock skips an hour, a job at a time in that hour runs right after it. When an hour comes twice, the job runs once. A job that repeats, such as `*/30 * * * *`, keeps its pace.
 
@@ -62,7 +62,7 @@ When the clock skips an hour, a job at a time in that hour runs right after it. 
 - **A process that dies.** Its job counts as running for `max_run` (1 hour), and then the next tick runs. Set it longer than the slowest run, or two runs can overlap.
 - **A failure** goes to the log with its reason, and the next tick runs as usual.
 - **A late tick.** A tick that starts more than 10 minutes late, for example after the machine slept, is left out.
-- **By hand.** `hyper.cron.trigger(plan)` runs a job now, unless it runs already, and says how it ended.
+- **By hand.** `hyper_cron.trigger(plan)` runs a job now, unless it runs already, and says how it ended.
 
 When the store is down, no job runs, and the log says so. A job that is left out can run at the next tick, and one that ran in every process cannot be taken back.
 

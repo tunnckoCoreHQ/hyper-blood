@@ -1,0 +1,11 @@
+/// `hyper_cron`: jobs that run at a time, in one of many processes. A package of its own, so that an app without jobs does not approve the packages for schedules and time zones.
+Package {
+    name: "hyper_cron"
+    version: "0.1.0"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "hyper", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "schedule", source: .Blood, caps: [.Clock] }
+        Dep { name: "time", source: .Blood, caps: [.Fs] }
+    ]
+}
