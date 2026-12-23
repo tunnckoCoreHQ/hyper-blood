@@ -28,6 +28,9 @@ pub struct Ctx {
     pub ip_header: str = "",
     /// Whether the answer gets the safe headers. [[PlainHeaders]] turns them off.
     pub safe_headers: bool = true,
+    /// What [[Ctx.subscribe]] asked for, and what keeps the answer open.
+    pub topics: Vec<str> = [],
+    pub live: Live = .None,
 }
 
 pub fn Ctx.new(move req: http.Request) -> Ctx { Ctx { req } }

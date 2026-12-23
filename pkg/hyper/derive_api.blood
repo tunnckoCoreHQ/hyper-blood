@@ -5,7 +5,7 @@ namespace hyper
 priv const AP_METHODS: [str; 8] = ["get", "post", "put", "patch", "delete", "head", "options", "query"]
 priv const AP_METHOD_NAMES: [str; 8] = ["Get", "Post", "Put", "Patch", "Delete", "Head", "Options", "Query"]
 priv const AP_BINDS: [str; 7] = ["query_params", "query_struct", "headers", "cookies", "body", "form", "raw_body"]
-priv const AP_ROUTE_KEYS: [str; 12] = ["path", "status", "summary", "description", "tags", "auth", "public", "scopes", "deprecated", "tool", "hidden", "max_body"]
+priv const AP_ROUTE_KEYS: [str; 13] = ["path", "status", "summary", "description", "tags", "auth", "public", "scopes", "deprecated", "tool", "hidden", "max_body", "stream"]
 priv const AP_API_KEYS: [str; 7] = ["prefix", "title", "version", "description", "tags", "auth", "scopes"]
 priv const AP_TAKEN: [str; 4] = ["spec", "extend", "register", "dispatch"]
 priv const AP_EXTEND: u64 = 0
@@ -250,7 +250,7 @@ priv fn ap_op(s: std.meta.Schema, op: std.meta.OpSig, header: Vec<std.meta.AttrA
         description: std.meta.attr_str(args, "description", doc[first..].trim().clone())?,
         tags: std.meta.attr_str(args, "tags", std.meta.attr_str(header, "tags", "")?)?,
         auth, scopes: if public { "" } else { scopes },
-        flags: (if std.meta.attr_bool(args, "deprecated")? { 1 } else { 0 }) | (if std.meta.attr_bool(args, "tool")? { 2 } else { 0 }) | (if std.meta.attr_bool(args, "hidden")? { 4 } else { 0 }),
+        flags: (if std.meta.attr_bool(args, "deprecated")? { 1 } else { 0 }) | (if std.meta.attr_bool(args, "tool")? { 2 } else { 0 }) | (if std.meta.attr_bool(args, "hidden")? { 4 } else { 0 }) | (if std.meta.attr_bool(args, "stream")? { 8 } else { 0 }),
         max_body: std.meta.attr_int(args, "max_body", 0)?.to_u64(),
         meta: pairs, params, ret: op.sig.return_type, ret_inner, reply, answers, errors,
     }
@@ -384,7 +384,8 @@ priv fn ap_register(mut b: std.meta.Builder, t: ApTypes, plan: ApPlan) -> std.me
         let method = std.meta.enum_unit(mut b, t.method, op.method)
         let reads: bool = op.params.any { p => p.from is .Json | .Form | .Raw | .Request | .Context }
         let (path, body, max) = (ap_str(mut b, op.path), std.meta.bool_lit(mut b, reads), std.meta.u64_lit(mut b, op.max_body))
-        steps.push(quote { hyper.internal.register(mut $r, http.internal.join_path($prefix, $own), $owner, $index, $method, $path, $body, $max)? })
+        let stream = std.meta.bool_lit(mut b, op.flags & 8 != 0)
+        steps.push(quote { hyper.internal.register(mut $r, http.internal.join_path($prefix, $own), $owner, $index, $method, $path, $body, $max, $stream)? })
     }
     std.meta.block_stmts(mut b, steps)
 }

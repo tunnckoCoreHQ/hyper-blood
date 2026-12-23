@@ -27,7 +27,7 @@ namespace hyper
 /// On the service: `prefix`, `title`, `version`, `description`, `tags`, `auth` and `scopes`. The last three hold for each operation.
 pub trait api {}
 /// A route. Keys: `path`, `status`, `summary`, `description`, `tags: "a, b"`, `auth: true`, `public: true`,
-/// `scopes: "a b"`, `deprecated: true`, `tool: true`, `hidden: true` and `max_body` in bytes.
+/// `scopes: "a b"`, `deprecated: true`, `tool: true`, `hidden: true`, `stream: true` for an answer that stays open, and `max_body` in bytes.
 pub trait get {}
 /// See [[get]].
 pub trait post {}
@@ -84,7 +84,7 @@ pub fn hyper.internal.endpoint(
         route: route_id(api_path, index), api: api_name.clone(), name: name.clone(), method,
         path: http.internal.join_path(prefix, path), status, summary: summary.clone(), description: description.clone(),
         tags: hyper.internal.words(tags, ","), auth, scopes: hyper.internal.words(scopes, " "),
-        deprecated: flags & 1 != 0, tool: flags & 2 != 0, hidden: flags & 4 != 0,
+        deprecated: flags & 1 != 0, tool: flags & 2 != 0, hidden: flags & 4 != 0, stream: flags & 8 != 0,
     }
 }
 
@@ -146,9 +146,9 @@ pub fn hyper.internal.set_info(mut s: Spec, title: str, version: str, descriptio
 }
 pub fn hyper.internal.app_spec() -> Spec needs { App } { App.spec() }
 
-pub fn hyper.internal.register(mut b: http.RouterBuilder, prefix: str, api_path: str, index: u32, method: http.Method, path: str, reads_body: bool, max_body: u64) fails { http.RouteConflict } {
+pub fn hyper.internal.register(mut b: http.RouterBuilder, prefix: str, api_path: str, index: u32, method: http.Method, path: str, reads_body: bool, max_body: u64, stream: bool = false) fails { http.RouteConflict } {
     let _ = http.internal.register_leaf(
-        mut b, method, http.internal.join_path(prefix, path), route_id(api_path, index), .Reply, .Strict,
+        mut b, method, http.internal.join_path(prefix, path), route_id(api_path, index), if stream { .Sse } else { .Reply }, .Strict,
         if max_body == 0 { .None } else { .Some(max_body) }, if reads_body { .Buffer {} } else { .Discard },
     )?
 }

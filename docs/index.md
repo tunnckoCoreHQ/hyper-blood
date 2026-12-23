@@ -17,6 +17,7 @@ Blood is a pre-alpha language and its cryptography is unaudited, so do not use t
 - [Typed clients](guide/clients.md): a client in TypeScript, Python, Go, Rust and Blood
 - [Typed clients](guide/clients.md): a client in TypeScript and Python
 - [Run a server](guide/server.md): the address, the limits, a clean stop, and what every answer carries
+- [Events and streams](guide/live.md): server-sent events, and a body that is made while it is sent
 - [Store](guide/store.md): what plugins keep between requests
 - [Rate limit](guide/rate-limit.md): how many requests a caller sends
 - [Idempotency](guide/idempotency.md): a retry that runs once

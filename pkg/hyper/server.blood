@@ -53,12 +53,36 @@ priv fn sv_stopped(signals: std.sys.SignalWatcher) -> bool needs { std.sys.Signa
 }
 
 priv fn sv_unix(options: Serve, signals: std.sys.SignalWatcher) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Unix, std.sys.Fs } fails { std.sys.IoError, http.RouteConflict } {
-    let (server, handle) = http.BoundServer.bind_unix(options.unix, http.ServerConfig {
-        config: sv_config(options), max_conns: options.max_conns, drain_ms: options.drain_ms,
-    })?
-    handle.release()
-    defer std.sys.Fs.remove(options.unix) ?? ()
-    provide { Http, http.Exchange.FromApp, http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
-        server.run_unix_on_signals(signals)?
+    provide { Http, http.Exchange.FromApp, http.SseHub.None } { sv_bound(options, signals)? }
+}
+
+/// [[run]] for an app with answers that stay open: [[events]] and [[chunks]]. It also needs the hub
+/// that passes on the events, and the [[Source]] of the bodies:
+///
+///     provide { std.sys.Host, http.SseHub.Memory(http.SseHubConfig {}), hyper.Source.None, NewsLive, News.App } {
+///         hyper.run_live(hyper.Serve { port: 3000 })?
+///     }
+pub fn run_live(options: Serve) needs { App, Source, http.SseHub, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Unix, std.sys.Fs } fails { std.sys.IoError, http.RouteConflict } {
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer signals.close() ?? ()
+    provide { HttpLive } { sv_bound(options, signals)? }
+}
+
+priv fn sv_bound(options: Serve, signals: std.sys.SignalWatcher) needs { http.Exchange, http.SseHub, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Unix, std.sys.Fs } fails { std.sys.IoError, http.RouteConflict } {
+    let config = http.ServerConfig {
+        addr: if options.public { http.ANY_ADDR } else { http.LOOPBACK }, port: options.port,
+        config: sv_config(options), max_conns: options.max_conns, tick_ms: .Some(SV_TICK_MS), drain_ms: options.drain_ms,
+    }
+    provide { http.Ticker.None, http.WorkerLane.None, http.PipeLane.None } {
+        if options.unix.is_empty() {
+            let (server, handle) = http.BoundServer.bind(move config)?
+            handle.release()
+            server.run_on_signals(signals)?
+        } else {
+            let (server, handle) = http.BoundServer.bind_unix(options.unix, move config)?
+            handle.release()
+            defer std.sys.Fs.remove(options.unix) ?? ()
+            server.run_unix_on_signals(signals)?
+        }
     }
 }
