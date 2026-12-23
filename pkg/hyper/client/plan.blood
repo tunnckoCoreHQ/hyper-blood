@@ -8,6 +8,12 @@ pub struct Style {
     args: str = "camelCase",
     methods: str = "camelCase",
     values: str = "PascalCase",
+    /// When it is set, the failures are names of their own, and these are taken among them.
+    failures_apart: str = "",
+    /// Whether every operation is one name with that of its API, such as `items_get`.
+    joined: bool = false,
+    /// What the name of a failure starts with, where it is not `failure` at the end.
+    failure_first: str = "",
     /// What the name of a failure ends with.
     failure: str = "Error",
     /// The words of the language. A name that is one of them gets a `_`.
@@ -20,6 +26,8 @@ pub struct Style {
     fields_taken: str = "",
     /// The names of the members of the client and of a group of operations.
     methods_taken: str = "",
+    /// Whether the values of an enum are names of the whole file, so they need the name of the enum.
+    flat: bool = false,
     /// Whether `id` and `url` are written `ID` and `URL`.
     initialisms: bool = false,
 }
@@ -59,7 +67,8 @@ priv struct PlanGroup { id: str, type_id: str, name: str, ops: Vec<PlanOp> }
 priv enum Place { Path, Query, Header, Cookie, Body }
 
 /// `ty` is never a `Maybe`: `optional` says that the argument can be left out.
-priv struct PlanArg { id: str, wire: str, place: Place, ty: hyper.Type, optional: bool, doc: str }
+/// `field` is its name in a struct of options.
+priv struct PlanArg { id: str, field: str, wire: str, place: Place, ty: hyper.Type, optional: bool, doc: str }
 
 /// `/items/{id}` is the text `/items/` and the argument `id`.
 priv enum Part { Text { text: str }, Arg { id: str, rest: bool } }
@@ -269,6 +278,7 @@ priv fn plan_parts(path: str, args: Vec<PlanArg>) -> Vec<Part> {
 
 priv fn plan_op(e: hyper.Endpoint, spec: hyper.Spec, style: Style, mut names: Names, mut types: Names, failures: Vec<PlanFailure>) -> PlanOp {
     let ids = Names.new(style.args_taken)
+    let fields = Names.new(style.fields_taken)
     let need: Vec<PlanArg> = []
     let may: Vec<PlanArg> = []
     for p in e.params {
@@ -276,12 +286,12 @@ priv fn plan_op(e: hyper.Endpoint, spec: hyper.Spec, style: Style, mut names: Na
         let ty = settle(p.ty, spec.defs)
         // A capture in the path has the name of the parameter in Blood.
         let wire = if place is .Path { p.name.clone() } else { p.wire.clone() }
-        let arg = PlanArg { id: ids.give(p.name, style.args, style), wire, place, ty: ty.clone(), optional: !p.required, doc: describe(p.doc, p.rules, ty, p.default_json) }
+        let arg = PlanArg { id: ids.give(p.name, style.args, style), field: fields.give(p.name, style.fields, style), wire, place, ty: ty.clone(), optional: !p.required, doc: describe(p.doc, p.rules, ty, p.default_json) }
         if p.required { need.push(arg) } else { may.push(arg) }
     }
     if !e.body.media.is_empty() {
         need.push(PlanArg {
-            id: ids.give("body", style.args, style), wire: "body", place: .Body, ty: inside(e.body.ty, spec.defs), optional: false, doc: "",
+            id: ids.give("body", style.args, style), field: fields.give("body", style.fields, style), wire: "body", place: .Body, ty: inside(e.body.ty, spec.defs), optional: false, doc: "",
         })
     }
     for a in may { need.push(a.clone()) }
@@ -294,7 +304,7 @@ priv fn plan_op(e: hyper.Endpoint, spec: hyper.Spec, style: Style, mut names: Na
             }
         }
     }
-    let id = names.give(e.name, style.methods, style)
+    let id = names.give(if style.joined { "${e.api}_${e.name}" } else { e.name.clone() }, style.methods, style)
     // The answer to HEAD has no body, so only a whole response is left of it.
     let empty: bool = e.method is .Head && e.reply.media != "*/*"
     PlanOp {
@@ -324,7 +334,7 @@ priv fn plan(spec: hyper.Spec, options: Options, style: Style) -> Plan {
             .Object { fields, .. } => .Object { fields: plan_fields(fields, spec.defs, style, "") },
             .Choice { variants } => {
                 let ids = Names.new("")
-                .Choice { values: [PlanValue { id: ids.give(v.name, style.values, style), wire: v.name.clone(), doc: v.doc.trim().clone() } for v in variants] }
+                .Choice { values: [PlanValue { id: if style.flat { names.give("${d.name}_${v.name}", style.types, style) } else { ids.give(v.name, style.values, style) }, wire: v.name.clone(), doc: v.doc.trim().clone() } for v in variants] }
             },
             .Union { tag, variants } => {
                 let ids = Names.new("")
@@ -343,23 +353,26 @@ priv fn plan(spec: hyper.Spec, options: Options, style: Style) -> Plan {
     }
 
     let failures: Vec<PlanFailure> = []
+    let apart: bool = !style.failures_apart.is_empty()
+    let codes = Names.new(style.failures_apart)
     for e in shown {
         for f in e.failures {
             if failures.any({ x => x.code == f.code }) { continue }
-            failures.push(PlanFailure { id: names.give("${f.code}_${style.failure}", style.types, style), code: f.code.clone(), message: f.message.clone(), fix: f.fix.clone() })
+            failures.push(PlanFailure { id: if apart { codes.give(f.code, style.types, style) } else { names.give("${style.failure_first}_${f.code}_${style.failure}", style.types, style) }, code: f.code.clone(), message: f.message.clone(), fix: f.fix.clone() })
         }
     }
     for (code, message) in COMMON {
         if failures.any({ x => x.code == code }) { continue }
-        failures.push(PlanFailure { id: names.give("${code}_${style.failure}", style.types, style), code: code.clone(), message: message.clone(), fix: "" })
+        failures.push(PlanFailure { id: if apart { codes.give(code, style.types, style) } else { names.give("${style.failure_first}_${code}_${style.failure}", style.types, style) }, code: code.clone(), message: message.clone(), fix: "" })
     }
 
     let groups: Vec<PlanGroup> = []
     let group_ids = Names.new(style.methods_taken)
+    let ids = Names.new(style.methods_taken)
     for e in shown {
         if groups.any({ g => g.name == e.api }) { continue }
         let type_id = names.give("${e.api}_api", style.types, style)
-        let ids = Names.new(style.methods_taken)
+        if !style.joined { ids = Names.new(style.methods_taken) }
         let ops: Vec<PlanOp> = []
         for x in shown {
             if x.api == e.api { ops.push(plan_op(x, spec, style, mut ids, mut names, failures)) }

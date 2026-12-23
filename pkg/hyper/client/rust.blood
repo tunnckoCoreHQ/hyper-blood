@@ -1,0 +1,549 @@
+/// The Rust client: a crate over `serde` and `ureq`.
+namespace hyper.client
+
+priv const RUST_RESERVED: str = "as async await break const continue crate dyn else enum extern false fn for gen if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while abstract become box do final macro override priv try typeof unsized virtual yield"
+priv const RUST_TYPES: str = "ApiError Auth BTreeMap BaseError Box Call Client Code Deserialize Error Issue None Ok Err Option Options Problem Result Serialize Some String Transport Ureq Value Vec Request Response Duration"
+
+priv const RUST_RUNTIME: str = r#"
+/// One broken rule in the input.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Issue {
+    pub path: String,
+    pub code: String,
+    pub message: String,
+}
+
+/// A failure that the server answers with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApiError {
+    pub status: u16,
+    pub code: Code,
+    pub message: String,
+    /// What the caller can do about it.
+    pub fix: Option<String>,
+    pub issues: Vec<Issue>,
+    pub body: Vec<u8>,
+}
+
+/// What stops a transport.
+pub type BaseError = Box<dyn std::error::Error + Send + Sync>;
+
+#[derive(Debug)]
+pub enum Error {
+    /// The server refused the request.
+    Api(Box<ApiError>),
+    /// There is no answer.
+    Transport(BaseError),
+    /// An argument can't be sent. Nothing left the client.
+    Argument(String),
+    /// The answer is not what the spec says.
+    Response { status: u16, reason: String },
+}
+
+impl Error {
+    /// The code of the failure, when the server answered with one.
+    pub fn code(&self) -> Option<&Code> {
+        match self {
+            Error::Api(error) => Some(&error.code),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Api(error) => write!(f, "{} ({})", error.message, error.status),
+            Error::Transport(error) => write!(f, "{error}"),
+            Error::Argument(reason) => write!(f, "{reason}"),
+            Error::Response { status, reason } => write!(f, "the answer ({status}) is not what the spec says: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Transport(error) => Some(error.as_ref()),
+            _ => None,
+        }
+    }
+}
+
+/// The credentials of the caller. Those that are set go with every request.
+#[derive(Clone, Default)]
+pub struct Auth {
+    pub bearer: Option<String>,
+    /// The name and the password.
+    pub basic: Option<(String, String)>,
+    /// The header and the key, such as `X-API-Key`.
+    pub api_key: Option<(String, String)>,
+    pub cookies: BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for Auth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Auth(..)")
+    }
+}
+
+/// Sends a request. Implement it for tests, or for another HTTP library.
+pub trait Transport {
+    fn send(&self, request: http::Request<Vec<u8>>) -> Result<http::Response<Vec<u8>>, BaseError>;
+}
+
+/// The transport over `ureq`. It follows no redirect, so the credentials never reach another host.
+pub struct Ureq(ureq::Agent);
+
+impl Ureq {
+    /// `timeout` holds for a whole request.
+    pub fn new(timeout: Option<Duration>) -> Self {
+        let config = ureq::Agent::config_builder()
+            .timeout_global(timeout)
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .max_redirects_will_error(false)
+            .allow_non_standard_methods(true)
+            .build();
+        Self(config.into())
+    }
+}
+
+impl Default for Ureq {
+    fn default() -> Self {
+        Self::new(Some(Duration::from_secs(30)))
+    }
+}
+
+impl Transport for Ureq {
+    fn send(&self, request: http::Request<Vec<u8>>) -> Result<http::Response<Vec<u8>>, BaseError> {
+        let response = if request.body().is_empty() && !request.headers().contains_key("content-type") {
+            self.0.run(request.map(|_| ()))?
+        } else {
+            self.0.run(request)?
+        };
+        let (parts, mut body) = response.into_parts();
+        let body = body.with_config().limit(u64::MAX).read_to_vec()?;
+        Ok(http::Response::from_parts(parts, body))
+    }
+}
+
+struct Call {
+    method: &'static str,
+    path: String,
+    query: Vec<(&'static str, String)>,
+    headers: Vec<(&'static str, String)>,
+    cookies: Vec<(&'static str, String)>,
+    body: Vec<u8>,
+    media: Option<&'static str>,
+}
+
+impl Call {
+    fn new(method: &'static str) -> Self {
+        Self { method, path: String::new(), query: Vec::new(), headers: Vec::new(), cookies: Vec::new(), body: Vec::new(), media: None }
+    }
+
+    /// Adds one segment of the path. A URL drops `.` and `..`, so they would reach another operation.
+    fn segment<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Error> {
+        let text = text(value)?.unwrap_or_default();
+        if matches!(text.as_str(), "" | "." | "..") {
+            return Err(Error::Argument(format!("a path parameter can't be {text:?}")));
+        }
+        escape(&mut self.path, &text);
+        Ok(())
+    }
+
+    /// Adds the rest of the path, which keeps its slashes.
+    #[allow(dead_code)]
+    fn rest(&mut self, value: &str) -> Result<(), Error> {
+        for (i, part) in value.split('/').enumerate() {
+            if i > 0 {
+                self.path.push('/');
+            }
+            self.segment(part)?;
+        }
+        Ok(())
+    }
+}
+
+/// Adds a value under its name, unless it is `None`.
+fn add<T: Serialize + ?Sized>(to: &mut Vec<(&'static str, String)>, name: &'static str, value: &T) -> Result<(), Error> {
+    if let Some(text) = text(value)? {
+        to.push((name, text));
+    }
+    Ok(())
+}
+
+/// A value outside JSON: a string stays as it is.
+fn text<T: Serialize + ?Sized>(value: &T) -> Result<Option<String>, Error> {
+    match serde_json::to_value(value).map_err(argument)? {
+        Value::Null => Ok(None),
+        Value::String(text) => Ok(Some(text)),
+        other => Ok(Some(other.to_string())),
+    }
+}
+
+fn argument(error: serde_json::Error) -> Error {
+    Error::Argument(error.to_string())
+}
+
+fn escape(out: &mut String, text: &str) {
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+}
+
+fn pairs(pairs: &[(&'static str, String)]) -> String {
+    let mut out = String::new();
+    for (name, value) in pairs {
+        if !out.is_empty() {
+            out.push('&');
+        }
+        escape(&mut out, name);
+        out.push('=');
+        escape(&mut out, value);
+    }
+    out
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let word = chunk.iter().fold(0u32, |word, byte| word << 8 | u32::from(*byte)) << (8 * (3 - chunk.len()));
+        for i in 0..4 {
+            let digit = DIGITS[(word >> (18 - 6 * i) & 63) as usize];
+            out.push(if i <= chunk.len() { char::from(digit) } else { '=' });
+        }
+    }
+    out
+}
+
+impl Client {
+    fn send(&self, call: Call) -> Result<http::Response<Vec<u8>>, Error> {
+        let mut url = format!("{}{}", self.base_url.trim_end_matches('/'), call.path);
+        if !call.query.is_empty() {
+            url.push('?');
+            url.push_str(&pairs(&call.query));
+        }
+        let mut headers: Vec<(&str, String)> = self.headers.iter().map(|(name, value)| (name.as_str(), value.clone())).collect();
+        if let Some((name, password)) = &self.auth.basic {
+            headers.push(("Authorization", format!("Basic {}", base64(format!("{name}:{password}").as_bytes()))));
+        }
+        if let Some(token) = &self.auth.bearer {
+            headers.push(("Authorization", format!("Bearer {token}")));
+        }
+        if let Some((name, key)) = &self.auth.api_key {
+            headers.push((name, key.clone()));
+        }
+        if let Some(media) = call.media {
+            headers.push(("Content-Type", media.to_string()));
+        }
+        headers.extend(call.headers);
+        let mut cookies = self.auth.cookies.clone();
+        cookies.extend(call.cookies.into_iter().map(|(name, value)| (name.to_string(), value)));
+        for (name, value) in &cookies {
+            if value.bytes().any(|byte| byte <= b' ' || b";,\"\\\x7f".contains(&byte)) {
+                return Err(Error::Argument(format!("the cookie {name} has a character that a cookie can't hold")));
+            }
+        }
+        if !cookies.is_empty() {
+            let all: Vec<String> = cookies.iter().map(|(name, value)| format!("{name}={value}")).collect();
+            headers.push(("Cookie", all.join("; ")));
+        }
+
+        let mut request = http::Request::builder().method(call.method).uri(url).body(call.body).map_err(|error| Error::Argument(error.to_string()))?;
+        for (name, value) in headers {
+            let name = http::HeaderName::try_from(name).map_err(|error| Error::Argument(error.to_string()))?;
+            let value = http::HeaderValue::try_from(value).map_err(|error| Error::Argument(error.to_string()))?;
+            request.headers_mut().insert(name, value);
+        }
+        let response = self.transport.send(request).map_err(Error::Transport)?;
+        if (200..400).contains(&response.status().as_u16()) {
+            return Ok(response);
+        }
+        Err(Error::Api(Box::new(failure(response))))
+    }
+
+    #[allow(dead_code)]
+    fn json<T: serde::de::DeserializeOwned>(&self, call: Call) -> Result<T, Error> {
+        let response = self.send(call)?;
+        let status = response.status().as_u16();
+        serde_json::from_slice(response.body()).map_err(|error| Error::Response { status, reason: error.to_string() })
+    }
+
+    #[allow(dead_code)]
+    fn text(&self, call: Call) -> Result<String, Error> {
+        let response = self.send(call)?;
+        let status = response.status().as_u16();
+        String::from_utf8(response.into_body()).map_err(|error| Error::Response { status, reason: error.to_string() })
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Problem {
+    title: String,
+    detail: String,
+    code: String,
+    fix: Option<String>,
+    issues: Vec<Issue>,
+}
+
+fn failure(response: http::Response<Vec<u8>>) -> ApiError {
+    let status = response.status().as_u16();
+    let body = response.into_body();
+    // The body of an error page is not JSON. The status still says what happened.
+    let problem: Problem = serde_json::from_slice(&body).unwrap_or_default();
+    let message = [problem.detail, problem.title].into_iter().find(|text| !text.is_empty()).unwrap_or_else(|| format!("HTTP {status}"));
+    let code = Code::from_name(if problem.code.is_empty() { "unknown" } else { &problem.code });
+    ApiError { status, code, message, fix: problem.fix, issues: problem.issues, body }
+}
+"#
+
+priv fn rust_type(p: Plan, ty: hyper.Type) -> str {
+    match ty {
+        .Any => "Value",
+        .Nothing => "()",
+        .Bool => "bool",
+        .Int { bits, signed } => "${if signed { "i" } else { "u" }}$bits",
+        .Float { bits } => "f$bits",
+        .Text => "String",
+        .Bytes => "Vec<u8>",
+        .List { item } => "Vec<${rust_type(p, std.Box.get(item))}>",
+        .Dict { value } => "BTreeMap<String, ${rust_type(p, std.Box.get(value))}>",
+        .Maybe { inner } => "Option<${rust_type(p, std.Box.get(inner))}>",
+        .Ref { name } => p.type_id(name),
+    }
+}
+
+/// How an argument is borrowed.
+priv fn rust_arg(p: Plan, ty: hyper.Type) -> str {
+    match ty {
+        .Bool | .Int { .. } | .Float { .. } => rust_type(p, ty),
+        .Text => "&str",
+        .Bytes => "&[u8]",
+        .List { item } => "&[${rust_type(p, std.Box.get(item))}]",
+        .Ref { name } => if p.is_text(ty) { p.type_id(name) } else { "&${p.type_id(name)}" },
+        _ => "&${rust_type(p, ty)}",
+    }
+}
+
+/// The argument as a reference, for a function that takes any `Serialize`.
+priv fn rust_ref(p: Plan, a: PlanArg) -> str { if rust_arg(p, a.ty).starts_with("&") { a.id.clone() } else { "&${a.id}" } }
+
+priv fn rust_doc(mut c: Code, text: str) { if !text.trim().is_empty() { c.lines("/// ", "/// ", text) } }
+
+priv fn rust_fields(p: Plan, mut c: Code, fields: Vec<PlanField>, vis: str) {
+    for f in fields {
+        rust_doc(mut c, f.doc)
+        let attrs: Vec<str> = []
+        if f.id != f.wire { attrs.push("rename = ${lit(f.wire)}") }
+        if f.optional { attrs.push("default, skip_serializing_if = \"Option::is_none\"") }
+        if attrs.len() > 0 { c.line("#[serde(${std.text.join(attrs, ", ")})]") }
+        c.line("$vis${f.id}: ${if f.optional { "Option<${rust_type(p, f.ty)}>" } else { rust_type(p, f.ty) }},")
+    }
+}
+
+priv fn rust_declare(p: Plan, mut c: Code, t: PlanType) {
+    c.line("")
+    rust_doc(mut c, t.doc)
+    match t.shape {
+        .Object { fields } => {
+            c.line("#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]")
+            c.open("pub struct ${t.id} {")
+            rust_fields(p, mut c, fields, "pub ")
+        },
+        .Choice { values } => {
+            c.line("#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]")
+            c.open("pub enum ${t.id} {")
+            for v in values {
+                rust_doc(mut c, v.doc)
+                if v.id != v.wire { c.line("#[serde(rename = ${lit(v.wire)})]") }
+                c.line("${v.id},")
+            }
+        },
+        .Union { tag, variants } => {
+            c.line("#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]")
+            if !tag.is_empty() { c.line("#[serde(tag = ${lit(tag)})]") }
+            c.open("pub enum ${t.id} {")
+            for v in variants {
+                rust_doc(mut c, v.doc)
+                if v.id != v.wire { c.line("#[serde(rename = ${lit(v.wire)})]") }
+                if v.fields.len() == 0 { c.line("${v.id},") } else {
+                    c.open("${v.id} {")
+                    rust_fields(p, mut c, v.fields, "")
+                    c.close("},")
+                }
+            }
+        },
+    }
+    c.close("}")
+}
+
+priv fn rust_add(mut c: Code, to: str, wire: str, at: str, list: bool) {
+    if list {
+        c.open("for item in $at {")
+        c.line("add(&mut $to, ${lit(wire)}, item)?;")
+        c.close("}")
+    } else { c.line("add(&mut $to, ${lit(wire)}, $at)?;") }
+}
+
+priv fn rust_method(p: Plan, mut c: Code, op: PlanOp) {
+    let need = [a.clone() for a in op.args if !a.optional]
+    let may = [a.clone() for a in op.args if a.optional]
+    let docs: Vec<str> = [op.doc.clone()]
+    let args = ["- `${a.id}`: ${a.doc.replace("\n", " ")}" for a in need if !a.doc.is_empty()]
+    if args.len() > 0 { docs.push(std.text.join(args, "\n")) }
+    if op.failures.len() > 0 { docs.push("# Errors\n\n${std.text.join(["- [`Code::${f.id}`]: ${f.message.replace("\n", " ")}" for f in op.failures], "\n")}") }
+    c.line("")
+    rust_doc(mut c, std.text.join(docs, "\n\n"))
+    if op.deprecated { c.line("#[deprecated]") }
+
+    let params: Vec<str> = ["&self"]
+    for a in need { params.push("${a.id}: ${rust_arg(p, a.ty)}") }
+    if may.len() > 0 { params.push("options: &${op.type_id}") }
+    let result = if op.reply == "*/*" { "http::Response<Vec<u8>>" } else { rust_type(p, op.reply_ty) }
+    c.open("pub fn ${op.id}(${std.text.join(params, ", ")}) -> Result<$result, Error> {")
+    c.line("let mut call = Call::new(${lit(op.method)});")
+    for part in op.parts {
+        match part {
+            .Text { text } => c.line("call.path.push_str(${lit(text)});"),
+            .Arg { id, rest } => for a in need {
+                if a.id == id { c.line(if rest { "call.rest($id)?;" } else { "call.segment(${rust_ref(p, a)})?;" }) }
+            },
+        }
+    }
+    for a in op.args {
+        let list: bool = a.ty is .List { .. }
+        let at = if a.optional { if list { "options.${a.field}.iter().flatten()" } else { "&options.${a.field}" } } else { rust_ref(p, a) }
+        match a.place {
+            .Query => rust_add(mut c, "call.query", a.wire, at, list),
+            .Header => rust_add(mut c, "call.headers", a.wire, at, list),
+            .Cookie => rust_add(mut c, "call.cookies", a.wire, at, list),
+            .Path => (),
+            .Body => {
+                match op.body {
+                    "application/json" => c.line("call.body = serde_json::to_vec(${rust_ref(p, a)}).map_err(argument)?;"),
+                    "application/x-www-form-urlencoded" => {
+                        c.line("let mut form = Vec::new();")
+                        if a.ty is .Ref { name } && p.shape_of(name) is .Some(s) && s is .Object { fields } {
+                            for f in fields {
+                                let many: bool = f.ty is .List { .. }
+                                rust_add(mut c, "form", f.wire, if many && f.optional { "${a.id}.${f.id}.iter().flatten()" } else { "&${a.id}.${f.id}" }, many)
+                            }
+                        }
+                        c.line("call.body = pairs(&form).into_bytes();")
+                    },
+                    _ => c.line("call.body = ${a.id}.to_vec();"),
+                }
+                c.line("call.media = Some(${lit(op.body)});")
+            },
+        }
+    }
+    c.line(match op.reply {
+        "" => "self.client.send(call).map(|_| ())",
+        "*/*" => "self.client.send(call)",
+        "text/plain" => "self.client.text(call)",
+        "application/octet-stream" => "self.client.send(call).map(http::Response::into_body)",
+        _ => "self.client.json(call)",
+    })
+    c.close("}")
+}
+
+/// A crate: `Cargo.toml` and `src/lib.rs`.
+pub fn rust(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
+    let p = plan(spec, options, Style {
+        fields: "snake_case", args: "snake_case", methods: "snake_case", reserved: RUST_RESERVED, types_taken: RUST_TYPES,
+        args_taken: "call options item form text pairs escape argument add failure base64", failure: "", failures_apart: "Unknown",
+    })
+    let c = Code {}
+    c.lines("//! ", "//! ", std.text.join([x.clone() for x in [p.banner(), p.description.clone()] if !x.is_empty()], "\n\n"))
+    c.line("")
+    c.line("use std::collections::BTreeMap;")
+    c.line("use std::time::Duration;")
+    c.line("")
+    c.line("use serde::{Deserialize, Serialize};")
+    c.line("use serde_json::Value;")
+    c.line("")
+    c.line("/// The stable name of a failure.")
+    c.line("#[derive(Debug, Clone, PartialEq, Eq)]")
+    c.line("#[non_exhaustive]")
+    c.open("pub enum Code {")
+    for f in p.failures {
+        rust_doc(mut c, std.text.join([x.clone() for x in [f.message.clone(), f.fix.clone()] if !x.is_empty()], " "))
+        c.line("${f.id},")
+    }
+    c.line("/// A code that the spec does not name.")
+    c.line("Unknown(String),")
+    c.close("}")
+    c.line("")
+    c.open("impl Code {")
+    c.open("fn from_name(name: &str) -> Self {")
+    c.open("match name {")
+    for f in p.failures { c.line("${lit(f.code)} => Self::${f.id},") }
+    c.line("_ => Self::Unknown(name.to_string()),")
+    c.close("}")
+    c.close("}")
+    c.close("}")
+    for t in p.types { rust_declare(p, mut c, t) }
+    c.block(RUST_RUNTIME)
+
+    c.line("")
+    c.line("/// Every operation of ${p.title}, grouped by API.")
+    c.open("pub struct Client {")
+    c.line("pub base_url: String,")
+    c.line("pub auth: Auth,")
+    c.line("/// Sent with every request.")
+    c.line("pub headers: Vec<(String, String)>,")
+    c.line("pub transport: Box<dyn Transport + Send + Sync>,")
+    c.close("}")
+    c.line("")
+    c.open("impl Client {")
+    if !p.base_url.is_empty() {
+        c.line("/// The server that the client was made for.")
+        c.line("pub const BASE_URL: &'static str = ${lit(p.base_url)};")
+        c.line("")
+    }
+    c.line("/// A client over [`Ureq`] that gives up after 30 seconds.")
+    c.open("pub fn new(base_url: impl Into<String>, auth: Auth) -> Self {")
+    c.line("Self { base_url: base_url.into(), auth, headers: Vec::new(), transport: Box::new(Ureq::default()) }")
+    c.close("}")
+    for g in p.groups {
+        c.line("")
+        c.open("pub fn ${g.id}(&self) -> ${g.type_id}<'_> {")
+        c.line("${g.type_id} { client: self }")
+        c.close("}")
+    }
+    c.close("}")
+    for g in p.groups {
+        for op in g.ops {
+            if !op.args.any({ a => a.optional }) { continue }
+            c.line("")
+            c.line("/// What [`${g.type_id}::${op.id}`] takes and can be left out.")
+            c.line("#[derive(Debug, Clone, Default)]")
+            c.open("pub struct ${op.type_id} {")
+            for a in op.args {
+                if !a.optional { continue }
+                rust_doc(mut c, a.doc)
+                c.line("pub ${a.field}: Option<${rust_type(p, a.ty)}>,")
+            }
+            c.close("}")
+        }
+        c.line("")
+        c.line("/// The operations of ${g.name}.")
+        c.open("pub struct ${g.type_id}<'a> {")
+        c.line("client: &'a Client,")
+        c.close("}")
+        c.line("")
+        c.open("impl ${g.type_id}<'_> {")
+        for op in g.ops { rust_method(p, mut c, op) }
+        c.close("}")
+    }
+    let manifest = "[package]\nname = ${lit(p.package)}\nversion = ${lit(p.version)}\nedition = \"2024\"\n\n[dependencies]\nhttp = \"1\"\nserde = { version = \"1\", features = [\"derive\"] }\nserde_json = \"1\"\nureq = \"3\"\n"
+    [File { path: "Cargo.toml", text: manifest }, File { path: "src/lib.rs", text: c.text }]
+}

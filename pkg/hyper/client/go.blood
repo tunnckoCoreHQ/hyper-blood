@@ -1,0 +1,613 @@
+/// The Go client: one file over the standard library.
+namespace hyper.client
+
+priv const GO_RESERVED: str = "break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var any bool byte error false true nil string len cap make new append copy int uint float64 panic print println recover min max clear"
+priv const GO_TYPES: str = "Client Options Auth Error Issue Doer Ptr New"
+
+priv const GO_IMPORTS: str = r#"
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+"#
+
+priv const GO_RUNTIME: str = r#"
+// Issue is one broken rule in the input.
+type Issue struct {
+	Path    string `json:"path"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// Error is every failure that the server answers with. Compare it with
+// errors.Is and one of the Err variables, which match by Code.
+type Error struct {
+	Status int
+	// Code is the stable name of the failure, "unknown", or "invalid_response".
+	Code    string
+	Message string
+	// Fix is what the caller can do about it.
+	Fix    string
+	Issues []Issue
+	Body   []byte
+}
+
+func (e *Error) Error() string { return e.Code + ": " + e.Message }
+
+// Is reports whether target has the same Code.
+func (e *Error) Is(target error) bool {
+	other, ok := target.(*Error)
+	return ok && other.Code == e.Code
+}
+
+// Auth holds the credentials of the caller. Those that are set go with every request.
+type Auth struct {
+	Bearer   string
+	Username string
+	Password string
+	APIKey   string
+	// APIKeyHeader is X-API-Key when it is empty.
+	APIKeyHeader string
+	Cookies      map[string]string
+}
+
+// Doer sends a request. An *http.Client is one.
+type Doer interface {
+	Do(*http.Request) (*http.Response, error)
+}
+
+// Options configures a Client.
+type Options struct {
+	BaseURL string
+	Auth    Auth
+	// AuthFunc replaces Auth for credentials that change.
+	AuthFunc func(context.Context) (Auth, error)
+	Header   http.Header
+	// HTTP sends the requests. The default gives up after 30 seconds and follows
+	// no redirect, so the credentials never reach another host.
+	HTTP Doer
+}
+
+// Ptr returns a pointer to value, for an optional field.
+func Ptr[T any](value T) *T { return &value }
+
+type call struct {
+	method  string
+	path    string
+	query   url.Values
+	header  http.Header
+	cookies [][2]string
+	body    []byte
+	media   string
+	err     error
+}
+
+func newCall(method string) *call {
+	return &call{method: method, query: url.Values{}, header: http.Header{}}
+}
+
+func (c *call) fail(err error) {
+	if c.err == nil {
+		c.err = err
+	}
+}
+
+// text is a value outside JSON: a string stays as it is. It is false for a nil pointer.
+func (c *call) text(value any) (string, bool) {
+	data, err := json.Marshal(value)
+	if err != nil {
+		c.fail(err)
+		return "", false
+	}
+	if string(data) == "null" {
+		return "", false
+	}
+	if data[0] == '"' {
+		var out string
+		c.failIf(json.Unmarshal(data, &out))
+		return out, true
+	}
+	return string(data), true
+}
+
+func (c *call) failIf(err error) {
+	if err != nil {
+		c.fail(err)
+	}
+}
+
+func (c *call) addTo(to url.Values, name string, value any) {
+	if text, ok := c.text(value); ok {
+		to.Add(name, text)
+	}
+}
+
+func (c *call) addHeader(name string, value any) {
+	if text, ok := c.text(value); ok {
+		c.header.Set(name, text)
+	}
+}
+
+func (c *call) addCookie(name string, value any) {
+	if text, ok := c.text(value); ok {
+		c.cookies = append(c.cookies, [2]string{name, text})
+	}
+}
+
+// segment adds one segment of the path. A URL drops "." and "..", so they
+// would reach another operation.
+func (c *call) segment(value any) {
+	text, _ := c.text(value)
+	if text == "" || text == "." || text == ".." {
+		c.fail(fmt.Errorf("a path parameter can't be %q", text))
+	}
+	c.path += url.PathEscape(text)
+}
+
+// rest adds the rest of the path, which keeps its slashes.
+func (c *call) rest(value string) {
+	for i, part := range strings.Split(value, "/") {
+		if i > 0 {
+			c.path += "/"
+		}
+		c.segment(part)
+	}
+}
+
+func (c *call) json(value any) {
+	data, err := json.Marshal(value)
+	c.failIf(err)
+	c.body, c.media = data, "application/json"
+}
+
+func (c *Client) do(ctx context.Context, in *call) (*http.Response, error) {
+	if in.err != nil {
+		return nil, in.err
+	}
+	target := strings.TrimRight(c.options.BaseURL, "/") + in.path
+	if len(in.query) > 0 {
+		target += "?" + in.query.Encode()
+	}
+	var body io.Reader
+	if in.media != "" {
+		body = bytes.NewReader(in.body)
+	}
+	request, err := http.NewRequestWithContext(ctx, in.method, target, body)
+	if err != nil {
+		return nil, err
+	}
+
+	auth := c.options.Auth
+	if c.options.AuthFunc != nil {
+		if auth, err = c.options.AuthFunc(ctx); err != nil {
+			return nil, err
+		}
+	}
+	for name, values := range c.options.Header {
+		request.Header[http.CanonicalHeaderKey(name)] = append([]string(nil), values...)
+	}
+	if auth.Username != "" || auth.Password != "" {
+		pair := base64.StdEncoding.EncodeToString([]byte(auth.Username + ":" + auth.Password))
+		request.Header.Set("Authorization", "Basic "+pair)
+	}
+	if auth.Bearer != "" {
+		request.Header.Set("Authorization", "Bearer "+auth.Bearer)
+	}
+	if auth.APIKey != "" {
+		name := auth.APIKeyHeader
+		if name == "" {
+			name = "X-API-Key"
+		}
+		request.Header.Set(name, auth.APIKey)
+	}
+	if in.media != "" {
+		request.Header.Set("Content-Type", in.media)
+	}
+	for name, values := range in.header {
+		request.Header[name] = values
+	}
+	cookies := map[string]string{}
+	for name, value := range auth.Cookies {
+		cookies[name] = value
+	}
+	for _, pair := range in.cookies {
+		cookies[pair[0]] = pair[1]
+	}
+	pairs := make([]string, 0, len(cookies))
+	for name, value := range cookies {
+		if strings.ContainsFunc(value, func(r rune) bool { return r <= ' ' || strings.ContainsRune(";,\"\\\x7f", r) }) {
+			return nil, fmt.Errorf("the cookie %s has a character that a cookie can't hold", name)
+		}
+		pairs = append(pairs, name+"="+value)
+	}
+	if len(pairs) > 0 {
+		request.Header.Set("Cookie", strings.Join(pairs, "; "))
+	}
+
+	response, err := c.options.HTTP.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 400 {
+		return nil, failure(response)
+	}
+	return response, nil
+}
+
+func failure(response *http.Response) error {
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		return err
+	}
+	var problem struct {
+		Title, Detail, Code, Fix string
+		Issues                   []Issue
+	}
+	// The body of an error page is not JSON. The status still says what happened.
+	_ = json.Unmarshal(body, &problem)
+	out := &Error{Status: response.StatusCode, Code: problem.Code, Message: problem.Detail, Fix: problem.Fix, Issues: problem.Issues, Body: body}
+	if out.Code == "" {
+		out.Code = "unknown"
+	}
+	if out.Message == "" {
+		out.Message = problem.Title
+	}
+	if out.Message == "" {
+		out.Message = fmt.Sprintf("HTTP %d", out.Status)
+	}
+	return out
+}
+
+func (c *Client) bytes(ctx context.Context, in *call) ([]byte, int, error) {
+	response, err := c.do(ctx, in)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	return body, response.StatusCode, err
+}
+
+func read[T any](ctx context.Context, c *Client, in *call) (T, error) {
+	var out T
+	body, status, err := c.bytes(ctx, in)
+	if err != nil {
+		return out, err
+	}
+	if err := decode(body, &out); err != nil {
+		return out, &Error{Status: status, Code: "invalid_response", Message: err.Error(), Body: body}
+	}
+	return out, nil
+}
+
+// decode keeps every digit of a number that has no type of its own.
+func decode(data []byte, out any) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	return decoder.Decode(out)
+}
+
+// tagged is value as a JSON object that starts with the name of its variant.
+func tagged(key, name string, value any) ([]byte, error) {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	head, err := json.Marshal(map[string]string{key: name})
+	if err != nil || len(data) <= 2 {
+		return head, err
+	}
+	return append(append(head[:len(head)-1], ','), data[1:]...), nil
+}
+
+var errVariant = errors.New("a union needs exactly one variant")
+"#
+
+priv fn go_type(p: Plan, ty: hyper.Type) -> str {
+    match ty {
+        .Any | .Nothing => "any",
+        .Bool => "bool",
+        .Int { bits, signed } => "${if signed { "int" } else { "uint" }}$bits",
+        .Float { bits } => "float$bits",
+        .Text => "string",
+        .Bytes => "[]byte",
+        // Go writes []uint8 as base64, and the API has a list of numbers.
+        .List { item } => if std.Box.get(item) is .Int { bits: 8, signed: false } { "[]uint16" } else { "[]${go_type(p, std.Box.get(item))}" },
+        .Dict { value } => "map[string]${go_type(p, std.Box.get(value))}",
+        .Maybe { inner } => go_optional(p, std.Box.get(inner)),
+        .Ref { name } => p.type_id(name),
+    }
+}
+
+/// A type that has a `nil`.
+priv fn go_optional(p: Plan, ty: hyper.Type) -> str {
+    if ty is .List { .. } | .Dict { .. } | .Any | .Bytes { go_type(p, ty) } else { "*${go_type(p, ty)}" }
+}
+
+/// A `//` comment that starts with the name, as Go wants it.
+priv fn go_doc(mut c: Code, name: str, text: str) {
+    if text.trim().is_empty() { return }
+    c.lines("// ", "// ", if name.is_empty() { text.clone() } else { "$name: $text" })
+}
+
+priv fn go_struct(p: Plan, mut c: Code, id: str, doc: str, fields: Vec<PlanField>) {
+    c.line("")
+    go_doc(mut c, id, doc)
+    c.open("type $id struct {")
+    for f in fields {
+        go_doc(mut c, "", f.doc)
+        let tag = lit(if f.optional { "${f.wire},omitzero" } else { f.wire.clone() })
+        c.line("${f.id} ${if f.optional { go_optional(p, f.ty) } else { go_type(p, f.ty) }} `json:$tag`")
+    }
+    c.close("}")
+    // A nil list is null in JSON, and the server wants a list.
+    let lists = [f.clone() for f in fields if !f.optional && f.ty is .List { .. } | .Dict { .. }]
+    if lists.len() == 0 { return }
+    c.line("")
+    c.line("// MarshalJSON writes a nil list or map as an empty one.")
+    c.open("func (v $id) MarshalJSON() ([]byte, error) {")
+    c.line("type plain $id")
+    for f in lists { go_fill(p, mut c, "v.${f.id}", f.ty) }
+    c.line("return json.Marshal(plain(v))")
+    c.close("}")
+}
+
+priv fn go_fill(p: Plan, mut c: Code, at: str, ty: hyper.Type) {
+    if !(ty is .List { .. } | .Dict { .. }) { return }
+    c.open("if $at == nil {")
+    c.line("$at = ${go_type(p, ty)}{}")
+    c.close("}")
+}
+
+priv fn go_declare(p: Plan, mut c: Code, t: PlanType) {
+    match t.shape {
+        .Object { fields } => go_struct(p, mut c, t.id, t.doc, fields),
+        .Choice { values } => {
+            c.line("")
+            go_doc(mut c, t.id, t.doc)
+            c.line("type ${t.id} string")
+            c.line("")
+            c.open("const (")
+            for v in values {
+                go_doc(mut c, v.id, v.doc)
+                c.line("${v.id} ${t.id} = ${lit(v.wire)}")
+            }
+            c.close(")")
+        },
+        .Union { tag, variants } => {
+            for v in variants { go_struct(p, mut c, v.type_id, v.doc, v.fields) }
+            c.line("")
+            go_doc(mut c, t.id, std.text.join([x.clone() for x in [t.doc.clone(), "Exactly one field is set."] if !x.is_empty()], "\n"))
+            c.open("type ${t.id} struct {")
+            for v in variants { c.line("${v.id} *${v.type_id}") }
+            c.close("}")
+            c.line("")
+            c.line("// MarshalJSON writes the variant that is set.")
+            c.open("func (v ${t.id}) MarshalJSON() ([]byte, error) {")
+            c.line("switch {")
+            for v in variants {
+                c.line("case v.${v.id} != nil:")
+                c.depth += 1
+                c.line(
+                    if !tag.is_empty() { "return tagged(${lit(tag)}, ${lit(v.wire)}, v.${v.id})" }
+                    else if v.fields.len() == 0 { "return json.Marshal(${lit(v.wire)})" }
+                    else { "return json.Marshal(map[string]any{${lit(v.wire)}: v.${v.id}})" },
+                )
+                c.depth -= 1
+            }
+            c.line("}")
+            c.line("return nil, errVariant")
+            c.close("}")
+            c.line("")
+            c.line("// UnmarshalJSON reads the variant that the JSON names.")
+            c.open("func (v *${t.id}) UnmarshalJSON(data []byte) error {")
+            c.line("*v = ${t.id}{}")
+            if !tag.is_empty() {
+                c.line("var head map[string]json.RawMessage")
+                c.open("if err := json.Unmarshal(data, &head); err != nil {")
+                c.line("return err")
+                c.close("}")
+                c.line("var name string")
+                c.open("if err := json.Unmarshal(head[${lit(tag)}], &name); err != nil {")
+                c.line("return err")
+                c.close("}")
+                c.line("switch name {")
+                for v in variants {
+                    c.line("case ${lit(v.wire)}:")
+                    c.depth += 1
+                    c.line("v.${v.id} = new(${v.type_id})")
+                    c.line("return decode(data, v.${v.id})")
+                    c.depth -= 1
+                }
+                c.line("}")
+            } else {
+                c.line("var name string")
+                c.open("if json.Unmarshal(data, &name) == nil {")
+                c.line("switch name {")
+                for v in variants {
+                    if v.fields.len() > 0 { continue }
+                    c.line("case ${lit(v.wire)}:")
+                    c.depth += 1
+                    c.line("v.${v.id} = new(${v.type_id})")
+                    c.line("return nil")
+                    c.depth -= 1
+                }
+                c.line("}")
+                c.line("return fmt.Errorf(\"${t.id} has no such variant: %q\", name)")
+                c.close("}")
+                c.line("var body map[string]json.RawMessage")
+                c.open("if err := json.Unmarshal(data, &body); err != nil {")
+                c.line("return err")
+                c.close("}")
+                for v in variants {
+                    if v.fields.len() == 0 { continue }
+                    c.open("if data, ok := body[${lit(v.wire)}]; ok {")
+                    c.line("v.${v.id} = new(${v.type_id})")
+                    c.line("return decode(data, v.${v.id})")
+                    c.close("}")
+                }
+                c.line("name = string(data)")
+            }
+            c.line("return fmt.Errorf(\"${t.id} has no such variant: %q\", name)")
+            c.close("}")
+        },
+    }
+}
+
+/// Adds the value `at` with `add`, once for each item of a list.
+priv fn go_add(mut c: Code, add: str, a: PlanArg, at: str) {
+    let comma = if add.ends_with("(") { "" } else { ", " }
+    if a.ty is .List { .. } {
+        c.open("for _, item := range $at {")
+        c.line("$add$comma${lit(a.wire)}, item)")
+        c.close("}")
+    } else { c.line("$add$comma${lit(a.wire)}, $at)") }
+}
+
+priv fn go_method(p: Plan, mut c: Code, g: PlanGroup, op: PlanOp) {
+    let need = [a.clone() for a in op.args if !a.optional]
+    let may = [a.clone() for a in op.args if a.optional]
+    if may.len() > 0 {
+        c.line("")
+        c.line("// ${op.type_id} holds what ${g.type_id}.${op.id} takes and can be left out.")
+        c.open("type ${op.type_id} struct {")
+        for a in may {
+            go_doc(mut c, "", a.doc)
+            c.line("${a.field} ${go_optional(p, a.ty)}")
+        }
+        c.close("}")
+    }
+    let docs: Vec<str> = [op.doc.clone()]
+    let args = ["${a.id}: ${a.doc.replace("\n", " ")}" for a in need if !a.doc.is_empty()]
+    if args.len() > 0 { docs.push(std.text.join(args, "\n")) }
+    if op.failures.len() > 0 { docs.push("It fails with ${std.text.join([f.id.clone() for f in op.failures], ", ")}.") }
+    if op.deprecated { docs.push("Deprecated: the API marks this operation as deprecated.") }
+    c.line("")
+    go_doc(mut c, op.id, std.text.join(docs, "\n\n"))
+
+    let params: Vec<str> = ["ctx context.Context"]
+    for a in need { params.push("${a.id} ${go_type(p, a.ty)}") }
+    if may.len() > 0 { params.push("options *${op.type_id}") }
+    let result = match op.reply {
+        "" => "error",
+        "*/*" => "(*http.Response, error)",
+        _ => "(${if op.reply_ty is .Maybe { inner } { go_optional(p, std.Box.get(inner)) } else { go_type(p, op.reply_ty) }}, error)",
+    }
+    c.open("func (a *${g.type_id}) ${op.id}(${std.text.join(params, ", ")}) $result {")
+    c.line("in := newCall(${lit(op.method)})")
+    for part in op.parts {
+        match part {
+            .Text { text } => c.line("in.path += ${lit(text)}"),
+            .Arg { id, rest } => c.line(if rest { "in.rest($id)" } else { "in.segment($id)" }),
+        }
+    }
+    for a in need {
+        match a.place {
+            .Query => go_add(mut c, "in.addTo(in.query", a, a.id),
+            .Header => go_add(mut c, "in.addHeader(", a, a.id),
+            .Cookie => go_add(mut c, "in.addCookie(", a, a.id),
+            .Path => (),
+            .Body => match op.body {
+                "application/json" => { go_fill(p, mut c, a.id, a.ty); c.line("in.json(${a.id})") },
+                "application/x-www-form-urlencoded" => {
+                    c.line("form := url.Values{}")
+                    if a.ty is .Ref { name } && p.shape_of(name) is .Some(s) && s is .Object { fields } {
+                        for f in fields {
+                            let field = PlanArg { id: f.id.clone(), field: f.id.clone(), wire: f.wire.clone(), place: .Body, ty: f.ty.clone(), optional: f.optional, doc: "" }
+                            go_add(mut c, "in.addTo(form", field, "${a.id}.${f.id}")
+                        }
+                    }
+                    c.line("in.body, in.media = []byte(form.Encode()), ${lit(op.body)}")
+                },
+                _ => c.line("in.body, in.media = ${a.id}, ${lit(op.body)}"),
+            },
+        }
+    }
+    if may.len() > 0 {
+        c.open("if options != nil {")
+        for a in may {
+            let at = "options.${a.field}"
+            match a.place {
+                .Header => go_add(mut c, "in.addHeader(", a, at),
+                .Cookie => go_add(mut c, "in.addCookie(", a, at),
+                _ => go_add(mut c, "in.addTo(in.query", a, at),
+            }
+        }
+        c.close("}")
+    }
+    match op.reply {
+        "" => { c.line("_, _, err := a.client.bytes(ctx, in)"); c.line("return err") },
+        "*/*" => c.line("return a.client.do(ctx, in)"),
+        "text/plain" => { c.line("body, _, err := a.client.bytes(ctx, in)"); c.line("return string(body), err") },
+        "application/octet-stream" => { c.line("body, _, err := a.client.bytes(ctx, in)"); c.line("return body, err") },
+        _ => c.line("return read[${if op.reply_ty is .Maybe { inner } { go_optional(p, std.Box.get(inner)) } else { go_type(p, op.reply_ty) }}](ctx, a.client, in)"),
+    }
+    c.close("}")
+}
+
+/// One file, `<package>.go`, for Go 1.24 or later.
+pub fn go(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
+    let p = plan(spec, options, Style {
+        fields: "PascalCase", methods: "PascalCase", reserved: GO_RESERVED, types_taken: GO_TYPES,
+        fields_taken: "MarshalJSON UnmarshalJSON", args_taken: "ctx options in form body err a json url http bytes context read item fmt",
+        failure: "", failure_first: "err", flat: true, initialisms: true,
+    })
+    let c = Code { unit: "\t" }
+    c.line("// Code generated by hyper.client for ${p.title} ${p.version}. DO NOT EDIT.")
+    c.line("")
+    go_doc(mut c, "Package ${p.package}", if p.description.is_empty() { "a client of ${p.title}." } else { p.description.clone() })
+    c.line("package ${p.package.replace("_", "")}")
+    c.block(GO_IMPORTS)
+    c.line("")
+    c.line("const defaultBaseURL = ${lit(p.base_url)}")
+    c.block(GO_RUNTIME)
+    c.line("")
+    c.line("// The failures of the API, for errors.Is.")
+    c.open("var (")
+    for f in p.failures {
+        go_doc(mut c, f.id, std.text.join([x.clone() for x in [f.message.clone(), f.fix.clone()] if !x.is_empty()], " "))
+        c.line("${f.id} = &Error{Code: ${lit(f.code)}, Message: ${lit(f.message)}}")
+    }
+    c.close(")")
+    for t in p.types { go_declare(p, mut c, t) }
+
+    c.line("")
+    c.line("// Client has every operation of ${p.title}, grouped by API.")
+    c.open("type Client struct {")
+    c.line("options Options")
+    for g in p.groups { c.line("${g.id} *${g.type_id}") }
+    c.close("}")
+    c.line("")
+    c.line("// New makes a client.")
+    c.open("func New(options Options) *Client {")
+    c.open("if options.BaseURL == \"\" {")
+    c.line("options.BaseURL = defaultBaseURL")
+    c.close("}")
+    c.open("if options.HTTP == nil {")
+    c.open("options.HTTP = &http.Client{")
+    c.line("Timeout: 30 * time.Second,")
+    c.line("CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },")
+    c.close("}")
+    c.close("}")
+    c.line("c := &Client{options: options}")
+    for g in p.groups { c.line("c.${g.id} = &${g.type_id}{c}") }
+    c.line("return c")
+    c.close("}")
+    for g in p.groups {
+        c.line("")
+        c.line("// ${g.type_id} has the operations of ${g.name}.")
+        c.line("type ${g.type_id} struct{ client *Client }")
+        for op in g.ops { go_method(p, mut c, g, op) }
+    }
+    [File { path: "${p.package}.go", text: c.text }]
+}

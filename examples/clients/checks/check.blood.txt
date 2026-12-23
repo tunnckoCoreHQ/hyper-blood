@@ -1,0 +1,117 @@
+namespace check
+
+/// The problem of a failure that the server answered with.
+fn problem_of(e: shop.Error) -> shop.Problem {
+    match e {
+        .ItemMissing { problem } | .NameTaken { problem } | .ShopClosed { problem } | .ValidationFailed { problem } | .Unauthorized { problem }
+            | .Forbidden { problem } | .NotFound { problem } | .MethodNotAllowed { problem } | .UnsupportedMediaType { problem } | .Other { problem } => problem.clone(),
+        .Request { cause } => shop.Problem { status: 0, code: "request", message: cause.describe() },
+        .Refused { reason } => shop.Problem { status: 0, code: "refused", message: reason.clone() },
+        .Unexpected { status, reason } => shop.Problem { status, code: "unexpected", message: reason.clone() },
+    }
+}
+
+fn failed<T>(r: Result<T, shop.Error>) -> shop.Problem {
+    match r { .Ok(_) => shop.Problem { status: 0, code: "ok", message: "" }, .Err(e) => problem_of(e) }
+}
+
+fn json(text: str) -> std.json.Value { (try std.json.decode<std.json.Value>(text)).unwrap_or(std.json.Value.Null) }
+
+fn run(base: str) needs { http.Client } fails { shop.Error } {
+    let most: u64 = std.u64.MAX
+    let least: i64 = std.i64.MIN
+    let api = shop.Client { base_url: base.clone(), auth: shop.Auth { bearer: .Some("s3cret") } }
+
+    let lamp = api.items_get(most)?
+    assert lamp.id == most && lamp.in_stock == least && lamp.name == "Lamp é" && lamp.size is .ExtraLarge && lamp.price == 9.5
+    assert lamp.payment == .Some(shop.Payment.Cash) && lamp.events == [shop.Event.Deleted] && lamp.notes == [.None, .Some("x")] && lamp.class == .Some("a")
+    let missing = failed(try api.items_get(0))
+    assert missing.status == 404 && missing.code == "item_missing" && missing.message == "There is no item with this id."
+    assert (try api.items_get(0)) is .Err(e) && e is .ItemMissing { .. }
+    assert failed(try api.items_get(1)).status == 503
+
+    assert api.items_list("acme")? == ["0", "-", "", "acme", "-"]
+    let some = shop.ItemsListOptions { limit: .Some(5), size: .Some(shop.Size.Small), tags: .Some(["a&b", "c d"]), sid: .Some("s1") }
+    assert api.items_list("acme", some)? == ["5", "small", "a&b+c d", "acme", "s1"]
+    let invalid = failed(try api.items_list("acme", shop.ItemsListOptions { limit: .Some(500) }))
+    assert invalid.status == 400 && invalid.issues[0].path == "query.limit"
+
+    assert api.items_search("é+ä&=")? == shop.Search { q: "é+ä&=", limit: .Some(20), sizes: .Some([]) }
+    let sizes: Vec<shop.Size> = [shop.Size.Small, shop.Size.ExtraLarge]
+    let full = shop.ItemsSearchOptions { limit: .Some(7), after: .Some(most), exact: .Some(true), sizes: .Some(sizes.clone()) }
+    assert api.items_search("5", full)? == shop.Search { q: "5", limit: .Some(7), after: .Some(most), exact: .Some(true), sizes: .Some(sizes.clone()) }
+
+    let counts: Map<str, u64> = Map.new()
+    counts.insert("a b", most)
+    let part = shop.Item { payment: .Some(shop.Payment.Transfer { iban: "DE1", note: .None }), ..lamp.clone() }
+    let item = shop.Item {
+        id: most, name: "a \"b\" \\ \n", price: 0.25, size: .Small, in_stock: least, class: .Some("c"), on_sale: .Some(true), stars: .Some(5), tags: .Some(["x"]),
+        payment: .Some(shop.Payment.Card { number: "4242", month: 12 }),
+        events: [shop.Event.Created { id: most }, shop.Event.Moved { from: "a", to: "b" }, shop.Event.Deleted],
+        parts: [part], counts, notes: [.Some("n"), .None],
+        extra: json(r#"{"deep":[1,"2",null,12345678901234567890]}"#),
+    }
+    assert api.items_add(item)? == item
+    let taken = failed(try api.items_add(shop.Item { name: "taken", ..item.clone() }))
+    assert taken.status == 409 && taken.fix == "Choose another name."
+    assert failed(try api.items_add(shop.Item { name: "", ..item.clone() })).issues
+        == [shop.Issue { path: "body.name", code: "too_short", message: "must have at least 1 characters" }]
+
+    assert api.items_rename(7, "new")? == "7 is new"
+    assert failed(try api.items_rename(0, "new")).code == "item_missing"
+    api.items_delete(7)?
+    assert failed(try api.items_delete(0)).code == "item_missing"
+    assert api.items_count(.Small)? == 1 && api.items_count(.ExtraLarge)? == most
+    let seen = api.items_events([shop.Event.Moved { from: "a", to: "b" }, shop.Event.Deleted, shop.Event.Deleted])?
+    assert seen.len() == 2 && seen.lookup("a>b") == .Some(1) && seen.lookup("deleted") == .Some(2)
+    assert api.items_nickname("ada")? == .Some("little ada") && api.items_nickname("nobody")? == .None
+    let any = json(r#"{"a":[1.5,18446744073709551615]}"#)
+    assert api.items_echo(any)? == any
+
+    assert api.files_read("a b/ü.txt")? == "file a b/ü.txt"
+    for path in ["..", "a/../b", ""] { assert failed(try api.files_read(path)).code == "refused" }
+    assert api.files_upload([0, 255, 10])? == [0, 255, 10]
+    let whole = api.files_export()?
+    assert whole.status == 200 && whole.header("X-Rows") == .Some("1") && whole.body == std.bytes.of_str("id,name\n")
+    assert api.files_moved()?.status == 302
+
+    assert api.access_login(shop.Login { user: "ada&co", password: "p w" })? == "ada&co:p w:false"
+    assert api.access_old()? == "old" && api.health_health()? == "ok"
+
+    let session: Vec<(str, str)> = [("session", "s3cret")]
+    let bearer = shop.Client { base_url: base.clone(), auth: shop.Auth { bearer: .Some("s3cret") } }
+    let basic = shop.Client { base_url: base.clone(), auth: shop.Auth { basic: .Some(("ada", "päss")) } }
+    let keyed = shop.Client { base_url: base.clone(), auth: shop.Auth { api_key: .Some(("X-API-Key", "s3cret")) } }
+    let cookie = shop.Client { base_url: base.clone(), auth: shop.Auth { cookies: session } }
+    assert bearer.access_me()?.scheme == "bearer" && basic.access_me()?.scheme == "basic"
+    assert keyed.access_me()?.scheme == "api_key" && cookie.access_me()?.scheme == "cookie"
+    assert failed(try (shop.Client { base_url: base.clone() }).access_me()).status == 401
+    assert failed(try keyed.items_add(item)).status == 403
+
+    let hasty = shop.Client { base_url: base.clone(), timeout: http.ClientTimeout { total_ms: 100 } }
+    assert failed(try hasty.access_slow()).code == "request"
+}
+
+fn gateway() {
+    let bad = provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/old", 502, "GET /old")
+        failed(try (shop.Client { base_url: "http://stub/" }).access_old())
+    }
+    assert bad.status == 502 && bad.code == "unknown"
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        try {
+            run(std.sys.Env.var("BASE_URL") ?? "")?
+            gateway()
+        } catch {
+            e => {
+                std.sys.Stdio.eprintln(std.text.join([problem_of(e).code, problem_of(e).message], ": "))
+                return 1
+            },
+        }
+        std.sys.Stdio.write_out("blood: every operation and every failure\n")?
+        0
+    }
+}

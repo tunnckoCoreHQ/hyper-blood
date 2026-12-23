@@ -13,7 +13,7 @@ Blood is a pre-alpha language and its cryptography is unaudited, so do not use t
 
 - [Install](guide/install.md): how to add it to a project
 - [Define an API](guide/api.md): operations, parameters, schemas, failures and plugins
-- [Typed clients](guide/clients.md): a client in TypeScript and Python
+- [Typed clients](guide/clients.md): a client in TypeScript, Python, Go, Rust and Blood
 - [Store](guide/store.md): what plugins keep between requests
 - [OpenAPI and JSON Schema](guide/openapi.md): the schemas from your types
 - [llms.txt](guide/llms.md): the API in Markdown for language models
