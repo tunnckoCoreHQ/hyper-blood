@@ -1,0 +1,79 @@
+namespace hyper.compress
+
+@derive(hyper.Api)
+priv service Text {
+    @hyper.get(path: "/text")
+    fn text(mut c: hyper.Ctx) -> http.Response
+    @hyper.get(path: "/always")
+    @hyper.meta(compress: "always")
+    fn always(mut c: hyper.Ctx) -> http.Response
+    @hyper.get(path: "/never")
+    @hyper.meta(compress: "never")
+    fn never(mut c: hyper.Ctx) -> http.Response
+}
+
+priv fn answer(c: hyper.Ctx) -> http.Response {
+    let n: u64 = std.num.parse_u64(c.header("X-Size") ?? "5000") ?? 0
+    let r = http.Response.text(200, std.text.repeat("a", n)).with_content_type(c.header("X-Type") ?? "application/json")
+    if c.header("X-Set") is .Some(line) {
+        let at: u64 = line.find("=") ?? 0
+        let name: str = line[0..at].clone()
+        let value: str = line[at + 1..].clone()
+        return r.with_header(name, value)
+    }
+    r
+}
+
+priv layer TextLive: Text {
+    fn text(mut c: hyper.Ctx) -> http.Response { answer(c) }
+    fn always(mut c: hyper.Ctx) -> http.Response { answer(c) }
+    fn never(mut c: hyper.Ctx) -> http.Response { answer(c) }
+}
+
+priv fn coding(path: str, headers: str) -> str needs { hyper.App } { hyper.call(.Get, path, headers).header("Content-Encoding") ?? "" }
+
+test "the body comes back whole from zstd and from gzip" {
+    provide { TextLive, Text.App, Plugin(Config {}) } {
+        let z = hyper.call(.Get, "/text", "Accept-Encoding: gzip, zstd\r\n")
+        assert z.header("Content-Encoding") == .Some("zstd") && z.header("Vary") == .Some("Accept-Encoding") && z.body.len() < 200
+        assert std.compress.zstd.decompress(z.body.as_bytes(), 10_000)?.len() == 5000
+        let g = hyper.call(.Get, "/text", "Accept-Encoding: gzip, zstd;q=0\r\n")
+        assert g.header("Content-Encoding") == .Some("gzip")
+        assert std.compress.gzip.decompress(g.body.as_bytes(), 10_000)?.len() == 5000
+    }
+}
+
+test "what must stay as it is stays" {
+    provide { TextLive, Text.App, Plugin(Config {}) } {
+        let accept = "Accept-Encoding: gzip\r\n"
+        assert coding("/text", "") == "" && coding("/text", "Accept-Encoding: br, *\r\n") == ""
+        assert coding("/text", accept.concat("X-Size: 1000\r\n")) == ""
+        assert coding("/text", accept.concat("X-Type: image/png\r\n")) == ""
+        assert coding("/text", accept.concat("X-Type: text/event-stream\r\n")) == ""
+        assert coding("/text", accept.concat("X-Set: Cache-Control=public, No-Transform\r\n")) == ""
+        assert coding("/text", accept.concat("X-Set: Content-Encoding=br\r\n")) == "br"
+        assert coding("/never", accept) == ""
+        // The answer without compression varies too, or a cache would give the small one to everybody.
+        assert hyper.call(.Get, "/text").header("Vary") == .Some("Accept-Encoding")
+    }
+}
+
+test "a request with ambient credentials is not compressed, unless the operation says so" {
+    provide { TextLive, Text.App, Plugin(Config {}) } {
+        let accept = "Accept-Encoding: gzip\r\n"
+        assert coding("/text", accept.concat("Cookie: sid=1\r\n")) == ""
+        assert coding("/text", accept.concat("Authorization: Basic YTpi\r\n")) == ""
+        assert coding("/text", accept.concat("Authorization: Bearer x\r\n")) == "gzip"
+        assert coding("/always", accept.concat("Cookie: sid=1\r\n")) == "gzip"
+    }
+}
+
+test "a strong tag becomes weak" {
+    provide { TextLive, Text.App, Plugin(Config {}) } {
+        assert hyper.call(.Get, "/text", "Accept-Encoding: gzip\r\nX-Set: ETag=\"v1\"\r\n").header("ETag") == .Some("W/\"v1\"")
+    }
+}
+
+test "a level that gzip does not have is refused at boot" {
+    assert (try checked_level(Config { gzip_level: 0 })).is_err() && (try checked_level(Config { gzip_level: 10 })).is_err()
+}

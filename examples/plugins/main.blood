@@ -1,0 +1,69 @@
+/// One small API behind the HTTP plugins, in the order that the docs recommend.
+namespace plugins
+
+@derive(hyper.Schema, Eq, Show)
+pub struct Note {
+    pub id: u64,
+    pub text: str,
+}
+
+@derive(hyper.Failure)
+pub enum NoteError {
+    /// There is no note with this id.
+    @hyper.Failure(status: 404) NoteMissing,
+}
+
+@derive(hyper.Api)
+@hyper.api(title: "Notes", version: "1.0.0")
+pub service Notes {
+    /// Every note.
+    @hyper.get(path: "/notes")
+    fn list(mut c: hyper.Ctx) -> Vec<Note>
+
+    /// One note.
+    @hyper.get(path: "/notes/{id}")
+    fn get(id: u64) -> Note fails { NoteError }
+
+    /// Gives the note back.
+    @hyper.post(path: "/notes", status: 201)
+    fn add(note: Note) -> Note
+
+    /// A page with one inline script.
+    @hyper.get(path: "/page")
+    fn page(mut c: hyper.Ctx) -> http.Response
+}
+
+pub layer NotesFixed: Notes needs { std.sys.Clock } {
+    fn list(mut c: hyper.Ctx) -> Vec<Note> {
+        hyper.timing.measure(mut c, "notes", "Make the notes") { => [Note { id: i, text: "a note with some text in it" } for i in 1..101] }
+    }
+    fn get(id: u64) -> Note fails { NoteError } {
+        if id == 0 || id > 100 { fail NoteError.NoteMissing }
+        Note { id, text: "a note with some text in it" }
+    }
+    fn add(note: Note) -> Note { note.clone() }
+    fn page(mut c: hyper.Ctx) -> http.Response {
+        http.Response.text(200, "<script nonce=\"${hyper.csp.nonce(c)}\">1</script>").with_content_type("text/html; charset=utf-8")
+    }
+}
+
+pub fn main() fails { std.sys.IoError, http.RouteConflict, hyper.BadConfig } {
+    provide {
+        std.sys.Host
+        std.Log.Null
+        log.Stderr(log.Stderr.Config {})
+        NotesFixed
+        Notes.App
+        hyper.etag.Plugin(hyper.etag.Config {})
+        hyper.compress.Plugin(hyper.compress.Config {})
+        hyper.health.NoChecks
+        hyper.health.Drain.Live
+        hyper.health.Plugin(hyper.health.Config {})
+        hyper.csp.Plugin(hyper.csp.Config { nonce: true })
+        hyper.cors.Plugin(hyper.cors.Config { origins: ["http://localhost:3000"], credentials: true })
+        hyper.timing.Plugin(hyper.timing.Config {})
+    } {
+        std.sys.Stdio.eprintln("http://localhost:8080/notes")
+        hyper.serve(8080)?
+    }
+}

@@ -1,0 +1,74 @@
+/// `Server-Timing`: how long a request took, for the network panel of a browser.
+namespace hyper.timing
+
+pub struct Config {
+    /// Adds the time of the whole request as `total`.
+    pub total: bool = true,
+    /// The origin whose pages may read the numbers, or `*`. Empty for the API's own origin only.
+    pub allow_origin: str = "",
+}
+
+priv const VAR: str = "timing"
+
+/// Letters, digits, `-`, `_` and `.` of `name`, because a metric is a token.
+priv fn token(name: str) -> str {
+    let out: str = ""
+    for b in std.bytes.of_str(name) {
+        let ok: bool = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.'
+        if ok { std.text.push_byte(mut out, b & 0x7f) }
+    }
+    if out.is_empty() { "metric" } else { out }
+}
+
+priv fn quoted(text: str) -> str {
+    let out: str = "\""
+    for b in std.bytes.of_str(text) {
+        if b == '"' || b == '\\' { out.push("\\") }
+        std.text.push_byte(mut out, if b < ' ' || b >= 127 { '?' } else { b & 0x7f })
+    }
+    out.push("\"")
+    out
+}
+
+/// Nanoseconds as milliseconds with two decimals.
+priv fn millis(ns: u64) -> str {
+    let hundredths: u64 = ns / 10_000
+    let rest: u64 = hundredths % 100
+    "${hundredths / 100}.${if rest < 10 { "0" } else { "" }}$rest"
+}
+
+/// Adds a metric that the caller sees. `about` is a short text for people.
+pub fn add(mut c: hyper.Ctx, name: str, ns: u64, about: str = "") {
+    let one: str = "${token(name)};dur=${millis(ns)}"
+    if !about.is_empty() { one.push(";desc=${quoted(about)}") }
+    let old: str = c.get(VAR) ?? ""
+    c.set(VAR, if old.is_empty() { one } else { "$old, $one" })
+}
+
+/// Runs `work` and adds how long it took. Work that fails adds nothing.
+@inline
+pub fn measure<T>(mut c: hyper.Ctx, name: str, about: str, work: () -> T from { work } fails E) -> T needs { std.sys.Clock } fails E {
+    let start: u64 = std.sys.Clock.now()
+    let out: T = work()?
+    add(mut c, name, since(start), about)
+    out
+}
+
+priv fn since(start: u64) -> u64 needs { std.sys.Clock } {
+    let now: u64 = std.sys.Clock.now()
+    if now > start { now - start } else { 0 }
+}
+
+pub layer Plugin(move config: Config): hyper.App needs { hyper.App, std.sys.Clock } {
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        let start: u64 = std.sys.Clock.now()
+        let answer = hyper.App.handle(mut c)
+        if config.total { add(mut c, "total", since(start), "Total") }
+
+        let line: str = c.get(VAR) ?? ""
+        if !line.is_empty() { answer = answer.with_added_header("Server-Timing", line) }
+        if !config.allow_origin.is_empty() && answer.header("Timing-Allow-Origin") is .None { answer = answer.with_header("Timing-Allow-Origin", config.allow_origin) }
+        answer
+    }
+    ..
+}

@@ -1,0 +1,61 @@
+namespace hyper.csp
+
+@derive(hyper.Api)
+priv service Page {
+    @hyper.get(path: "/")
+    fn index(mut c: hyper.Ctx) -> str
+}
+priv layer PageLive: Page { fn index(mut c: hyper.Ctx) -> str { nonce(c) } }
+
+priv const CSP: str = "Content-Security-Policy"
+
+priv fn text(r: http.Response) -> str { std.bytes.to_str(r.body.as_bytes()) ?? "" }
+priv fn refused(c: Config) -> bool { (try compile(c)).is_err() }
+
+test "the default closes everything, also on a 404" {
+    provide { std.sys.Random.Live, PageLive, Page.App, Plugin(Config {}) } {
+        for path in ["/", "/missing"] {
+            let v = hyper.call(.Get, path).header(CSP) ?? ""
+            assert v == "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; upgrade-insecure-requests"
+        }
+        assert text(hyper.call(.Get, "/")) == ""
+    }
+}
+
+test "each request has its own nonce, and the header carries it" {
+    provide { std.sys.Random.Live, PageLive, Page.App, Plugin(Config { nonce: true, directives: [("script-src", "'self'"), ("style-src", "'none'")] }) } {
+        let seen: Set<str> = Set.new()
+        for _ in 0..10 {
+            let r = hyper.call(.Get, "/")
+            let n = text(r)
+            assert n.len() == 32 && seen.insert(n.clone())
+            let v = r.header(CSP) ?? ""
+            assert v.contains("script-src 'self' 'nonce-$n'") && v.contains("style-src 'nonce-$n'")
+        }
+    }
+}
+
+test "a directive replaces its default only, and the siblings are set" {
+    let c = Config {
+        directives: [("default-src", "'self'")], report_only: true, report_uri: "https://r.example/csp",
+        referrer_policy: "no-referrer", permissions_policy: "camera=()", opener_policy: "same-origin", embedder_policy: "require-corp", resource_policy: "same-origin",
+    }
+    provide { std.sys.Random.Live, PageLive, Page.App, Plugin(c) } {
+        let r = hyper.call(.Get, "/missing")
+        assert r.header(CSP) is .None
+        let v = r.header("Content-Security-Policy-Report-Only") ?? ""
+        assert v.contains("default-src 'self'") && !v.contains("default-src 'none'") && v.contains("object-src 'none'")
+        assert v.contains("report-uri https://r.example/csp")
+        assert r.header("Referrer-Policy") == .Some("no-referrer") && r.header("Permissions-Policy") == .Some("camera=()")
+        assert r.header("Cross-Origin-Opener-Policy") == .Some("same-origin") && r.header("Cross-Origin-Embedder-Policy") == .Some("require-corp")
+        assert r.header("Cross-Origin-Resource-Policy") == .Some("same-origin")
+    }
+}
+
+test "a value cannot add a directive or a header" {
+    assert refused(Config { directives: [("script-src", "'self'; default-src *")] })
+    assert refused(Config { directives: [("script-src", "'self'\nX-Injected: 1")] })
+    assert refused(Config { directives: [("script-src *; x", "'self'")] })
+    assert refused(Config { report_uri: "https://a.example/r\r\nX-Injected: 1" })
+    assert refused(Config { referrer_policy: "no-referrer\r\nX-Injected: 1" })
+}

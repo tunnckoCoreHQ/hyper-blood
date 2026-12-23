@@ -1,0 +1,85 @@
+namespace hyper.cors
+
+priv const APP: str = "https://app.example.com"
+
+@derive(hyper.Failure)
+priv enum DoorError {
+    /// Sign in.
+    @hyper.Failure(status: 401) Denied,
+}
+
+@derive(hyper.Api)
+priv service Door {
+    @hyper.get(path: "/ok")
+    fn ok() -> str
+    @hyper.get(path: "/denied")
+    fn denied() -> str fails { DoorError }
+}
+
+priv layer DoorLive: Door {
+    fn ok() -> str { "ok" }
+    fn denied() -> str fails { DoorError } { fail DoorError.Denied }
+}
+
+priv fn strict() -> Config { Config { origins: [APP], credentials: true, expose: "X-Total" } }
+
+test "every answer to a known origin has the headers, also a 401, a 404 and a 405" {
+    provide { DoorLive, Door.App, Plugin(strict()) } {
+        let cases: Vec<(http.Method, str, u16)> = [(http.Method.Get, "/ok", 200), (http.Method.Get, "/denied", 401), (http.Method.Get, "/missing", 404), (http.Method.Delete, "/ok", 405)]
+        for (method, path, status) in cases {
+            let r = hyper.call(method, path, "Origin: $APP\r\n")
+            assert r.status == status
+            assert r.header("Access-Control-Allow-Origin") == .Some(APP)
+            assert r.header("Access-Control-Allow-Credentials") == .Some("true")
+            assert r.header("Access-Control-Expose-Headers") == .Some("X-Total")
+            assert r.header("Vary") == .Some("Origin")
+        }
+    }
+}
+
+test "another origin gets no permission, and the answer still varies" {
+    provide { DoorLive, Door.App, Plugin(strict()) } {
+        for origin in ["https://evil.example", "https://app.example.com.evil.com", "http://app.example.com", "null", "https://APP.example.com"] {
+            let r = hyper.call(.Get, "/ok", "Origin: $origin\r\n")
+            assert r.status == 200 && r.header("Access-Control-Allow-Origin") is .None && r.header("Vary") == .Some("Origin")
+            assert r.header("Access-Control-Allow-Credentials") is .None
+        }
+        let r = hyper.call(.Get, "/ok")
+        assert r.header("Access-Control-Allow-Origin") is .None && r.header("Vary") == .Some("Origin")
+    }
+}
+
+test "a preflight is answered before the route, also for an unknown path" {
+    provide { DoorLive, Door.App, Plugin(strict()) } {
+        for path in ["/ok", "/missing"] {
+            let r = hyper.call(.Options, path, "Origin: $APP\r\nAccess-Control-Request-Method: DELETE\r\n")
+            assert r.status == 204 && r.header("Access-Control-Allow-Origin") == .Some(APP)
+            assert (r.header("Access-Control-Allow-Methods") ?? "").contains("DELETE")
+            assert r.header("Access-Control-Max-Age") == .Some("600")
+            assert r.header("Vary") == .Some("Origin, Access-Control-Request-Headers")
+        }
+        let evil = hyper.call(.Options, "/ok", "Origin: https://evil.example\r\nAccess-Control-Request-Method: GET\r\n")
+        assert evil.status == 204 && evil.header("Access-Control-Allow-Origin") is .None && evil.header("Access-Control-Allow-Methods") is .None
+        assert evil.header("Vary") == .Some("Origin, Access-Control-Request-Headers")
+    }
+}
+
+test "any origin is a choice, and it never sends credentials" {
+    provide { DoorLive, Door.App, Plugin(Config { any_origin: true }) } {
+        let r = hyper.call(.Get, "/ok", "Origin: https://a.example\r\n")
+        assert r.header("Access-Control-Allow-Origin") == .Some("*") && r.header("Access-Control-Allow-Credentials") is .None
+    }
+}
+
+priv fn refused(c: Config) -> bool { (try compile(c)).is_err() }
+
+test "a configuration that is not safe is refused at boot" {
+    assert refused(Config { origins: ["*"] })
+    assert refused(Config { any_origin: true, credentials: true })
+    assert refused(Config { any_origin: true, origins: [APP] })
+    assert refused(Config { origins: ["https://app.example.com/"] })
+    assert refused(Config { origins: ["app.example.com"] })
+    assert refused(Config { origins: ["https://*.example.com"] })
+    assert refused(Config { origins: [APP], headers: "X-A\r\nX-B: 1" })
+    assert !refused(strict()) && !refused(Config { origins: ["http://localhost:3000"] })
+}
