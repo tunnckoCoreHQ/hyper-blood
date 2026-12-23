@@ -51,6 +51,15 @@ pub struct Config {
 
 /// Finds the caller by its name and password.
 pub layer Auth(config: Config): hyper.App needs { hyper.App, Users, hyper.store.Store } {
+    fn spec() -> hyper.Spec {
+        let s = hyper.App.spec()
+        s.add_scheme(hyper.Scheme { name: "basic", proof: .Basic })
+        s.add_failure(hyper.auth.refusal("password"))
+        s.add_failure(LOCKED)
+        s.add_failure(hyper.Failure.all<hyper.store.Unavailable>()[0])
+        s
+    }
+
     fn handle(mut c: hyper.Ctx) -> http.Response {
         let challenge = "Basic realm=${hyper.auth.quoted(config.realm)}, charset=\"UTF-8\""
         if c.principal is .None {
@@ -99,7 +108,9 @@ priv fn caller(c: hyper.Ctx, given: str, config: Config) -> hyper.Principal need
     hyper.Principal { subject: name, scopes: s, scheme: "basic" }
 }
 
+const LOCKED: hyper.FailureSpec = hyper.FailureSpec { status: 429, code: "too_many_attempts", message: "There were too many wrong passwords.", fix: "Wait, then try again." }
+
 priv fn too_many(left_ms: u64) -> http.Response {
-    hyper.problem(429, "too_many_attempts", "There were too many wrong passwords.", "Wait, then try again.")
+    LOCKED.response()
         .with_header("Retry-After", "${left_ms / 1000 + 1}")
 }

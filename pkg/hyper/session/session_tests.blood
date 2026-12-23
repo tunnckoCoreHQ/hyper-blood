@@ -445,3 +445,52 @@ test "eight tasks that write one session at the same time lose nothing" {
         assert sum == 320 && after.data.len() == 320
     }
 }
+
+fn sign_in_twice() needs { hyper.App, std.sys.Clock, hyper.store.Store, std.test.Asserts } fails { hyper.store.Unavailable } {
+    let name = "ada-${std.sys.Clock.wall().ns}"
+    let (a, b) = (Jar {}, Jar {})
+    login(mut a, name)
+    login(mut b, name)
+    assert send(mut a, .Post, "/value/k/v").status == 204 && text(send(mut a, .Get, "/value/k")) == "v"
+    assert send(mut a, .Post, "/race/count").status == 409
+    assert sessions_of(name)?.len() == 2 && end_all(name)? == 2
+    assert who(mut a) == "nobody" && who(mut b) == "nobody"
+}
+
+test "sessions live in SQLite, and after a restart" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("hyper-session")?
+        defer std.r#test.TempDir.close(move dir)?
+        let path = dir.join("s.sqlite")?
+        let jar = Jar {}
+        provide { hyper.store.Sqlite(path), SiteLive, Site.App, Sessions(Config {}) } {
+            sign_in_twice()?
+            login(mut jar)
+            let id = write_new(Record { handle: "h", created: 0, seen: 0 }, 1, Config {})?
+            let wrote = std.tasks.par_map([0u64, 1, 2, 3], { t => write_many(id, t) })
+            for w in wrote { assert w == 40 }
+            assert (record_of(hyper.store.Store.get(key_of(id))?) ?? Record { handle: "", created: 0, seen: 0 }).data.len() == 160
+        }
+        provide { hyper.store.Sqlite(path), SiteLive, Site.App, Sessions(Config {}) } { assert who(mut jar) == "ada session" }
+    }
+}
+
+test "the spec says how to sign in and what is refused" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}) } {
+        let s = hyper.App.spec()
+        assert s.schemes == [hyper.Scheme { name: "session", proof: .ApiKey { at: .Cookie, name: "__Host-session" } }]
+        for e in s.endpoints {
+            let named = e.failures.any({ f => f.code == "csrf_token_mismatch" })
+            assert named == (!e.is_read_only() && e.name != "open")
+        }
+    }
+}
+
+/// This one needs a server: `HYPER_REDIS_URL=redis://127.0.0.1:6379/9 blood test -k "Redis"`.
+test "sessions live in Redis" {
+    provide { std.sys.Host } {
+        let url = std.sys.Env.var("HYPER_REDIS_URL") ?? ""
+        if url.is_empty() { return }
+        provide { hyper.store.Redis(url), SiteLive, Site.App, Sessions(Config {}) } { sign_in_twice()? }
+    }
+}

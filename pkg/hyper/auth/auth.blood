@@ -33,7 +33,10 @@ pub fn quoted(realm: str) -> str {
 }
 
 /// `401` for a credential that is present and wrong.
-pub fn refused(what: str) -> http.Response { hyper.problem(401, "invalid_credentials", "The $what is not valid.", "Send a valid $what.") }
+pub fn refused(what: str) -> http.Response { refusal(what).response() }
+pub fn refusal(what: str) -> hyper.FailureSpec {
+    hyper.FailureSpec { status: 401, code: "invalid_credentials", message: "The $what is not valid.", fix: "Send a valid $what." }
+}
 
 /// Milliseconds since 1970.
 pub fn now_ms() -> u64 needs { std.sys.Clock } {

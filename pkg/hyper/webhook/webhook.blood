@@ -58,6 +58,7 @@ pub struct Verified {
 }
 
 priv const BUSY_MS: u64 = 300_000
+const IN_PROGRESS: hyper.FailureSpec = hyper.FailureSpec { status: 409, code: "webhook_in_progress", message: "This delivery is being handled.", fix: "Send it again later." }
 
 /// The key bytes of a secret. The secrets of Standard Webhooks are Base64 after `whsec_`.
 priv fn key_of(scheme: Scheme, secret: str) -> Vec<u8> {
@@ -217,6 +218,17 @@ priv fn bind(sources: Vec<Source>) -> Vec<(u32, u64)> needs { hyper.App } fails 
 pub layer Webhooks(sources: Vec<Source>): hyper.App needs { hyper.App, hyper.store.Store, std.sys.Clock } fails { hyper.BadConfig } {
     let bound: Vec<(u32, u64)> = bind(sources)?
 
+    fn spec() -> hyper.Spec {
+        let s = hyper.App.spec()
+        for e in mut s.endpoints {
+            if e.meta_of("webhook") is .None { continue }
+            for f in hyper.Failure.all<Refused>() { e.add_failure(f) }
+            e.add_failure(IN_PROGRESS)
+            e.add_failure(hyper.Failure.all<hyper.store.Unavailable>()[0])
+        }
+        s
+    }
+
     fn handle(mut c: hyper.Ctx) -> http.Response {
         for (route, at) in bound {
             if route == c.route() { return receive(mut c, sources[at]) }
@@ -238,7 +250,7 @@ priv fn receive(mut c: hyper.Ctx, source: Source) -> http.Response needs { hyper
         let key = "webhook:${source.name}:${got.delivery}"
         if !hyper.store.Store.add(key, "busy", BUSY_MS)? {
             if hyper.store.Store.get(key)? == .Some("done") { return http.Response.empty(200) }
-            return hyper.problem(409, "webhook_in_progress", "This delivery is being handled.", "Send it again later.").with_header("Retry-After", "5")
+            return IN_PROGRESS.response().with_header("Retry-After", "5")
         }
 
         let answer = hyper.App.handle(mut c)

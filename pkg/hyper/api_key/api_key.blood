@@ -73,6 +73,15 @@ pub struct Config {
 
 /// Finds the caller by its key. A key that is present and wrong gets `401`, also where no key is needed.
 pub layer Auth(config: Config): hyper.App needs { hyper.App, Keys } {
+    fn spec() -> hyper.Spec {
+        let s = hyper.App.spec()
+        s.add_scheme(hyper.Scheme { name: "api_key", proof: .ApiKey { at: .Header, name: config.header.clone() } })
+        if config.bearer { s.add_scheme(hyper.Scheme { name: "api_key_bearer", proof: .Bearer { format: "" } }) }
+        s.add_failure(hyper.auth.refusal("API key"))
+        s.add_failure(hyper.Failure.all<hyper.store.Unavailable>()[0])
+        s
+    }
+
     fn handle(mut c: hyper.Ctx) -> http.Response {
         let challenge = "Bearer realm=${hyper.auth.quoted(config.realm)}"
         if c.principal is .None {

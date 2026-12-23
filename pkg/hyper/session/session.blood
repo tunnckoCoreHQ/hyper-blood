@@ -459,6 +459,19 @@ pub layer Sessions(config: Config): hyper.App needs { hyper.App, hyper.store.Sto
     let ready: bool = checked(config)?
     let open: Vec<u32> = csrf_off()
 
+    fn spec() -> hyper.Spec {
+        let s = hyper.App.spec()
+        s.add_scheme(hyper.Scheme { name: "session", proof: .ApiKey { at: .Cookie, name: cookie_name(config, config.cookie) } })
+        s.add_failure(hyper.Failure.all<hyper.store.Unavailable>()[0])
+        for e in mut s.endpoints {
+            if e.is_read_only() { continue }
+            e.add_failure(hyper.Failure.all<Refused>()[0])
+            if e.meta_of("csrf") == .Some("off") { continue }
+            for f in hyper.Failure.all<hyper.csrf.Refused>() { e.add_failure(f) }
+        }
+        s
+    }
+
     fn handle(mut c: hyper.Ctx) -> http.Response {
         let live = try { load(c, config)? } catch { e => return hyper.Failure.one<hyper.store.Unavailable>(e).response() }
         keep(mut c, live)
