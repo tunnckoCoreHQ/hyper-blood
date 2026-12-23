@@ -2,6 +2,7 @@
 import { Code } from "astro:components";
 import PageLayout from "blume/components/layout/PageLayout.astro";
 import data from "blume:data";
+import GuideList from "../components/GuideList.astro";
 import benchmarks from "../../docs/guide/benchmarks.md?raw";
 import example from "../../examples/shelf/main.blood?raw";
 
@@ -158,16 +159,36 @@ try {
 
 const languages = ["TypeScript", "Python", "Go", "Rust", "Blood", "Ruby", "PHP", "C#", "Java", "Kotlin", "Swift", "Dart", "Elixir", "C", "curl"];
 
-const inside: [string, [string, string, string][]][] = [
-  ["Who calls", [
-    ["Sign in with a provider", "oauth-sign-in", "Google, GitHub, Microsoft, Apple and any OpenID provider"],
-    ["An OAuth provider of your own", "oauth-provider", "your app signs people in for other apps"],
-    ["Protect an API with OAuth", "oauth-api", "take the tokens of a provider, with DPoP"],
-    ["Sessions", "sessions", "a cookie that other sites cannot use"],
-    ["JWT", "jwt", "the caller from a bearer token"],
-    ["API keys and passwords", "sign-in", "callers with a key or with Basic authentication"],
-    ["Webhooks", "webhooks", "check the signature of another service"],
+// This call goes to the server of the example too.
+const toolCall = {
+  command: `curl -s localhost:8080/mcp --json '{"jsonrpc":"2.0","id":1,"method":"tools/call",
+  "params":{"name":"books_get","arguments":{"id":1}}}' | jq .result.structuredContent`,
+  output: `{
+  "id": 1,
+  "title": "Dune",
+  "read": false
+}`,
+};
+
+const signIn: [string, [string, string, string][]][] = [
+  ["People", [
+    ["Sign in with a provider", "oauth-sign-in", "Google, GitHub, Microsoft, Apple or any OpenID provider"],
+    ["Sessions", "sessions", "a cookie, with a CSRF token against requests from other sites"],
+    ["Basic", "sign-in#basic-authentication", "a name and a password, for a staff page"],
   ]],
+  ["Programs", [
+    ["API keys", "sign-in#api-keys", "a key with its scopes, in a header"],
+    ["JWT", "jwt", "a bearer token of your issuer, and a new key of the issuer works at once"],
+    ["Webhooks", "webhooks", "the signatures of Stripe, GitHub, Slack and Standard Webhooks"],
+  ]],
+  ["OAuth and tokens", [
+    ["Be the provider", "oauth-provider", "your app is the OAuth 2.1 and OpenID provider for other apps"],
+    ["Protect an API", "oauth-api", "scopes, and DPoP, so that a stolen token alone is of no use"],
+    ["Sign and verify tokens", "jose", "12 algorithms, and key sets that rotate"],
+  ]],
+];
+
+const inside: [string, [string, string, string][]][] = [
   ["State", [
     ["Store", "store", "in memory, in a SQLite file or in Redis"],
     ["Rate limits", "rate-limit", "how many requests a caller sends"],
@@ -299,26 +320,51 @@ blood pkg lock`;
     </div>
   </section>
 
+  <section class="border-t border-border py-16 lg:py-24" aria-labelledby="mcp">
+    <div class={`${wrap} grid gap-x-16 gap-y-8 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]`}>
+      <div>
+        <h2 class={h2} id="mcp">Your API is an MCP server</h2>
+        <p class="mt-4 max-w-[58ch] leading-relaxed text-muted-foreground text-pretty">
+          Write <code class="font-mono text-[0.9em] text-foreground">tool: true</code> on an operation, and a model can call it. No operation is a tool without it.
+        </p>
+        <ul class="m-0 mt-6 grid list-none gap-4 p-0 leading-relaxed text-muted-foreground">
+          <li><strong class="font-semibold text-foreground">Over HTTP</strong> at <code class="font-mono text-[0.9em]">/mcp</code>, on the server that answers the API.</li>
+          <li><strong class="font-semibold text-foreground">Over standard input and output</strong> with <code class="font-mono text-[0.9em]">shelf mcp</code>, for a client on the same machine.</li>
+          <li><strong class="font-semibold text-foreground">With the same rules.</strong> A tool call goes through the checks, the access rules and the plugins of the operation.</li>
+          <li><strong class="font-semibold text-foreground">With a sign-in.</strong> An MCP client can find your OAuth provider, register itself and <a class={link} href="/docs/guide/oauth-provider#mcp-clients">sign the person in</a>.</li>
+        </ul>
+        <p class="mt-6"><a class={link} href="/docs/guide/mcp">The MCP guide</a></p>
+      </div>
+      <div class="terminal self-start">
+        <pre class="command" tabindex="0"><code>{toolCall.command}</code></pre>
+        <Code class="landing-code" code={toolCall.output} lang="json" theme={theme} />
+      </div>
+    </div>
+  </section>
+
+  <section class="border-t border-border py-16 lg:py-24" aria-labelledby="sign-in">
+    <div class={wrap}>
+      <h2 class={h2} id="sign-in">Sign-in, on both sides</h2>
+      <p class="mt-4 max-w-[62ch] leading-relaxed text-muted-foreground text-pretty">
+        Each way to sign in is a plugin. An operation says <code class="font-mono text-[0.9em] text-foreground">auth: true</code> or names its scopes, and OpenAPI, the CLI and the clients know how to sign in.
+      </p>
+      <p class="mt-6 max-w-[62ch] border-s-2 border-(--failure) ps-4 leading-relaxed text-pretty">
+        <strong class="font-semibold text-(--failure)">The cryptography is unaudited.</strong> Do not protect real accounts with it.
+      </p>
+      <div class="mt-10 grid gap-x-12 gap-y-12 md:grid-cols-2 lg:grid-cols-3">
+        {signIn.map(([group, items]) => <GuideList group={group} items={items} />)}
+      </div>
+    </div>
+  </section>
+
   <section class="border-t border-border py-16 lg:py-24" aria-labelledby="inside">
     <div class={wrap}>
-      <h2 class={h2} id="inside">What is inside</h2>
+      <h2 class={h2} id="inside">What else is inside</h2>
       <p class="mt-4 max-w-[62ch] leading-relaxed text-muted-foreground text-pretty">
         A plugin adds its failures to the spec, so the OpenAPI document and the clients know them too.
       </p>
-      <div class="mt-10 grid gap-x-12 gap-y-12 md:grid-cols-2 lg:grid-cols-3">
-        {inside.map(([group, items]) => (
-          <div>
-            <h3 class="border-b border-border pb-3 text-xl font-semibold tracking-[-0.01em]">{group}</h3>
-            <ul class="m-0 mt-4 grid list-none gap-4 p-0">
-              {items.map(([name, page, text]) => (
-                <li>
-                  <a class={`${link} font-medium`} href={`/docs/guide/${page}`}>{name}</a>
-                  <span class="mt-1 block text-[0.9375rem] leading-relaxed text-muted-foreground text-pretty">{text}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ))}
+      <div class="mt-10 grid gap-x-12 gap-y-12 md:grid-cols-2">
+        {inside.map(([group, items]) => <GuideList group={group} items={items} />)}
       </div>
     </div>
   </section>

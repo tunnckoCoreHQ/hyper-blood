@@ -1,0 +1,21 @@
+---
+// A list of guides under one heading. An item is its name, its page in docs/guide and what it does.
+interface Props {
+  group: string;
+  items: [string, string, string][];
+}
+
+const { group, items } = Astro.props;
+---
+
+<div>
+  <h3 class="border-b border-border pb-3 text-xl font-semibold tracking-[-0.01em]">{group}</h3>
+  <ul class="m-0 mt-4 grid list-none gap-4 p-0">
+    {items.map(([name, page, text]) => (
+      <li>
+        <a class="font-medium text-foreground underline decoration-accent/60 underline-offset-4 hover:decoration-accent" href={`/docs/guide/${page}`}>{name}</a>
+        <span class="mt-1 block text-[0.9375rem] leading-relaxed text-muted-foreground text-pretty">{text}</span>
+      </li>
+    ))}
+  </ul>
+</div>
