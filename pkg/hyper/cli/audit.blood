@@ -35,15 +35,20 @@ pub fn audit() -> Vec<Finding> needs { hyper.App } {
 
     let doors = [e.clone() for e in s.endpoints if e.meta_of("auth_endpoint") == .Some("true")]
     if doors.len() > 0 {
-        let free = [line(e) for e in doors if e.meta_of("rate_limit").is_none()]
+        // The plugin adds its 429 to the spec. The meta key alone limits nothing.
+        let free = [line(e) for e in doors if !e.failures.any({ f => f.status == 429 })]
         out.push(if free.is_empty() { good("sec-auth-rate", "Every sign-in operation has a rate limit.") } else {
-            bad("sec-auth-rate", .Fail, "Sign-in operations without a rate limit: ${some(free)}", "Add `@hyper.meta(rate_limit: ..)`, so nobody can try passwords without end.")
+            bad("sec-auth-rate", .Fail, "Sign-in operations without a rate limit: ${some(free)}", "Add `@hyper.meta(rate_limit: ..)` and the plugin `hyper.rate_limit`, so nobody can try passwords without end.")
         })
     }
 
-    let cookies = [line(e) for e in s.endpoints if !e.is_read_only() && e.params.any({ p => p.at is .Cookie })]
-    if cookies.len() > 0 {
-        out.push(bad("sec-csrf", .Warn, "Operations that change data and read a cookie: ${some(cookies)}", "Put a CSRF plugin in front of them. The spec cannot say whether there is one."))
+    let by_cookie: bool = s.schemes.any({ x => x.proof is .ApiKey { at: .Cookie, .. } })
+    let targets = [e.clone() for e in s.endpoints if !e.is_read_only() && (by_cookie || e.params.any({ p => p.at is .Cookie }))]
+    if targets.len() > 0 {
+        let open = [line(e) for e in targets if !e.failures.any({ f => f.code == "cross_site_request" })]
+        out.push(if open.is_empty() { good("sec-csrf", "Every operation that changes data by a cookie refuses other sites.") } else {
+            bad("sec-csrf", .Warn, "Operations that change data by a cookie and take requests from other sites: ${some(open)}", "Use the plugin `hyper.session`, which refuses them. An operation with `csrf: \"off\"` must check the sender itself.")
+        })
     }
     out
 }

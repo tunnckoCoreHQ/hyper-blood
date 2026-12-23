@@ -166,7 +166,7 @@ service Login {
     @hyper.cookies(sid)
     fn login(sid: Option<str>) -> str
     @hyper.post(path: "/reset")
-    @hyper.meta(auth_endpoint: true, rate_limit: "5/m")
+    @hyper.meta(auth_endpoint: true, rate_limit: "5/1m", csrf: "off")
     fn reset() -> str
 }
 layer LoginLive: Login {
@@ -188,7 +188,7 @@ test "the security check finds open tools, sign-in without a limit, cookies and 
     }
     provide { LoginLive, Login.App } {
         let found = audit()
-        assert level(found, "sec-auth-rate") == .Some(.Fail) && found.any({ f => f.message.contains("POST /login") && !f.message.contains("/reset") })
+        assert level(found, "sec-auth-rate") == .Some(.Fail) && found.any({ f => f.message.contains("POST /login, POST /reset") })
         assert level(found, "sec-csrf") == .Some(.Warn) && level(found, "sec-headers") == .Some(.Pass) && level(found, "sec-mcp-auth") == .None
     }
 }
@@ -221,4 +221,21 @@ test "a rule that is a function is in the help" {
     let (_, defs) = hyper.describe<Pair>()
     let .Object { fields, .. } = defs.items[0].shape else { assert false; return }
     assert describe("", fields[0].ty, fields[0].rules, true, defs) == "(required, must be even)"
+}
+
+test "the security check sees the plugins that guard an operation" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), LoginLive, Login.App, hyper.rate_limit.Plugin(hyper.rate_limit.Config {}), hyper.session.Sessions(hyper.session.Config {}) } {
+        let found = audit()
+        let .Some(rate) = found.find({ f => f.id == "sec-auth-rate" }) else { assert false; return }
+        assert rate.level is .Fail && rate.message.contains("POST /login") && !rate.message.contains("/reset")
+        let .Some(csrf) = found.find({ f => f.id == "sec-csrf" }) else { assert false; return }
+        assert csrf.level is .Warn && csrf.message.contains("POST /reset") && !csrf.message.contains("/login")
+    }
+}
+
+test "a key in a header wins over the cookie of a session" {
+    let spec = Jobs.spec()
+    spec.add_scheme(hyper.Scheme { name: "session", proof: .ApiKey { at: .Cookie, name: "sid" } })
+    spec.add_scheme(hyper.Scheme { name: "key", proof: .ApiKey { at: .Header, name: "X-Api-Key" } })
+    assert key_place(spec) is .Some(p) && p.1 == "X-Api-Key"
 }

@@ -182,9 +182,13 @@ priv fn range(lo: Option<str>, hi: Option<str>) -> Option<str> {
 priv fn env_name(name: str) -> str { std.text.upper(hyper.internal.safe_name(name)) }
 
 /// Where the API takes its key and under which name, when an auth plugin says so in the spec.
+/// A key in a header or a query wins over a cookie, which is the session of a browser.
 priv fn key_place(s: hyper.Spec) -> Option<(hyper.Where, str)> {
+    let cookie: Option<(hyper.Where, str)> = .None
     for x in s.schemes {
-        if x.proof is .ApiKey { at, name } { return .Some((at, name.clone())) }
+        let .ApiKey { at, name } = x.proof else { continue }
+        if !(at is .Cookie) { return .Some((at, name.clone())) }
+        if cookie is .None { cookie = .Some((at, name.clone())) }
     }
-    .None
+    cookie
 }

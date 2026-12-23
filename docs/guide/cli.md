@@ -92,7 +92,7 @@ In a pipe, and with `--json`, the reply is on the standard output as it came. On
 | --- | --- | --- |
 | `sec-headers` | warning | Responses without `X-Content-Type-Options: nosniff` |
 | `sec-mcp-auth` | warning | A `tool: true` operation that changes data without `auth` |
-| `sec-csrf` | warning | An operation that changes data and reads a cookie. The spec cannot say whether a CSRF plugin guards it. |
-| `sec-auth-rate` | failure | An operation with `@hyper.meta(auth_endpoint: true)` and no `rate_limit` key |
+| `sec-csrf` | warning | An operation that changes data by a cookie and does not refuse other sites. `hyper.session` refuses them, and `csrf: "off"` turns that off. |
+| `sec-auth-rate` | failure | An operation with `@hyper.meta(auth_endpoint: true)` that never answers `429`. The key `rate_limit` needs the plugin `hyper.rate_limit`. |
 
-It does not see the options of a plugin or the size limits, because they are not in the spec.
+It sees a plugin by the failures that the plugin adds to the spec. It does not see the size limits, because they are not there.
