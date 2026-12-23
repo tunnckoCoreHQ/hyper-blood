@@ -1,0 +1,115 @@
+namespace hyper.oauth.resource
+
+priv const ISS: str = "https://id.example"
+priv const API: str = "https://api.example/v1"
+
+@derive(hyper.Api)
+priv service Files {
+    @hyper.get(path: "/open")
+    fn open() -> str
+    @hyper.get(path: "/me", auth: true)
+    fn me(who: hyper.Principal) -> str
+    @hyper.get(path: "/files", scopes: "files:read")
+    fn files() -> str
+}
+priv layer FilesLive: Files {
+    fn open() -> str { "open" }
+    fn me(who: hyper.Principal) -> str { who.subject.clone() }
+    fn files() -> str { "files" }
+}
+
+priv fn config() -> Config { Config { resource: API.clone(), authorization_servers: [ISS.clone()], scopes: ["files:read"] } }
+priv fn text(r: http.Response) -> str { std.bytes.to_str(r.body.as_bytes()) ?? "" }
+priv fn get(path: str, token: str = "") -> http.Response needs { hyper.App } {
+    let headers = if token.is_empty() { "" } else { "Authorization: Bearer $token\r\n" }
+    hyper.call(.Get, path, headers)
+}
+priv fn challenge_of(r: http.Response) -> str { r.header("WWW-Authenticate") ?? "" }
+
+/// An access token of RFC 9068, where `change` replaces a part of its claims.
+priv fn claims(from: str = "", to: str = "") -> str needs { std.sys.Clock } {
+    let now = hyper.jose.now()
+    let all = "{\"iss\":\"$ISS\",\"aud\":\"$API\",\"sub\":\"ada\",\"client_id\":\"app\",\"jti\":\"1\",\"iat\":$now,\"exp\":${now + 300},\"scope\":\"files:read\"}"
+    if from.is_empty() { all } else { all.replace(from, to) }
+}
+
+test "a JWT names the caller, and everything that is not an access token for this API is refused" {
+    provide { std.sys.Random.Live, std.sys.Clock.Live } {
+        let s = hyper.jose.Signer.from_jwk(hyper.jose.generate_jwk(.ES256)?)?
+        defer hyper.jose.Signer.wipe(move s)
+        let keys = hyper.jose.KeySet.new()
+        keys.add(s.verifier())
+        let good = hyper.jose.sign(s, claims(), "at+jwt")?
+        provide { FilesLive, Files.App, hyper.jose.Keys.Fixed(keys), Tokens.Jwt(ISS, API, false), Guard(config()) } {
+            assert text(get("/me", good)) == "ada" && text(get("/files", good)) == "files" && text(get("/open")) == "open"
+
+            assert get("/me", hyper.jose.sign(s, claims(), "JWT")?).status == 401
+            for (from, to) in [
+                (ISS.clone(), "https://evil.example"), (API.clone(), "https://other.example"), ("\"exp\":", "\"was\":"), ("\"sub\":", "\"was\":"),
+                ("\"client_id\":", "\"was\":"), ("\"jti\":", "\"was\":"), ("\"scope\":", "\"cnf\":{\"jkt\":\"x\"},\"scope\":"),
+            ] {
+                let r = get("/open", hyper.jose.sign(s, claims(from, to), "at+jwt")?)
+                assert r.status == 401 && challenge_of(r).contains("error=\"invalid_token\"")
+            }
+            assert get("/me", "${good}x").status == 401 && get("/me", "junk").status == 401
+
+            let poor = get("/files", hyper.jose.sign(s, claims("files:read", "other"), "at+jwt")?)
+            assert poor.status == 403 && challenge_of(poor).contains("error=\"insufficient_scope\", scope=\"files:read\"")
+        }
+    }
+}
+
+test "a client without a token learns where to sign in" {
+    provide { std.sys.Clock.Live, FilesLive, Files.App, hyper.jose.Keys.Fixed(hyper.jose.KeySet.new()), Tokens.Jwt(ISS, API, false), Guard(config()) } {
+        let r = get("/me")
+        assert r.status == 401
+        assert challenge_of(r) == "Bearer resource_metadata=\"https://api.example/.well-known/oauth-protected-resource/v1\""
+        let doc = get("/.well-known/oauth-protected-resource/v1")
+        assert doc.status == 200 && doc.header("Access-Control-Allow-Origin") == .Some("*")
+        let m = std.json.decode<hyper.oauth.ResourceMetadata>(text(doc))?
+        assert m.resource == API && m.authorization_servers == [ISS.clone()] && m.scopes_supported == ["files:read"]
+        assert get("/open").header("WWW-Authenticate") is .None
+        let spec = hyper.App.spec()
+        assert spec.schemes.any({ s => s.proof == hyper.Proof.OAuth { metadata: "https://id.example/.well-known/oauth-authorization-server", scopes: [("files:read", "files:read")] } })
+        assert spec.endpoints.all({ e => e.failures.any({ f => f.code == "auth_unavailable" }) })
+    }
+}
+
+priv fn asking(any_audience: bool = false) -> Introspection {
+    Introspection { endpoint: "https://id.example/introspect", issuer: ISS.clone(), audience: API.clone(), client_id: "api", client_secret: "s3:cret", any_audience }
+}
+
+test "the provider says whether a token is good" {
+    provide { std.sys.Clock.Live, http.Client.Stub(.empty()), FilesLive, Files.App, Tokens.Introspect(asking()), Guard(config()) } {
+        let active = claims("{", "{\"active\":true,")
+        let cases: Vec<(str, u16)> = [
+            (active.clone(), 200), ("{\"active\":false}", 401), ("{\"active\":\"true\"}", 401), ("{}", 401), (claims(), 401),
+            (active.replace(ISS, "https://evil.example"), 401), (active.replace(API, "https://other.example"), 401),
+            (active.replace("\"aud\":", "\"was\":"), 401), (active.replace("\"exp\":", "\"exp\":1,\"was\":"), 401),
+            (active.replace("\"scope\":", "\"cnf\":{\"jkt\":\"x\"},\"scope\":"), 401), ("oops", 503), ("{\"active\":false,\"active\":true}", 503),
+        ]
+        for (answer, status) in cases {
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on_post("/introspect", 200, answer)
+            assert get("/me", "opaque").status == status
+        }
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/introspect", 500, active)
+        assert get("/me", "opaque").status == 503
+
+        let sent = http.ClientStubCtrl.requests()
+        assert sent[0].headers.get("Authorization") == .Some(hyper.oauth.basic("api", "s3:cret"))
+        assert sent[0].body == http.ClientBody.Text { data: "token=opaque&token_type_hint=access_token" }
+        let before = sent.len()
+        assert get("/open").status == 200 && http.ClientStubCtrl.request_count() == before
+    }
+}
+
+test "a bad configuration does not start" {
+    for bad in [
+        Config { resource: "http://api.example", authorization_servers: [ISS.clone()] }, Config { resource: API.clone(), authorization_servers: [] },
+        Config { resource: API.clone(), authorization_servers: ["http://id.example"] },
+    ] { assert (try prepared(bad)) is .Err(_) }
+    assert (try introspection_ok(Introspection { endpoint: "http://id.example/i", ..asking() })) is .Err(_)
+    assert (try introspection_ok(Introspection { client_secret: "", ..asking() })) is .Err(_)
+}

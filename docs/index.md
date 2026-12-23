@@ -24,6 +24,7 @@ Blood is a pre-alpha language and its cryptography is unaudited, so do not use t
 - [HTTP plugins](guide/http-plugins.md): CORS, security headers, ETags, compression, timing and health probes
 - [Sign and verify tokens](guide/jose.md): JWT, JWS, JWK and JWKS
 - [Sign-in with JWT](guide/jwt.md): the caller from a bearer token
+- [Take the tokens of an OAuth provider](guide/oauth-api.md): protect an API, and tell clients where to sign in
 - [Test an API](guide/testing.md): requests in memory, assertions, a check against the spec and a fuzzer
 - [Command line](guide/cli.md): the commands of your app, and a CLI for your API
 - [Sessions](guide/sessions.md): sign a person in with a cookie
