@@ -1,0 +1,325 @@
+/// The MCP server of an app. A tool call becomes an HTTP request in memory that goes through the
+/// app, so its plugins, guards and checks run as they do for a request from the network.
+namespace hyper.mcp
+
+/// Who calls a tool, as the request around the call says it.
+pub struct Caller {
+    /// Header lines, each with its CRLF.
+    pub headers: str = "",
+    pub principal: Option<hyper.Principal> = .None,
+    pub vars: Map<str, str> = Map.new(),
+    /// What [[hyper.client_ip]] reads.
+    pub peer: str = "",
+    pub tls: bool = false,
+    pub proxies: u64 = 0,
+    pub ip_header: str = "",
+}
+
+/// Gives a tool call the caller that a plugin around [[Mcp]] has found.
+priv layer Carry(caller: Caller): hyper.App needs { hyper.App } {
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        c.peer = caller.peer.clone()
+        c.tls = caller.tls
+        c.proxies = caller.proxies
+        c.ip_header = caller.ip_header.clone()
+        if c.principal.is_none() { c.principal = caller.principal.clone() }
+        for k in caller.vars.keys_view() {
+            if caller.vars.lookup(k) is .Some(v) { c.set(k, v) }
+        }
+        hyper.App.handle(mut c)
+    }
+    ..
+}
+
+/// What the server knows about the app. It is made once, because the definition does not change.
+pub struct Server {
+    pub spec: hyper.Spec,
+    pub tools: Vec<hyper.Endpoint>,
+    pub hello: Hello,
+    /// See [[Options.resource_metadata]].
+    pub resource_metadata: str,
+    priv router: http.Router,
+}
+
+priv fn compile() -> http.Router needs { hyper.App } fails { http.RouteConflict } {
+    provide { hyper.Http } { http.compile_app()? }
+}
+
+pub fn Server.open(instructions: str, resource_metadata: str) -> Server needs { hyper.App } fails { http.RouteConflict } {
+    let spec = hyper.App.spec()
+    let tools = tools_of(spec)
+    let hello = Hello {
+        name: if spec.title.is_empty() { "hyper" } else { spec.title.clone() }, version: spec.version.clone(),
+        instructions: if instructions.is_empty() { spec.description.clone() } else { instructions.clone() },
+        resources: tools.any({ e => is_resource(e) }),
+    }
+    Server { spec, tools, hello, resource_metadata: resource_metadata.clone(), router: compile()? }
+}
+
+/// Answers one JSON-RPC message for `caller`.
+pub fn Server.answer(s: Server, message: [u8], caller: Caller) -> Reply needs { hyper.App } fails { http.Answered } {
+    converse(message, s.hello, { method, params => outcome(s, method, params, caller) })?
+}
+
+priv fn outcome(s: Server, method: str, params: std.json.Value, caller: Caller) -> Outcome needs { hyper.App } {
+    try { .Done { value: run(s, method, params, caller)? } } catch {
+        jsonrpc.RpcError { code, message, data } => .Failed { error: jsonrpc.RpcError { code, message, data } },
+        http.Answered { answer } => .Answered { answer },
+    }
+}
+
+priv fn run(s: Server, method: str, params: std.json.Value, caller: Caller) -> std.json.Value needs { hyper.App } fails { jsonrpc.RpcError, http.Answered } {
+    match method {
+        "tools/list" => listed("tools", [describe_tool(e, s.spec.defs) for e in s.tools]),
+        "tools/call" => call_tool(s, params, caller)?,
+        "resources/list" => listed("resources", [describe_resource(e) for e in s.tools if is_resource(e) && !is_template(e)]),
+        "resources/templates/list" => listed("resourceTemplates", [describe_resource(e) for e in s.tools if is_resource(e) && is_template(e)]),
+        "resources/read" => read_resource(s, params, caller)?,
+        _ => fail jsonrpc.RpcError.method_not_found_name(method),
+    }
+}
+
+priv fn listed(key: str, move items: Vec<std.json.Value>) -> std.json.Value {
+    let m = hyper.openapi.Members.new()
+    m.put(key, hyper.openapi.list_of(move items))
+    m.finish()
+}
+
+priv fn call_tool(s: Server, params: std.json.Value, caller: Caller) -> std.json.Value needs { hyper.App } fails { jsonrpc.RpcError, http.Answered } {
+    let name = text_of(params, "name")
+    if name.is_empty() { fail jsonrpc.RpcError.invalid_params("The name of the tool is missing.") }
+    let e = s.tools.find({ e => e.id() == name }) ?? fail jsonrpc.RpcError.invalid_params("Unknown tool: $name")
+
+    let args: std.json.Value = if params.get_first_view("arguments") is .Some(a) { a.to_owned() } else { .Null }
+    let call = try { call_of(e, args)? } catch { http.Answered { answer } => return tool_result(e, s.spec.defs, answer) }
+    let answer = send(s, e, call, caller)
+    challenge(s, e, answer.status, caller)?
+    tool_result(e, s.spec.defs, answer)
+}
+
+/// Sends the request of `call` through the app, but only when the router takes it to `e`. A value
+/// in the path can name the route of another operation, which may not be a tool.
+priv fn send(s: Server, e: hyper.Endpoint, call: Call, caller: Caller) -> http.Response needs { hyper.App } {
+    let rx = std.bytes.Bytes.new()
+    rx.push_str(http.method_name(e.method))
+    rx.push_byte(' ')
+    rx.push_str(call.target)
+    rx.push_str(" HTTP/1.1\r\nHost: localhost\r\n")
+    rx.push_str(merge_headers(caller.headers, call.headers))
+    if call.body.len() > 0 {
+        rx.push_str("Content-Length: ")
+        rx.push_u64(call.body.len())
+        rx.push_str("\r\n")
+    }
+    rx.push_str("\r\n")
+    rx.push_bytes(call.body)
+
+    let scan: u64 = 0
+    let wire = match http.next_request(rx.view_of(), mut scan, rx.len()) {
+        .Whole { req } => req,
+        .Refused { status, .. } => return hyper.problem(status, "bad_request", "The arguments do not make a valid request."),
+        .More => return hyper.problem(400, "bad_request", "The arguments do not make a valid request."),
+    }
+    let req = http.Request.from_wire(wire, move rx)
+    if !leads_to(s.router, req, e.route) {
+        return hyper.invalid_one("path", "invalid", "the path arguments do not lead to this tool")
+    }
+    provide { Carry(caller), hyper.Http } { http.dispatch(s.router, mut req) }
+}
+
+priv fn leads_to(router: http.Router, req: http.Request, route: u32) -> bool {
+    let spans: [http.ParamSpan; 16] = [http.ParamSpan { off: 0, len: 0 }; 16]
+    match router.match_bytes(req.method(), req.path(), mut spans) {
+        .Found { index, .. } => index == route.to_u64(),
+        _ => false,
+    }
+}
+
+priv fn name_of(line: str) -> str { line[0..line.find(":") ?? line.len()].trim().clone() }
+
+/// The lines of `base`, without the ones that `own` sets again, and then `own`.
+priv fn merge_headers(base: str, own: str) -> str {
+    let taken: Vec<str> = [std.text.ascii_lower_str(name_of(l)) for l in own.split("\r\n") if !l.is_empty()]
+    let out: str = ""
+    for l in base.split("\r\n") {
+        if l.is_empty() || taken.contains(std.text.ascii_lower_str(name_of(l))) { continue }
+        out.push(l)
+        out.push("\r\n")
+    }
+    out.push(own)
+    out
+}
+
+/// The header lines of the MCP request that its tool calls carry.
+pub fn forwarded_headers(req: http.Request) -> str {
+    let raw: [u8] = req.rx.view_of()
+    let from: u64 = req.head.headers.off.to_u64()
+    let to: u64 = from + req.head.headers.len.to_u64()
+    if to > raw.len() { return "" }
+    let lines: str = std.bytes.to_str(raw[from..to]) ?? ""
+    let out: str = ""
+    for l in lines.split("\r\n") {
+        if l.is_empty() || !is_forwarded(name_of(l)) { continue }
+        out.push(l)
+        out.push("\r\n")
+    }
+    out
+}
+
+/// The answer to a caller that must sign in or needs more scopes. This is the hook for MCP
+/// authorization: `metadata` is the URL of the protected-resource metadata, where a client finds
+/// the authorization server.
+pub fn challenge_response(status: u16, metadata: str, scopes: Vec<str>, with_token: bool) -> http.Response {
+    let parts: Vec<str> = []
+    if status == 403 { parts.push("error=\"insufficient_scope\"") } else if with_token { parts.push("error=\"invalid_token\"") }
+    if !scopes.is_empty() { parts.push("scope=\"${std.text.join(scopes, " ")}\"") }
+    if !metadata.is_empty() { parts.push("resource_metadata=\"$metadata\"") }
+    let value: str = if parts.is_empty() { "Bearer" } else { "Bearer ${std.text.join(parts, ", ")}" }
+    let message: str = if status == 403 { "The caller lacks a scope." } else { "This needs a known caller." }
+    hyper.mcp.internal.refuse(status, message).with_header("WWW-Authenticate", value)
+}
+
+/// With [[Options.resource_metadata]], a refused caller gets the HTTP status that makes an MCP
+/// client sign in. Without it, the client could do nothing with it, so the tool reports the error.
+priv fn challenge(s: Server, e: hyper.Endpoint, status: u16, caller: Caller) fails { http.Answered } {
+    if s.resource_metadata.is_empty() || !e.auth { return }
+    if status == 401 || (status == 403 && !e.scopes.is_empty()) {
+        let with_token: bool = std.text.ascii_lower_str(caller.headers).contains("authorization:")
+        fail http.Answered { answer: challenge_response(status, s.resource_metadata, e.scopes, with_token) }
+    }
+}
+
+// ── Results ─────────────────────────────────────────────────────────────────────────────────
+
+priv fn media_of(r: http.Response) -> str {
+    let full: str = if r.content_type.is_empty() { "text/plain" } else { r.content_type.clone() }
+    std.text.ascii_lower_str(full[0..full.find(";") ?? full.len()].trim())
+}
+
+priv fn text_item(text: str) -> std.json.Value {
+    let m = hyper.openapi.Members.new()
+    m.text("type", "text")
+    m.text("text", text)
+    m.finish()
+}
+
+/// Bytes that are no text: an image, a sound, or a resource in the result.
+priv fn binary_item(uri: str, media: str, bytes: [u8]) -> std.json.Value {
+    let data = std.enc.base64_str(bytes, .Standard)
+    let m = hyper.openapi.Members.new()
+    if media.starts_with("image/") || media.starts_with("audio/") {
+        m.text("type", media[0..5])
+        m.text("data", data)
+        m.text("mimeType", media)
+        return m.finish()
+    }
+    let inner = hyper.openapi.Members.new()
+    inner.text("uri", uri)
+    inner.text("mimeType", media)
+    inner.text("blob", data)
+    m.text("type", "resource")
+    m.put("resource", inner.finish())
+    m.finish()
+}
+
+/// The result of a tool. An answer of 400 and up is a tool error, whose text is the problem with
+/// its code and its fix, so that the model can correct the call.
+pub fn tool_result(e: hyper.Endpoint, defs: hyper.Defs, r: http.Response) -> std.json.Value {
+    let bytes = r.body.as_bytes()
+    let media = media_of(r)
+    let items: Vec<std.json.Value> = []
+    if bytes.len() > 0 {
+        if (try std.bytes.to_str(bytes)) is .Ok(text) && !media.starts_with("image/") && !media.starts_with("audio/") {
+            items.push(text_item(text))
+        } else {
+            items.push(binary_item("api://${e.path}", media, bytes))
+        }
+    } else if r.status >= 400 {
+        items.push(text_item("The operation answered with the status ${r.status}."))
+    }
+
+    let m = hyper.openapi.Members.new()
+    m.put("content", hyper.openapi.list_of(move items))
+    if r.status >= 400 {
+        m.put("isError", .Bool { value: true })
+        return m.finish()
+    }
+    if output_schema(e, defs).is_some() && (try std.json.Value.parse_bytes(bytes)) is .Ok(v) {
+        if object_def(e.reply.ty, defs).is_some() {
+            m.put("structuredContent", v)
+        } else {
+            let wrapped = hyper.openapi.Members.new()
+            wrapped.put("result", v)
+            m.put("structuredContent", wrapped.finish())
+        }
+    }
+    m.finish()
+}
+
+// ── Resources ───────────────────────────────────────────────────────────────────────────────
+
+/// A tool that only reads is a resource too, at `api://` and its path, when a URI can hold
+/// everything it needs.
+pub fn is_resource(e: hyper.Endpoint) -> bool {
+    e.method is .Get && !e.params.any({ p => p.at is .Header && p.required && !from_caller(p) })
+}
+
+priv fn is_template(e: hyper.Endpoint) -> bool { e.params.any({ p => p.at is .Path || (p.at is .Query && p.required) }) }
+
+priv fn describe_resource(e: hyper.Endpoint) -> std.json.Value {
+    let m = hyper.openapi.Members.new()
+    let uri: str = "api://"
+    for i in 0..e.path.split("/").len() {
+        let part = e.path.split("/")[i]
+        if i > 0 { uri.push("/") }
+        if part.starts_with("*") { uri.push("{+${part[1..]}}") } else { uri.push(part) }
+    }
+    if is_template(e) {
+        let keys: Vec<str> = [if p.ty is .List { .. } { "${p.wire}*" } else { p.wire.clone() } for p in e.params if p.at is .Query]
+        if !keys.is_empty() { uri.push("{?${std.text.join(keys, ",")}}") }
+        m.text("uriTemplate", uri)
+    } else {
+        m.text("uri", uri)
+    }
+    m.text("name", e.id())
+    m.text_if("description", description_of(e))
+    m.text_if("mimeType", e.reply.media)
+    m.finish()
+}
+
+/// The error code of the protocol for a resource that is not there.
+const NO_RESOURCE: i32 = -32002
+
+priv fn read_resource(s: Server, params: std.json.Value, caller: Caller) -> std.json.Value needs { hyper.App } fails { jsonrpc.RpcError, http.Answered } {
+    let uri = text_of(params, "uri")
+    if !uri.starts_with("api:///") { fail jsonrpc.RpcError.new(NO_RESOURCE, "Resource not found") }
+    let target: str = uri[6..].clone()
+    for b in std.bytes.of_str(target) {
+        if b <= ' ' || b == '#' || b >= 127 { fail jsonrpc.RpcError.invalid_params("The URI is not valid.") }
+    }
+    let path: str = target[0..target.find("?") ?? target.len()].clone()
+    let e = s.tools.find({ e => is_resource(e) && leads_path(s.router, path, e.route) }) ?? fail jsonrpc.RpcError.new(NO_RESOURCE, "Resource not found")
+
+    let r = send(s, e, Call { target }, caller)
+    challenge(s, e, r.status, caller)?
+    let bytes = r.body.as_bytes()
+    let text = std.bytes.to_str(bytes) ?? ""
+    if r.status >= 400 {
+        let code: i32 = if r.status == 404 { NO_RESOURCE } else if r.status < 500 { jsonrpc.ERR_INVALID_PARAMS } else { jsonrpc.ERR_INTERNAL_ERROR }
+        fail jsonrpc.RpcError { code, message: "The operation answered with the status ${r.status}.", data: if (try std.json.Value.parse(text)).is_ok() { .Some(text) } else { .None } }
+    }
+
+    let item = hyper.openapi.Members.new()
+    item.text("uri", uri)
+    item.text("mimeType", media_of(r))
+    if bytes.len() == 0 || !text.is_empty() { item.text("text", text) } else { item.text("blob", std.enc.base64_str(bytes, .Standard)) }
+    listed("contents", [item.finish()])
+}
+
+priv fn leads_path(router: http.Router, path: str, route: u32) -> bool {
+    let spans: [http.ParamSpan; 16] = [http.ParamSpan { off: 0, len: 0 }; 16]
+    match router.match_bytes(.Get, path, mut spans) {
+        .Found { index, .. } => index == route.to_u64(),
+        _ => false,
+    }
+}

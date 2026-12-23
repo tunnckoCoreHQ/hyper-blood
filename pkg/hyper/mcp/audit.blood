@@ -1,0 +1,46 @@
+namespace hyper.mcp
+
+@derive(std.Json, Eq, Show)
+pub struct AuditedTool {
+    pub name: str,
+    pub description: str,
+    pub method: str,
+    pub path: str,
+    pub auth: bool,
+    pub scopes: Vec<str>,
+}
+
+/// What an app gives to models.
+@derive(std.Json, Eq, Show)
+pub struct Audit {
+    pub operations: u64,
+    pub tools: Vec<AuditedTool>,
+    /// The tools that can change data for a caller that nobody knows.
+    pub open_writes: Vec<str>,
+    /// The tools without a description, which a model has to guess about.
+    pub undescribed: Vec<str>,
+}
+
+pub fn audit(s: hyper.Spec) -> Audit {
+    let tools = tools_of(s)
+    Audit {
+        operations: s.endpoints.filter({ e => !e.hidden }).len(),
+        tools: [AuditedTool {
+            name: e.id(), description: description_of(e), method: http.method_name(e.method), path: e.path.clone(), auth: e.auth, scopes: e.scopes.clone(),
+        } for e in tools],
+        open_writes: [e.id() for e in tools if !e.auth && !e.is_read_only()],
+        undescribed: [e.id() for e in tools if description_of(e).is_empty()],
+    }
+}
+
+/// The audit for people, one tool in each line.
+pub fn Audit.text(a: Audit) -> str {
+    let lines: Vec<str> = ["${a.tools.len()} of ${a.operations} operations are tools."]
+    for t in a.tools {
+        let access: str = if t.auth { " [auth]" } else if a.open_writes.contains(t.name) { " [open]" } else { "" }
+        lines.push("  ${t.method} ${t.path}  ${t.name}$access")
+    }
+    if !a.open_writes.is_empty() { lines.push("Anybody can change data with: ${std.text.join(a.open_writes, ", ")}. Set auth: true on them.") }
+    if !a.undescribed.is_empty() { lines.push("No description: ${std.text.join(a.undescribed, ", ")}.") }
+    std.text.join(lines, "\n")
+}

@@ -1,0 +1,60 @@
+namespace hyper.mcp
+
+pub struct StdioOptions {
+    /// Header lines that each tool call carries, such as `Authorization: Bearer ..`, because
+    /// standard input has no headers.
+    pub headers: str = "",
+    pub instructions: str = "",
+    /// The largest message in bytes. A larger one ends the server.
+    pub max_message: u64 = 1048576,
+}
+
+/// Serves the tools over standard input and output, one JSON-RPC message in each line, until the
+/// input ends. Nothing else may write to standard output meanwhile.
+pub fn serve_stdio(options: StdioOptions) needs { hyper.App, std.sys.Stdio } fails { std.sys.IoError, http.RouteConflict } {
+    let server = Server.open(options.instructions, "")?
+    let caller = Caller { headers: header_lines(options.headers) }
+    let input = std.bytes.Bytes.new()
+    let seen: u64 = 0
+    loop {
+        let got = std.sys.Stdio.read_in(mut input)?
+        let from: u64 = 0
+        loop {
+            let end = std.bytes.find_byte(input.view_of(), std.num.max(seen, from), input.len(), '\n')
+            if end >= input.len() { break }
+            if !answer_line(server, caller, input.view_range(from, end))? { return }
+            from = end + 1
+        }
+
+        let rest = std.bytes.Bytes.new()
+        rest.push_bytes(input.view_range(from, input.len()))
+        input = move rest
+        seen = input.len()
+        if got == 0 {
+            if seen > 0 { let _ = answer_line(server, caller, input.view_of())? }
+            return
+        }
+        if seen > options.max_message {
+            std.sys.Stdio.eprintln("mcp: a message is larger than ${options.max_message} bytes")
+            return
+        }
+    }
+}
+
+priv fn header_lines(text: str) -> str {
+    let out: str = ""
+    for l in text.lines() {
+        if !l.trim().is_empty() { out.push("${l.trim()}\r\n") }
+    }
+    out
+}
+
+/// Whether the client still reads.
+priv fn answer_line(server: Server, caller: Caller, line: [u8]) -> bool needs { hyper.App, std.sys.Stdio } fails { std.sys.IoError } {
+    if (std.bytes.to_str(line) ?? "?").trim().is_empty() { return true }
+    let reply = try { server.answer(line, caller)? } catch { http.Answered { .. } => return true }
+    if reply.body.is_empty() { return true }
+    let out: str = reply.body.clone()
+    out.push("\n")
+    std.sys.Stdio.write_out_or_broken_pipe(out)?
+}

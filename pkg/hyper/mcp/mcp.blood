@@ -1,0 +1,64 @@
+/// `hyper.mcp`: the operations with `tool: true` as tools of the Model Context Protocol.
+///
+///     provide { std.sys.Host, TodosInMemory, Todos.App, hyper.mcp.Mcp(.{}) } { hyper.serve(8080)? }
+///
+/// Put it after the plugins that act on an operation, because a tool call goes through the
+/// plugins before it in `provide`. An auth plugin may stand on either side.
+namespace hyper.mcp
+
+pub struct Options {
+    pub path: str = "/mcp",
+    /// Web origins that may call the server, such as `https://app.example.com`. Loopback origins
+    /// and clients that send no `Origin` always may.
+    pub allowed_origins: Vec<str> = [],
+    /// Whether every message needs a known caller. An auth plugin after this one finds the caller.
+    pub auth: bool = false,
+    /// The scopes that every message needs, with `auth`.
+    pub scopes: str = "",
+    /// The URL of the protected-resource metadata (RFC 9728). With it, a tool that needs a caller
+    /// answers `401` or `403` with `WWW-Authenticate`, and an MCP client signs in.
+    pub resource_metadata: str = "",
+    /// What a model should know about the tools. The description of the API when empty.
+    pub instructions: str = "",
+    /// The largest message in bytes.
+    pub max_body: u64 = 1048576,
+}
+
+/// Serves Streamable HTTP without sessions: each `POST` gets its answer as JSON. The server never
+/// speaks first, so a `GET` for a stream answers `405`.
+pub layer Mcp(move options: Options): hyper.App needs { hyper.App } {
+    let server: Option<Server> = open_for(options)
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        hyper.App.routes(mut b)?
+        b.add(.Post, options.path, hyper.route_id("hyper.mcp", 0), http.RoutePolicy { max_body: .Some(options.max_body) })?
+    }
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        if c.route() != hyper.route_id("hyper.mcp", 0) { return hyper.App.handle(mut c) }
+        let .Some(s) = server else { return hyper.problem(500, "internal", "Something went wrong.") }
+        try { post(s, options, c)? } catch { http.Answered { answer } => answer }
+    }
+    ..
+}
+
+priv fn post(server: Server, options: Options, c: hyper.Ctx) -> http.Response needs { hyper.App } fails { http.Answered } {
+    hyper.mcp.internal.check_transport(c, options.allowed_origins)?
+    if options.auth {
+        try { hyper.guard(c, options.scopes)? } catch {
+            http.Answered { answer } => fail http.Answered {
+                answer: challenge_response(answer.status, options.resource_metadata, hyper.internal.words(options.scopes, " "), c.header("Authorization").is_some()),
+            },
+        }
+    }
+    let caller = Caller {
+        headers: forwarded_headers(c.req), principal: c.principal.clone(), vars: c.vars.clone(),
+        peer: c.peer.clone(), tls: c.tls, proxies: c.proxies, ip_header: c.ip_header.clone(),
+    }
+    hyper.mcp.internal.respond(server.answer(c.req.body_bytes(), caller)?)
+}
+
+/// `None` when two routes clash. `hyper.serve` finds the same clash and does not start, so the
+/// layer does not make each app handle it a second time.
+priv fn open_for(options: Options) -> Option<Server> needs { hyper.App } {
+    (try Server.open(options.instructions, options.resource_metadata)).ok()
+}

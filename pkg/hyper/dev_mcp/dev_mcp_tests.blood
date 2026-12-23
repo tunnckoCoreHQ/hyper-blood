@@ -1,0 +1,79 @@
+namespace hyper.dev_mcp
+
+@derive(hyper.Failure)
+enum HiError {
+    /// Nobody is there.
+    @hyper.Failure(status: 404) Nobody,
+}
+
+@derive(hyper.Api)
+service Hi {
+    /// Says hi.
+    @hyper.get(path: "/hi/{name}", tags: "greet")
+    fn say(name: str) -> str fails { HiError }
+    @hyper.post(path: "/reset", tool: true)
+    fn reset()
+    @hyper.get(path: "/internal", hidden: true)
+    fn internal() -> str
+}
+layer HiLive: Hi {
+    fn say(name: str) -> str fails { HiError } { name.clone() }
+    fn reset() {}
+    fn internal() -> str { "s" }
+}
+
+const JSON: str = "Content-Type: application/json\r\n"
+
+fn send(body: str, headers: str = "") -> http.Response needs { hyper.App } { hyper.call(.Post, "/.hyper/mcp", JSON.concat(headers), body) }
+fn ask(name: str, args: str = "{}") -> str needs { hyper.App } {
+    let r = send("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$name\",\"arguments\":$args}}")
+    std.bytes.to_str(r.body.as_bytes()) ?? ""
+}
+
+const PING: str = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#
+
+test "the route does not exist until it is enabled" {
+    provide { HiLive, Hi.App, DevMcp(Options {}) } {
+        assert send(PING).status == 404
+        assert hyper.call(.Get, "/hi/a").status == 200
+    }
+}
+
+test "the tools show the routes, one route and the audit" {
+    provide { HiLive, Hi.App, DevMcp(Options { enabled: true }) } {
+        assert send(PING).status == 200
+        let list = ask("list_routes")
+        assert list.contains(r#""id":"hi_say","method":"GET","path":"/hi/{name}","summary":"Says hi.","tags":["greet"]"#) && !list.contains("internal")
+        let one = ask("get_route", r#"{"method":"get","path":"/hi/{name}"}"#)
+        assert one.contains(r#""input":{"type":"object","properties":{"name":{"type":"string"}}"#) && one.contains(r#""code":"nobody""#)
+        assert ask("get_route", r#"{"method":"GET","path":"/internal"}"#).contains("route_not_found")
+        assert ask("audit_tools").contains(r#""open_writes":["hi_reset"]"#)
+        assert ask("nope").contains("-32602")
+    }
+}
+
+test "only this machine may call it" {
+    provide { HiLive, Hi.App, DevMcp(Options { enabled: true, allowed_hosts: ["dev.internal:8080"] }) } {
+        for host in ["[::1]:3000", "127.0.0.1:8080", "localhost", "dev.internal:8080"] { assert send(PING, "Host: $host\r\n").status == 200 }
+        for host in ["evil.example.com", "localhost.evil.example", "dev.internal"] { assert send(PING, "Host: $host\r\n").status == 403 }
+        assert send(PING, "Origin: https://evil.example\r\n").status == 403
+        assert send(PING, "Origin: null\r\n").status == 403
+        assert send(PING, "Origin: http://localhost:3000\r\n").status == 200
+        assert hyper.call(.Post, "/.hyper/mcp", "Content-Type: text/plain\r\n", PING).status == 415
+        assert send(PING, "MCP-Protocol-Version: 1999-01-01\r\n").status == 400
+        assert send(r#"{"jsonrpc":"2.0","method":"notifications/cancelled"}"#).status == 202
+    }
+}
+
+layer Peer(ip: str): hyper.App needs { hyper.App } {
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        c.peer = ip.clone()
+        hyper.App.handle(mut c)
+    }
+    ..
+}
+
+test "the socket counts more than the Host header" {
+    provide { HiLive, Hi.App, DevMcp(Options { enabled: true }), Peer("203.0.113.9") } { assert send(PING, "Host: localhost\r\nX-Forwarded-For: 127.0.0.1\r\n").status == 403 }
+    provide { HiLive, Hi.App, DevMcp(Options { enabled: true }), Peer("127.0.0.1") } { assert send(PING).status == 200 }
+}

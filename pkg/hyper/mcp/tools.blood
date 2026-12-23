@@ -1,0 +1,303 @@
+/// The tools of an API: what `tools/list` says, and the HTTP request that a tool call becomes.
+namespace hyper.mcp
+
+/// One argument of a tool. `param` is `None` for the body.
+pub struct Argument {
+    pub name: str,
+    pub param: Option<hyper.Param>,
+}
+
+/// The operations that are tools, each name once. A hidden operation is never one, and
+/// neither is a stream, because a tool call has one whole answer.
+pub fn tools_of(s: hyper.Spec) -> Vec<hyper.Endpoint> {
+    let names: Vec<str> = []
+    let out: Vec<hyper.Endpoint> = []
+    for e in s.endpoints {
+        if !e.tool || e.hidden || e.stream || names.contains(e.id()) { continue }
+        names.push(e.id())
+        out.push(e.clone())
+    }
+    out
+}
+
+/// Whether the caller's own request decides the value: a cookie, or a header that describes the
+/// connection or the credentials. Such a parameter is no argument, so a model never writes one.
+priv fn from_caller(p: hyper.Param) -> bool {
+    match p.at {
+        .Cookie => true,
+        .Header => is_credential(p.wire) || !is_forwarded(p.wire),
+        _ => false,
+    }
+}
+
+priv fn is_credential(name: str) -> bool {
+    match std.text.ascii_lower_str(name) { "authorization" | "proxy-authorization" | "cookie" => true, _ => false }
+}
+
+/// Whether a tool call carries the header `name` of the MCP request. The others describe the MCP
+/// request itself, and not the call inside it.
+pub fn is_forwarded(name: str) -> bool {
+    let low = std.text.ascii_lower_str(name)
+    if low.starts_with("mcp-") { return false }
+    match low {
+        "accept" | "accept-encoding" | "connection" | "content-encoding" | "content-length" | "content-type" | "expect" | "host"
+            | "idempotency-key" | "if-none-match" | "if-modified-since" | "keep-alive" | "last-event-id" | "origin" | "range" | "te" | "trailer"
+            | "transfer-encoding" | "upgrade" => false,
+        _ => true,
+    }
+}
+
+/// The arguments of `e`: each parameter under its name, and the body as `body`. A name that is
+/// taken gets the place in front of it, such as `query_body`.
+pub fn arguments_of(e: hyper.Endpoint) -> Vec<Argument> {
+    let has_body: bool = !e.body.media.is_empty()
+    let out: Vec<Argument> = []
+    for p in e.params {
+        if from_caller(p) { continue }
+        let taken: bool = (has_body && p.name == "body") || out.any({ a => a.name == p.name })
+        let name: str = if taken { "${p.at.name()}_${p.name}" } else { p.name.clone() }
+        out.push(Argument { name, param: .Some(p.clone()) })
+    }
+    if has_body { out.push(Argument { name: "body", param: .None }) }
+    out
+}
+
+/// What `tools/list` says about `e`.
+pub fn describe_tool(e: hyper.Endpoint, defs: hyper.Defs) -> std.json.Value {
+    let m = hyper.openapi.Members.new()
+    m.text("name", e.id())
+    m.text_if("description", description_of(e))
+    m.put("inputSchema", input_schema(e, defs))
+    if output_schema(e, defs) is .Some(schema) { m.put("outputSchema", schema) }
+
+    let notes = hyper.openapi.Members.new()
+    notes.put("readOnlyHint", .Bool { value: e.is_read_only() })
+    if !e.is_read_only() { notes.put("destructiveHint", .Bool { value: true }) }
+    notes.put("idempotentHint", .Bool { value: e.is_idempotent() })
+    m.put("annotations", notes.finish())
+    m.finish()
+}
+
+pub fn description_of(e: hyper.Endpoint) -> str {
+    let parts: Vec<str> = []
+    if !e.summary.is_empty() { parts.push(e.summary.clone()) }
+    if !e.description.is_empty() { parts.push(e.description.clone()) }
+    if e.deprecated { parts.push("Deprecated.") }
+    std.text.join(parts, "\n\n")
+}
+
+pub fn input_schema(e: hyper.Endpoint, defs: hyper.Defs) -> std.json.Value {
+    let props = hyper.openapi.Members.new()
+    let required: Vec<str> = []
+    let types: Vec<hyper.Type> = []
+    for a in arguments_of(e) {
+        match a.param {
+            .Some(p) => {
+                let f = hyper.Field { name: a.name.clone(), ty: p.ty.clone(), doc: p.doc.clone(), rules: p.rules.clone(), default_json: p.default_json.clone() }
+                props.put(a.name, hyper.openapi.field_schema(f, defs, "#/$$defs/"))
+                types.push(p.ty.clone())
+                if p.required { required.push(a.name.clone()) }
+            },
+            .None => {
+                props.put(a.name, body_schema(e.body, defs))
+                types.push(e.body.ty.clone())
+                if !(e.body.ty is .Maybe { .. }) { required.push(a.name.clone()) }
+            },
+        }
+    }
+
+    let m = hyper.openapi.Members.new()
+    m.text("type", "object")
+    m.put("properties", props.finish())
+    if !required.is_empty() { m.put("required", hyper.openapi.texts(required)) }
+    m.put("additionalProperties", .Bool { value: false })
+    hyper.openapi.put_defs(mut m, hyper.openapi.reached(types, defs), defs)
+    for_clients(m.finish())
+}
+
+/// `schema` without the formats `uint8` to `uint64`. The validator of the official SDK does not
+/// know them, and writes a warning for each one. The limits next to them say the same.
+priv fn for_clients(schema: std.json.Value) -> std.json.Value {
+    match schema {
+        .Object { keys, values } => {
+            let m = hyper.openapi.Members.new()
+            for i in 0..keys.len() {
+                let unsigned: bool = keys[i] == "format" && (values[i].as_str() ?? "").starts_with("uint")
+                if !unsigned { m.put(keys[i], for_clients(values[i])) }
+            }
+            m.finish()
+        },
+        .List { items } => hyper.openapi.list_of([for_clients(x) for x in items.view_of()]),
+        other => other.clone(),
+    }
+}
+
+priv fn body_schema(body: hyper.Payload, defs: hyper.Defs) -> std.json.Value {
+    if body.media != "application/octet-stream" { return hyper.openapi.json_schema(body.ty, defs, "#/$$defs/") }
+    let m = hyper.openapi.Members.new()
+    m.text("type", "string")
+    m.text("contentEncoding", "base64")
+    m.finish()
+}
+
+/// The object type that `ty` names, if it is one.
+priv fn object_def(ty: hyper.Type, defs: hyper.Defs) -> Option<hyper.Def> {
+    let .Ref { name } = ty else { return .None }
+    let .Some(def) = defs.find(name) else { return .None }
+    if def.shape is .Object { .. } { .Some(def) } else { .None }
+}
+
+/// The schema of the structured result. The protocol wants an object at the root, so an object
+/// type stands there itself, and any other value is the member `result` of an object.
+pub fn output_schema(e: hyper.Endpoint, defs: hyper.Defs) -> Option<std.json.Value> {
+    if e.reply.media != "application/json" || e.reply.ty is .Any || e.reply.ty is .Nothing { return .None }
+    let m = hyper.openapi.Members.new()
+    let types: Vec<hyper.Type> = []
+    if object_def(e.reply.ty, defs) is .Some(def) {
+        if def.shape is .Object { fields, closed } {
+            m.text_if("description", def.doc)
+            m.text("type", "object")
+            let props = hyper.openapi.Members.new()
+            for f in fields {
+                props.put(f.name, hyper.openapi.field_schema(f, defs, "#/$$defs/"))
+                types.push(f.ty.clone())
+            }
+            m.put("properties", props.finish())
+            let required: Vec<str> = [f.name.clone() for f in fields if f.required]
+            if !required.is_empty() { m.put("required", hyper.openapi.texts(required)) }
+            if closed { m.put("additionalProperties", .Bool { value: false }) }
+        }
+    } else {
+        let props = hyper.openapi.Members.new()
+        props.put("result", hyper.openapi.json_schema(e.reply.ty, defs, "#/$$defs/"))
+        m.text("type", "object")
+        m.put("properties", props.finish())
+        m.put("required", hyper.openapi.texts(["result"]))
+        types.push(e.reply.ty.clone())
+    }
+    hyper.openapi.put_defs(mut m, hyper.openapi.reached(types, defs), defs)
+    .Some(for_clients(m.finish()))
+}
+
+/// The request that a tool call stands for.
+pub struct Call {
+    pub target: str,
+    /// Header lines, each with its CRLF.
+    pub headers: str = "",
+    pub body: Vec<u8> = [],
+}
+
+priv fn broken(path: str, code: str, message: str) -> http.Answered {
+    http.Answered { answer: hyper.invalid_one(path, code, message) }
+}
+
+/// The value of an argument as a caller writes it in a path, a query or a header.
+priv fn plain(v: std.json.Value) -> str { v.as_str() ?? v.encode() }
+
+/// Turns the arguments into the request of `e`. The rules of the values are not checked here,
+/// because the operation checks them, but an argument that `e` does not have is refused.
+pub fn call_of(e: hyper.Endpoint, args: std.json.Value) -> Call fails { http.Answered } {
+    let known = arguments_of(e)
+    match args {
+        .Null => {},
+        .Object { keys, .. } => {
+            for k in keys.view_of() {
+                if !known.any({ a => a.name == k }) { fail broken(k, "unknown", "is not an argument of this tool") }
+            }
+        },
+        _ => fail broken("", "invalid_type", "expected an object with the arguments"),
+    }
+
+    let path: str = e.path.clone()
+    let query: str = ""
+    let headers: str = ""
+    let body: Vec<u8> = []
+    for a in known {
+        let given = args.get_first_view(a.name)
+        let .Some(p) = a.param else {
+            if given is .Some(v) && !v.is_null() {
+                headers.push("Content-Type: ${e.body.media}\r\n")
+                body = body_bytes(e.body.media, v)?
+            }
+            continue
+        }
+        let .Some(v) = given else {
+            if p.required { fail broken(a.name, "missing", "is required") }
+            continue
+        }
+        if v.is_null() {
+            if p.required { fail broken(a.name, "missing", "is required") }
+            continue
+        }
+        match p.at {
+            .Path => { path = fill_path(path, p, a.name, plain(v))? },
+            .Query => push_query(mut query, p.wire, v),
+            .Header => {
+                let text = plain(v)
+                for b in std.bytes.of_str(text) {
+                    if b < 32 || b == 127 { fail broken(a.name, "invalid", "must not hold control characters") }
+                }
+                headers.push("${p.wire}: $text\r\n")
+            },
+            .Cookie => {},
+        }
+    }
+    Call { target: if query.is_empty() { path } else { "$path?$query" }, headers, body }
+}
+
+/// Puts `text` where `path` names the parameter: `{id}`, or `*rest` at the end.
+priv fn fill_path(path: str, p: hyper.Param, name: str, text: str) -> str fails { http.Answered } {
+    let rest: bool = path.ends_with("/*${p.wire}")
+    for part in text.split("/") {
+        if part == "." || part == ".." { fail broken(name, "invalid", "must not hold the segment . or ..") }
+    }
+    if !rest && (text.is_empty() || text.contains("/")) { fail broken(name, "invalid", "must be one path segment that is not empty") }
+
+    let filled: str = ""
+    if rest {
+        filled.push(path[0..path.len() - p.wire.len() - 1])
+        let parts = text.split("/")
+        for i in 0..parts.len() {
+            if i > 0 { filled.push("/") }
+            std.enc.push_percent(mut filled, parts[i], .Component)
+        }
+        return filled
+    }
+    let slot: str = "{${p.wire}}"
+    let at = path.find(slot) ?? return path.clone()
+    filled.push(path[0..at])
+    std.enc.push_percent(mut filled, text, .Component)
+    filled.push(path[at + slot.len()..])
+    filled
+}
+
+/// `key=value`, once for each item of a list.
+priv fn push_query(mut query: str, key: str, v: std.json.Value) {
+    if v is .List { items } {
+        for x in items.view_of() { push_query(mut query, key, x) }
+        return
+    }
+    if !query.is_empty() { query.push("&") }
+    std.enc.push_percent(mut query, key, .Form)
+    query.push("=")
+    std.enc.push_percent(mut query, plain(v), .Form)
+}
+
+priv fn body_bytes(media: str, v: std.json.Value) -> Vec<u8> fails { http.Answered } {
+    match media {
+        "application/x-www-form-urlencoded" => {
+            let form: str = ""
+            if v is .Object { keys, values } {
+                for i in 0..keys.len() {
+                    if !values[i].is_null() { push_query(mut form, keys[i], values[i]) }
+                }
+            }
+            std.bytes.of_str(form)
+        },
+        "application/octet-stream" => try { std.enc.base64_decode_vec(v.as_str() ?? "?", .Standard)? } catch {
+            std.Malformed { .. } => fail broken("body", "invalid_format", "must be base64"),
+        },
+        "text/plain" => std.bytes.of_str(plain(v)),
+        _ => std.bytes.of_str(v.encode()),
+    }
+}
