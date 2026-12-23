@@ -1,0 +1,66 @@
+/// Sign-in at an OpenID provider, and an API that takes the access tokens of the same provider.
+///
+///     OIDC_ISSUER=https://id.example OIDC_CLIENT_ID=.. OIDC_CLIENT_SECRET=.. blood run oauth.main
+///
+/// Register `http://localhost:8080/auth/id/callback` as the redirect address.
+namespace oauth
+
+@derive(hyper.Api)
+@hyper.api(title: "OAuth", version: "1.0.0")
+pub service Site {
+    @hyper.get(path: "/", hidden: true)
+    fn home(c: hyper.Ctx, who: Option<hyper.Principal>) -> http.Response
+
+    /// Who calls, with a session or with an access token.
+    @hyper.get(path: "/me", auth: true)
+    fn me(who: hyper.Principal) -> str
+
+    /// The access token of the person, to call another API with.
+    @hyper.get(path: "/token", auth: true)
+    fn token(c: hyper.Ctx) -> str
+
+    /// Only for a caller with the scope.
+    @hyper.get(path: "/notes", scopes: "notes:read")
+    fn notes() -> str
+}
+
+pub layer SiteLive: Site {
+    fn home(c: hyper.Ctx, who: Option<hyper.Principal>) -> http.Response {
+        let page = match who {
+            .Some(_) => "<form method=post action=/auth/id/logout><input type=hidden name=csrf_token value=\"${hyper.session.csrf_token(c) ?? ""}\"><button>Sign out</button></form>",
+            .None => "<a href=/auth/id/login>Sign in</a>",
+        }
+        http.Response.text(200, "<!doctype html><title>OAuth</title>$page").with_content_type("text/html; charset=utf-8")
+    }
+    fn me(who: hyper.Principal) -> str { "${who.subject} (${who.scheme})" }
+    fn token(c: hyper.Ctx) -> str { hyper.oauth.client.access_token(c) ?? "" }
+    fn notes() -> str { "notes" }
+}
+
+priv const HOME: str = "http://localhost:8080"
+
+priv fn env(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? "" }
+
+pub fn main() fails { std.sys.IoError, http.RouteConflict, hyper.store.Unavailable, hyper.BadConfig, hyper.jose.Error } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, std.Log.Null, log.Stderr(log.Stderr.Config {}) } {
+        let issuer = env("OIDC_ISSUER")
+        let id = hyper.oauth.client.Client {
+            name: "id", issuer: issuer.clone(), client_id: env("OIDC_CLIENT_ID"), client_secret: env("OIDC_CLIENT_SECRET"),
+            redirect_uri: "$HOME/auth/id/callback", post_logout_redirect_uri: "$HOME/", scopes: ["openid", "notes:read"],
+            params: [("resource", HOME.clone())], keep_tokens: true, backchannel_logout: true,
+        }
+        // A provider on this machine speaks HTTP. Every other one needs HTTPS.
+        let local = issuer.starts_with("http://localhost")
+        let outside = http.ClientReactorConfig.default().with_allow_http(local).with_allow_private_ips(local)
+        let api = hyper.oauth.resource.Config { resource: HOME.clone(), authorization_servers: [issuer.clone()], scopes: ["notes:read"] }
+        provide {
+            http.Client.Reactor(outside), hyper.store.Memory(64 * 1024 * 1024), SiteLive, Site.App,
+            hyper.oauth.client.Accounts.Direct, hyper.oauth.client.Login(id), hyper.session.Sessions(hyper.session.Config {}),
+            hyper.jose.Keys.Remote(hyper.jose.RemoteKeys { url: "$issuer/jwks" }),
+            hyper.oauth.resource.Tokens.Jwt(issuer, HOME, false), hyper.oauth.resource.Guard(api),
+        } {
+            std.sys.Stdio.eprintln(HOME)
+            hyper.serve(8080)?
+        }
+    }
+}
