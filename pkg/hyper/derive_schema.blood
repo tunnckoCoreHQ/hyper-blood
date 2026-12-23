@@ -152,6 +152,9 @@ priv fn ds_rules(f: std.meta.Field) -> DsRules fails { std.meta.Refused } {
     if std.meta.has_attr(f.attrs, "min_len")? { r.min_len = std.meta.attr_int(f.attrs, "min_len", 0)?.to_u64(); r.has = r.has | 4 }
     if std.meta.has_attr(f.attrs, "max_len")? { r.max_len = std.meta.attr_int(f.attrs, "max_len", 0)?.to_u64(); r.has = r.has | 8 }
     r.pattern = std.meta.attr_str(f.attrs, "pattern", "")?
+    if !r.pattern.is_empty() && (try regex.Matcher.compile(r.pattern, regex.CompileOptions {})).is_err() {
+        fail ds_refuse(f.name, "`${r.pattern}` is not a regular expression that Blood reads")
+    }
     r.format = std.meta.attr_str(f.attrs, "format", "")?
     r
 }
@@ -224,7 +227,9 @@ priv fn ds_deep(s: std.meta.Schema, ty: std.meta.Ty) -> bool {
 
 priv fn ds_check_step(s: std.meta.Schema, mut b: std.meta.Builder, u: DsUses, f: std.meta.Field, case: str, value: std.meta.Expr) -> Option<std.meta.Expr> fails { std.meta.Refused } {
     let r = ds_rules(f)?
-    let ruled: bool = f.refined.is_none() && (r.has != 0 || !r.pattern.is_empty() || !r.format.is_empty())
+    let own = std.meta.attr_fn(f.attrs, "valid")?
+    if f.refined.is_some() && own.is_some() { fail ds_refuse(f.name, "a refined type has its rule in the type; `valid` works on another type") }
+    let ruled: bool = f.refined.is_none() && (own.is_some() || r.has != 0 || !r.pattern.is_empty() || !r.format.is_empty())
     if !ruled && !ds_deep(s, ds_base(f)) { return .None }
     if f.refined.is_some() { return .None }
     let at = std.meta.param(mut b, 2)
@@ -232,9 +237,15 @@ priv fn ds_check_step(s: std.meta.Schema, mut b: std.meta.Builder, u: DsUses, f:
     let name = std.meta.str_lit(mut b, ds_wire(f, case)?)
     let rules = ds_rules_expr(mut b, u, r)
     let ty = f.ty
+    let steps: Vec<std.meta.Expr> = [quote { $(u.schema).check::<$(ty)>($value, $rules, mut $at, mut $out) }]
+    if own is .Some(rule) {
+        let holds = std.meta.fn_call(mut b, rule, [std.meta.read_arg(value)])
+        let message = std.meta.str_lit(mut b, std.meta.attr_str(f.attrs, "message", "is not valid")?)
+        steps.push(quote { hyper.internal.need_check($holds, $message, mut $at, mut $out) })
+    }
     .Some(quote {
         hyper.internal.enter(mut $at, $name)
-        $(u.schema).check::<$(ty)>($value, $rules, mut $at, mut $out)
+        ..$steps
         hyper.internal.leave(mut $at)
     })
 }
@@ -352,6 +363,8 @@ priv fn ds_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
     let is_text = std.meta.bool_lit(mut b, plain)
     let check = ds_check_body(s, mut b, u, info.shape, case)?
 
+    let valid = std.meta.bool_lit(mut b, true)
+
     let self_type = std.meta.named_ty(mut b, s.target)
     std.meta.items(b, [
         .Impl { trait_def: json_def, self_type, fns: json_fns },
@@ -359,6 +372,7 @@ priv fn ds_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
             std.meta.ImplFn { name: "describe", overflow: .Default, body: describe },
             std.meta.ImplFn { name: "is_text", overflow: .Default, body: is_text },
             std.meta.ImplFn { name: "check", overflow: .Default, body: check },
+            std.meta.ImplFn { name: "valid", overflow: .Default, body: valid },
         ] },
     ])
 }

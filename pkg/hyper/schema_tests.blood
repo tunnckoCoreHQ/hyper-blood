@@ -49,3 +49,21 @@ test "a tagged enum is a union" {
     assert tag == "type" && variants.len() == 2 && variants[0].fields[0].name == "r"
     assert check<SampleShape>(.Circle { r: 0 }).len() == 1
 }
+
+priv fn sku_matcher() -> Option<regex.Matcher> { (try regex.Matcher.compile("^[a-z]+-[0-9]{2,4}$", regex.CompileOptions {})).ok() }
+const SKU: Option<regex.Matcher> = sku_matcher()
+fn is_sku(x: str) -> bool { if SKU is .Some(m) { regex.is_match(m, x) } else { false } }
+
+@derive(Schema, Eq, Show)
+struct SamplePart { @hyper.Schema(max_len: 9, valid: is_sku, message: "must look like ab-12") sku: str, @hyper.Schema(pattern: "^[a-z]+-[0-9]{2,4}$") slow: str }
+
+test "a rule of its own runs beside the others, and its matcher is compiled at build time" {
+    let part = SamplePart { sku: "ab-12", slow: "ab-12" }
+    assert check(part).len() == 0
+    part.sku = "abcdefghijk"
+    let issues = check(part)
+    assert issues.len() == 2 && issues[0].code == "too_long" && issues[1] == Issue { path: "sku", code: "invalid", message: "must look like ab-12" }
+    let before = std.perf.heap_allocs()
+    for _ in 0..100 { assert is_sku("ab-12") }
+    assert std.perf.heap_allocs() == before
+}
