@@ -1,0 +1,369 @@
+/// The OpenAPI document of an app, from its spec.
+namespace hyper.openapi
+
+@derive(Copy, Eq, Show)
+pub enum Version { V3_1, V3_2 }
+
+pub struct Server { pub url: str, pub description: str = "" }
+
+/// How a caller proves who it is.
+@derive(Eq, Show)
+pub enum Proof {
+    /// `Authorization: Bearer <token>`. `format` is a hint for people, such as `JWT`, or `""`.
+    Bearer { format: str },
+    Basic,
+    /// A key in a header, a query key or a cookie: `.ApiKey { at: .Header, name: "X-Api-Key" }`.
+    ApiKey { at: hyper.Where, name: str },
+    /// The URL of the OpenID Connect discovery document.
+    OpenId { url: str },
+}
+
+pub struct Scheme {
+    /// The name in the document: letters, digits, `.`, `-` and `_`.
+    pub name: str,
+    pub proof: Proof,
+    pub description: str = "",
+}
+
+pub struct Options {
+    pub version: Version = .V3_1,
+    pub servers: Vec<Server> = [],
+    /// The ways to sign in. An operation that needs a caller accepts each of them.
+    pub schemes: Vec<Scheme> = [Scheme { name: "bearer", proof: .Bearer { format: "" } }],
+    /// Where [[Serve]] puts the document.
+    pub json_path: str = "/openapi.json",
+    /// Where [[Serve]] puts the docs page, or `""` for no page.
+    pub docs_path: str = "/docs",
+}
+
+priv const REFS: str = "#/components/schemas/"
+
+/// One path of the document, with its operations by method.
+priv struct PathItem {
+    /// The path with `{}` for each parameter. Two templates that differ only in names are one path in OpenAPI.
+    shape: str,
+    path: str,
+    names: Vec<str>,
+    operations: Members,
+}
+
+/// The OpenAPI document of `spec` as JSON. A hidden operation, and a type that only a hidden
+/// operation uses, are not in it.
+pub fn document(spec: hyper.Spec, options: Options) -> str {
+    let shown: Vec<hyper.Endpoint> = [e.clone() for e in spec.endpoints if !e.hidden]
+    let problem = problem_name(spec.defs)
+    let defs = with_problem(spec.defs, problem)
+
+    let paths: Vec<PathItem> = []
+    let ids: Vec<str> = []
+    let tags: Vec<str> = []
+    let locked: bool = false
+    for e in shown {
+        for t in e.tags { if !tags.contains(t) { tags.push(t.clone()) } }
+        if e.auth { locked = true }
+
+        let id = free_id(e.id(), ids)
+        ids.push(id.clone())
+        let (path, names) = template(e.path)
+        let shape = path_shape(path)
+        let at: u64 = paths.len()
+        for i in 0..paths.len() { if paths[i].shape == shape { at = i } }
+        if at == paths.len() { paths.push(PathItem { shape, path, names: names.clone(), operations: Members.new() }) }
+
+        let operation = operation_of(e, id, names, paths[at].names, defs, problem, options)
+        paths[at].operations.put(method_key(e.method, options.version), operation)
+    }
+
+    let doc = Members.new()
+    doc.text("openapi", if options.version is .V3_2 { "3.2.0" } else { "3.1.0" })
+    if options.version is .V3_2 { doc.text("jsonSchemaDialect", "https://json-schema.org/draft/2020-12/schema") }
+    doc.put("info", info_of(spec))
+    if !options.servers.is_empty() { doc.put("servers", list_of([server_of(s) for s in options.servers])) }
+    if !tags.is_empty() { doc.put("tags", list_of([tag_of(t) for t in tags])) }
+    let items = Members.new()
+    for p in move paths {
+        let PathItem { path, operations, .. } = move p
+        items.put(path, operations.finish())
+    }
+    doc.put("paths", items.finish())
+    doc.put("components", components_of(shown, defs, problem, if locked { options.schemes.clone() } else { [] }))
+    std.json.encode(doc.finish())
+}
+
+priv fn info_of(spec: hyper.Spec) -> std.json.Value {
+    let m = Members.new()
+    m.text("title", if spec.title.is_empty() { "API" } else { spec.title.clone() })
+    m.text("version", spec.version)
+    m.text_if("description", spec.description)
+    m.finish()
+}
+
+priv fn server_of(s: Server) -> std.json.Value {
+    let m = Members.new()
+    m.text("url", s.url)
+    m.text_if("description", s.description)
+    m.finish()
+}
+
+priv fn tag_of(name: str) -> std.json.Value {
+    let m = Members.new()
+    m.text("name", name)
+    m.finish()
+}
+
+/// `id`, or `id_2` when another operation has it: two APIs in one app may share a short name.
+priv fn free_id(id: str, taken: Vec<str>) -> str {
+    let out = id.clone()
+    let n: u64 = 2
+    while taken.contains(out) {
+        out = "${id}_$n"
+        n += 1
+    }
+    out
+}
+
+/// OpenAPI 3.1 has no field for the method `QUERY`, so the operation goes under an extension.
+priv fn method_key(m: http.Method, version: Version) -> str {
+    match m {
+        .Get => "get", .Post => "post", .Put => "put", .Patch => "patch", .Delete => "delete", .Head => "head", .Options => "options",
+        .Query => if version is .V3_2 { "query" } else { "x-query" },
+        _ => "x-other",
+    }
+}
+
+/// `/files/*rest` as `/files/{rest}`, and the names of its parameters.
+priv fn template(path: str) -> (str, Vec<str>) {
+    let names: Vec<str> = []
+    let parts: Vec<str> = []
+    for part in path.split("/") {
+        if part.starts_with("*") {
+            names.push(part[1..].clone())
+            parts.push("{${part[1..]}}")
+        } else {
+            if part.starts_with("{") && part.ends_with("}") { names.push(part[1..part.len() - 1].clone()) }
+            parts.push(part.clone())
+        }
+    }
+    (std.text.join(parts, "/"), names)
+}
+
+priv fn path_shape(path: str) -> str {
+    std.text.join([if p.starts_with("{") { "{}" } else { p.clone() } for p in path.split("/")], "/")
+}
+
+/// `names` are the path parameters of this operation, and `shared` are the names that the path in
+/// the document uses at the same places.
+priv fn operation_of(e: hyper.Endpoint, id: str, names: Vec<str>, shared: Vec<str>, defs: hyper.Defs, problem: str, options: Options) -> std.json.Value {
+    let params: Vec<std.json.Value> = []
+    for i in 0..names.len() {
+        let declared = e.params.find({ p => p.at is .Path && p.wire == names[i] })
+        let p = declared ?? hyper.Param { name: names[i].clone(), wire: names[i].clone(), at: .Path, ty: .Text }
+        params.push(param_of(p, shared.get_cloned(i) ?? names[i].clone(), defs))
+    }
+    for p in e.params { if !(p.at is .Path) { params.push(param_of(p, p.wire, defs)) } }
+
+    let m = Members.new()
+    m.text("operationId", id)
+    m.text_if("summary", e.summary)
+    m.text_if("description", e.description)
+    if !e.tags.is_empty() { m.put("tags", texts(e.tags)) }
+    m.flag("deprecated", e.deprecated)
+    if !params.is_empty() { m.put("parameters", list_of(move params)) }
+    if !e.body.media.is_empty() {
+        let body = Members.new()
+        body.flag("required", true)
+        body.put("content", content_of(e.body, defs))
+        m.put("requestBody", body.finish())
+    }
+    m.put("responses", responses_of(e, problem, defs))
+    if e.auth && !options.schemes.is_empty() {
+        let ways: Vec<std.json.Value> = []
+        for s in options.schemes {
+            let way = Members.new()
+            way.put(s.name, texts(e.scopes))
+            ways.push(way.finish())
+        }
+        m.put("security", list_of(move ways))
+    }
+    m.finish()
+}
+
+priv fn param_of(p: hyper.Param, name: str, defs: hyper.Defs) -> std.json.Value {
+    let schema = Members.new()
+    // A parameter is absent and never `null`.
+    put_type(mut schema, hyper.internal.unwrap_maybe(p.ty), p.rules, defs, REFS)
+    put_notes(mut schema, "", p.default_json, "")
+
+    let m = Members.new()
+    m.text("name", name)
+    m.text("in", p.at.name())
+    m.text_if("description", p.doc)
+    m.flag("required", p.required && !(p.ty is .List { .. }) || p.at is .Path)
+    m.put("schema", schema.finish())
+    m.finish()
+}
+
+/// The `content` of a payload. OpenAPI describes raw bytes by the media type alone, with no schema.
+priv fn content_of(p: hyper.Payload, defs: hyper.Defs) -> std.json.Value {
+    let media = Members.new()
+    if !(p.ty is .Any | .Bytes) { media.put("schema", json_schema(p.ty, defs, REFS)) }
+    let m = Members.new()
+    m.put(p.media, media.finish())
+    m.finish()
+}
+
+/// The failures of the operation, then the ones that the dispatcher answers with by itself.
+pub fn failures_of(e: hyper.Endpoint) -> Vec<hyper.FailureSpec> {
+    let out: Vec<hyper.FailureSpec> = []
+    for f in e.failures {
+        if !out.any({ x => x.status == f.status && x.code == f.code }) { out.push(f.clone()) }
+    }
+    let body = e.body.media == "application/json" || e.body.media == "application/x-www-form-urlencoded"
+    if body || !e.params.is_empty() {
+        out.push(hyper.FailureSpec { status: 400, code: "validation_failed", message: "The request does not match the schema.", fix: "Correct the fields in `issues`." })
+    }
+    if e.body.media == "application/json" {
+        out.push(hyper.FailureSpec { status: 400, code: "invalid_json", message: "The body is not valid JSON.", fix: "Send one JSON value." })
+        out.push(hyper.FailureSpec { status: 400, code: "json_too_deep", message: "The JSON nests deeper than ${std.json.MAX_DEPTH} levels.", fix: "Flatten it." })
+    }
+    if e.auth { out.push(hyper.FailureSpec { status: 401, code: "unauthorized", message: "This needs a known caller.", fix: "Send valid credentials." }) }
+    if !e.scopes.is_empty() { out.push(hyper.FailureSpec { status: 403, code: "forbidden", message: "The caller needs the scopes: ${std.text.join(e.scopes, ", ")}." }) }
+    if body { out.push(hyper.FailureSpec { status: 415, code: "unsupported_media_type", message: "The body must be ${e.body.media}." }) }
+    out
+}
+
+priv fn responses_of(e: hyper.Endpoint, problem: str, defs: hyper.Defs) -> std.json.Value {
+    let success = Members.new()
+    success.text("description", http.reason(e.status))
+    if !e.reply.media.is_empty() && !(e.method is .Head) { success.put("content", content_of(e.reply, defs)) }
+    let out = Members.new()
+    out.put("${e.status}", success.finish())
+
+    let failures = failures_of(e)
+    let statuses: Vec<u16> = []
+    for f in failures { if !statuses.contains(f.status) { statuses.push(f.status) } }
+    statuses.sort()
+    for status in statuses {
+        out.put("$status", failure_of([f.clone() for f in failures if f.status == status], problem, e.method is .Head))
+    }
+    out.finish()
+}
+
+/// Every failure with one status: the problem schema, with the codes that this operation uses.
+priv fn failure_of(failures: Vec<hyper.FailureSpec>, problem: str, headless: bool) -> std.json.Value {
+    let m = Members.new()
+    m.text("description", std.text.join([f.message.clone() for f in failures if !f.message.is_empty()], " "))
+    if headless { return m.finish() }
+
+    let code = Members.new()
+    code.put("enum", texts([f.code.clone() for f in failures]))
+    let props = Members.new()
+    props.put("code", code.finish())
+    let schema = Members.new()
+    schema.text("$$ref", REFS.concat(problem))
+    schema.put("properties", props.finish())
+    schema.put("required", texts(["code"]))
+
+    let examples = Members.new()
+    for f in failures {
+        let value = Members.new()
+        value.text("title", http.reason(f.status))
+        value.put("status", .from_u64(f.status.to_u64()))
+        value.text_if("detail", f.message)
+        value.text("code", f.code)
+        value.text_if("fix", f.fix)
+        let example = Members.new()
+        example.put("value", value.finish())
+        examples.put(f.code, example.finish())
+    }
+
+    let media = Members.new()
+    media.put("schema", schema.finish())
+    media.put("examples", examples.finish())
+    let content = Members.new()
+    content.put("application/problem+json", media.finish())
+    m.put("content", content.finish())
+    m.finish()
+}
+
+priv fn components_of(shown: Vec<hyper.Endpoint>, defs: hyper.Defs, problem: str, schemes: Vec<Scheme>) -> std.json.Value {
+    let types: Vec<hyper.Type> = []
+    for e in shown {
+        for p in e.params { types.push(p.ty.clone()) }
+        types.push(e.body.ty.clone())
+        types.push(e.reply.ty.clone())
+        if !failures_of(e).is_empty() { types.push(.Ref { name: problem.clone() }) }
+    }
+    let schemas = Members.new()
+    for d in reached(types, defs) { schemas.put(d.name, def_schema(d, defs, REFS)) }
+
+    let m = Members.new()
+    m.put("schemas", schemas.finish())
+    if !schemes.is_empty() {
+        let out = Members.new()
+        for s in schemes { out.put(s.name, scheme_of(s)) }
+        m.put("securitySchemes", out.finish())
+    }
+    m.finish()
+}
+
+priv fn scheme_of(s: Scheme) -> std.json.Value {
+    let m = Members.new()
+    match s.proof {
+        .Bearer { format } => {
+            m.text("type", "http")
+            m.text("scheme", "bearer")
+            m.text_if("bearerFormat", format)
+        },
+        .Basic => {
+            m.text("type", "http")
+            m.text("scheme", "basic")
+        },
+        .ApiKey { at, name } => {
+            m.text("type", "apiKey")
+            m.text("in", at.name())
+            m.text("name", name)
+        },
+        .OpenId { url } => {
+            m.text("type", "openIdConnect")
+            m.text("openIdConnectUrl", url)
+        },
+    }
+    m.text_if("description", s.description)
+    m.finish()
+}
+
+/// The name for the schema of `hyper.Problem`. A type of the app keeps its own name.
+priv fn problem_name(defs: hyper.Defs) -> str {
+    let name: str = "Problem"
+    while defs.items.any({ d => d.name == name || d.name == "${name}Issue" }) { name = "Hyper".concat(name) }
+    name
+}
+
+/// `defs` with the wire type of [[hyper.Problem]] and its issues under `name`.
+priv fn with_problem(defs: hyper.Defs, name: str) -> hyper.Defs {
+    let issue_name = name.concat("Issue")
+    let issue_ref: hyper.Type = .Ref { name: issue_name.clone() }
+    let out = defs.clone()
+    out.items.push(hyper.Def {
+        name: name.clone(), path: "hyper.Problem", doc: "Why the request failed (RFC 9457).",
+        shape: .Object { closed: false, fields: [
+            hyper.Field { name: "type", ty: .Text, required: false },
+            hyper.Field { name: "title", ty: .Text },
+            hyper.Field { name: "status", ty: .Int { bits: 16, signed: false } },
+            hyper.Field { name: "detail", ty: .Text, required: false },
+            hyper.Field { name: "code", ty: .Text, required: false, doc: "The stable name for programs." },
+            hyper.Field { name: "fix", ty: .Text, required: false, doc: "What the caller can do about it." },
+            hyper.Field { name: "issues", ty: .List { item: Box.new(issue_ref) }, required: false },
+        ] },
+    })
+    out.items.push(hyper.Def {
+        name: issue_name, path: "hyper.Issue", doc: "One broken rule in the input.",
+        shape: .Object { closed: false, fields: [
+            hyper.Field { name: "path", ty: .Text, doc: "Where it is, such as `body.title`." },
+            hyper.Field { name: "code", ty: .Text },
+            hyper.Field { name: "message", ty: .Text },
+        ] },
+    })
+    out
+}

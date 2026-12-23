@@ -1,23 +1,71 @@
 ---
 title: OpenAPI and JSON Schema
-description: The schemas that hyper-blood writes from your types
+description: The OpenAPI document, the docs page and the schemas that hyper-blood writes from your definition
 ---
 
 # OpenAPI and JSON Schema
 
-Every type with `@derive(hyper.Schema)` has a JSON Schema 2020-12. It comes from the same definition as the JSON codec and the checks, so it says what the server reads and writes.
+The plugin `hyper.openapi.Serve` serves an OpenAPI document at `/openapi.json` and a docs page at `/docs`. Both come from the same definition as the server.
 
-## A schema that stands alone
+```rust
+provide { std.sys.Host, TodosInMemory, Todos.App, hyper.openapi.Serve(hyper.openapi.Options {}) } {
+    hyper.serve(8080)?
+}
+```
 
-`hyper.openapi.whole_schema` holds the type and every type that it uses, in `$defs`:
+The plugin describes the APIs inside it, so put it after every `App` and `Mount`.
+
+## Options
+
+| Option | Default | What it sets |
+| --- | --- | --- |
+| `version` | `.V3_1` | OpenAPI 3.1, or 3.2 with `.V3_2` |
+| `servers` | None | The addresses of the API: `[hyper.openapi.Server { url: "https://api.example.com" }]` |
+| `schemes` | A bearer token | The ways to sign in |
+| `json_path` | `/openapi.json` | Where the document is |
+| `docs_path` | `/docs` | Where the page is, or `""` for no page |
+
+The title, the version and the description come from `@hyper.api(..)`.
+
+### Ways to sign in
+
+The definition says which operations need a caller, and not how the caller signs in. Name the ways that your auth plugins accept. Each of them opens an operation with `auth` or `scopes`:
+
+```rust
+hyper.openapi.Options { schemes: [
+    hyper.openapi.Scheme { name: "token", proof: .Bearer { format: "JWT" } },
+    hyper.openapi.Scheme { name: "session", proof: .ApiKey { at: .Cookie, name: "sid" } },
+] }
+```
+
+The other ways are `.Basic` and `.OpenId { url: ".." }`. There is none for the flows of OAuth 2.
+
+## What is in the document
+
+- Each operation has its parameters with their rules and defaults, its body, its reply, its tags and its scopes.
+- Each failure is a response with the problem schema, its code and an example. The document adds the ones that the server answers with by itself: `400`, `401`, `403` and `415`.
+- An operation with `hidden: true` is not in it, and neither is a type that only a hidden operation uses.
+- OpenAPI 3.1 has no field for the method `QUERY`. Such an operation is under `x-query` there, and under `query` in 3.2.
+
+`hyper.openapi.document(Todos.spec(), options)` gives the same document as a `str`, for a file or a test.
+
+## The docs page
+
+The page is plain HTML. It has no script and loads nothing from another host, so it also has no form to try an operation. To do that, open `/openapi.json` in a tool such as Scalar or Swagger UI.
+
+The page sends its own `Content-Security-Policy`, which allows only its style. A policy that another plugin sets stays on the response, and a browser applies both.
+
+Everyone can read the document and the page. To close them, put a plugin that refuses the request around this one.
+
+## JSON Schema
+
+Every type with `@derive(hyper.Schema)` has a JSON Schema 2020-12. `hyper.openapi.whole_schema` holds the type and every type that it uses, in `$defs`:
 
 ```rust
 let (ty, defs) = hyper.describe<NewTodo>()
 let schema = hyper.openapi.whole_schema(ty, defs)
 std.sys.Stdio.write_out(std.json.encode(schema))?
 ```
-
-## A schema inside your own document
 
 `hyper.openapi.json_schema(ty, defs, ref_prefix)` writes a named type as a reference that starts with your prefix. `hyper.openapi.def_schema(def, defs, ref_prefix)` writes the schema that the reference points to.
 
