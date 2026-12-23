@@ -1,3 +1,19 @@
+/* The palette of blood-lang.org, next to the accent and the background in blume.config.ts. An error is amber, because the accent is red already. */
+:root[data-theme="dark"] {
+  --blume-foreground: #fff3ec;
+  --blume-muted: #1c0c10;
+  --blume-muted-foreground: #a98d93;
+  --blume-border: #4c1f2e;
+  --blume-code-background: #1c0c10;
+  --blume-code-highlight: rgb(255 66 88 / 0.14);
+  --blume-code-highlight-border: #ff4258;
+  --blume-code-word: rgb(255 66 88 / 0.2);
+  --blume-code-word-border: rgb(255 66 88 / 0.5);
+  --blume-code-error: rgb(255 180 84 / 0.16);
+  --blume-code-error-border: #ffb454;
+  --failure: #ffb454;
+}
+
 /* Blume stretches the layout to the full screen width, so the sidebar and the table of contents sit at the screen edges. Cap the layout width and center it. The header and footer contents line up with it. */
 @media (min-width: 64rem) {
   body > .mx-auto.grid {
@@ -18,4 +34,18 @@
 
 .blume-nav-link[aria-current="page"] svg {
   color: inherit;
+}
+
+/* The code theme has a teal for names and strings, and a gray that is too dark for the doc comments of an API. */
+.astro-code span[style*="#83A598" i] {
+  color: #e6cfc6 !important;
+}
+
+.astro-code span[style*="#928374" i] {
+  color: #b8a399 !important;
+}
+
+/* A match in the search has the accent behind it, where muted text is hard to read. */
+mark {
+  color: var(--color-foreground) !important;
 }
