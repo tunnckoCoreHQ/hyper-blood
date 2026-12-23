@@ -1,0 +1,109 @@
+/// How a client proves who it is at the token endpoint (RFC 6749 §2.3, RFC 7523 §2.2).
+namespace hyper.oauth
+
+pub const ASSERTION_TYPE: str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+
+@derive(Copy, Eq, Show)
+pub enum AuthMethod { None, SecretBasic, SecretPost, PrivateKeyJwt }
+
+pub fn AuthMethod.name(m: AuthMethod) -> str {
+    match m {
+        .None => "none", .SecretBasic => "client_secret_basic", .SecretPost => "client_secret_post", .PrivateKeyJwt => "private_key_jwt",
+    }
+}
+
+pub fn AuthMethod.parse(name: str) -> Option<AuthMethod> {
+    for m in [AuthMethod.None, AuthMethod.SecretBasic, AuthMethod.SecretPost, AuthMethod.PrivateKeyJwt] {
+        if m.name() == name { return .Some(m) }
+    }
+    .None
+}
+
+/// The value of `Authorization` for `client_secret_basic`. Both parts are form-encoded first, so a
+/// `:` in the id does not split it.
+pub fn basic(id: str, secret: str) -> str {
+    let pair: str = ""
+    std.url.encode_form(mut pair, id)
+    pair.push(":")
+    std.url.encode_form(mut pair, secret)
+    let out = "Basic ${std.enc.base64_str(pair, .Standard)}"
+    std.text.zeroize(mut pair)
+    out
+}
+
+/// A signed assertion for `private_key_jwt`. `audience` is the issuer of the provider. It works
+/// once and for a minute.
+pub fn assertion(key: hyper.jose.Signer, client_id: str, audience: str) -> str needs { std.sys.Clock, std.sys.Random } fails { hyper.jose.Error, std.os.Errno } {
+    let now = hyper.jose.now()
+    let claims = Assertion { iss: client_id.clone(), sub: client_id.clone(), aud: audience.clone(), jti: random_text(16)?, iat: now, exp: now + 60 }
+    hyper.jose.sign(key, std.json.encode(claims))?
+}
+
+@derive(std.Json)
+priv struct Assertion { iss: str, sub: str, aud: str, jti: str, iat: i64, exp: i64 }
+
+/// What a request says about its client. Nobody checked it yet.
+pub struct Presented {
+    pub client_id: str,
+    pub method: AuthMethod,
+    /// The secret of `client_secret_basic` and `client_secret_post`.
+    pub secret: str = "",
+    /// The JWT of `private_key_jwt`.
+    pub assertion: str = "",
+}
+
+/// Reads the client of a request to a provider. Two ways at once are refused, as RFC 6749 §2.3
+/// asks, and so is a `client_id` in the body that names another client.
+pub fn presented(authorization: Option<str>, form: Params) -> Presented fails { Error } {
+    let id = form.get("client_id") ?? ""
+    let secret = form.get("client_secret")
+    let jwt = form.get("client_assertion")
+    let ways: u64 = 0
+    if authorization is .Some(_) { ways += 1 }
+    if secret is .Some(_) { ways += 1 }
+    if jwt is .Some(_) { ways += 1 }
+    if ways > 1 { fail invalid_request("a client proves who it is in one way only") }
+
+    if authorization is .Some(header) {
+        let (user, password) = read_basic(header)?
+        if !id.is_empty() && id != user { fail invalid_request("the two client ids are different") }
+        return Presented { client_id: user, method: .SecretBasic, secret: password }
+    }
+    if jwt is .Some(token) {
+        if (form.get("client_assertion_type") ?? "") != ASSERTION_TYPE { fail invalid_request("the client_assertion_type is not supported") }
+        let sub = unverified_subject(token)?
+        if !id.is_empty() && id != sub { fail invalid_request("the two client ids are different") }
+        return Presented { client_id: sub, method: .PrivateKeyJwt, assertion: token.clone() }
+    }
+    if id.is_empty() { fail invalid_client("the client is missing") }
+    match secret {
+        .Some(s) => Presented { client_id: id, method: .SecretPost, secret: s.clone() },
+        .None => Presented { client_id: id, method: .None },
+    }
+}
+
+priv fn read_basic(header: str) -> (str, str) fails { Error } {
+    let bad = invalid_client("the Authorization header is not a client")
+    let at: u64 = header.find(" ") ?? fail bad
+    if !header[0..at].eq_ignore_ascii_case("basic") { fail bad }
+    let raw = std.enc.base64_decode_vec(header[at + 1..].trim(), .Standard) catch { std.Malformed { .. } => fail bad }
+    let pair = std.bytes.to_str(raw) catch { std.Malformed { .. } => fail bad }
+    let colon: u64 = pair.find(":") ?? fail bad
+    let (user, password): (str, str) = ("", "")
+    std.url.decode_component(pair[0..colon], mut user) catch { std.Malformed { .. } => fail bad }
+    std.url.decode_component(pair[colon + 1..], mut password) catch { std.Malformed { .. } => fail bad }
+    if user.is_empty() { fail bad }
+    (user, password)
+}
+
+/// The `sub` of an assertion, to find the key of the client. The signature proves it later.
+priv fn unverified_subject(token: str) -> str fails { Error } {
+    let bad = invalid_client("the client_assertion is malformed")
+    if token.len() > hyper.jose.MAX_TOKEN_BYTES { fail bad }
+    let parts = token.split(".")
+    if parts.len() != 3 { fail bad }
+    let ms = try { hyper.jose.members(hyper.jose.unb64(parts[1])?.view_of(), 64)? } catch { _ => fail bad }
+    let sub = text_of(ms, "sub")
+    if sub.is_empty() { fail bad }
+    sub
+}

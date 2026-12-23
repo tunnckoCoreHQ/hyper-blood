@@ -1,0 +1,110 @@
+/// What a provider says about itself (RFC 8414 and OpenID Connect Discovery), and what a resource
+/// says about itself (RFC 9728).
+namespace hyper.oauth
+
+/// The most bytes of a metadata document.
+pub const MAX_METADATA_BYTES: u64 = 65_536
+
+/// The metadata of a provider, in one type for OAuth and OpenID. The names are the names on the
+/// wire, and an empty value is left out.
+@derive(std.Json, Eq, Show)
+pub struct Metadata {
+    pub issuer: str,
+    @std.Json(omit_empty: true) pub authorization_endpoint: str = "",
+    @std.Json(omit_empty: true) pub token_endpoint: str = "",
+    @std.Json(omit_empty: true) pub userinfo_endpoint: str = "",
+    @std.Json(omit_empty: true) pub jwks_uri: str = "",
+    @std.Json(omit_empty: true) pub registration_endpoint: str = "",
+    @std.Json(omit_empty: true) pub revocation_endpoint: str = "",
+    @std.Json(omit_empty: true) pub introspection_endpoint: str = "",
+    @std.Json(omit_empty: true) pub end_session_endpoint: str = "",
+    @std.Json(omit_empty: true) pub pushed_authorization_request_endpoint: str = "",
+    @std.Json(omit_empty: true) pub device_authorization_endpoint: str = "",
+    @std.Json(omit_empty: true) pub scopes_supported: Vec<str> = [],
+    @std.Json(omit_empty: true) pub response_types_supported: Vec<str> = [],
+    @std.Json(omit_empty: true) pub response_modes_supported: Vec<str> = [],
+    @std.Json(omit_empty: true) pub grant_types_supported: Vec<str> = [],
+    @std.Json(omit_empty: true) pub code_challenge_methods_supported: Vec<str> = [],
+    @std.Json(omit_empty: true) pub token_endpoint_auth_methods_supported: Vec<str> = [],
+    @std.Json(omit_empty: true) pub token_endpoint_auth_signing_alg_values_supported: Vec<str> = [],
+    @std.Json(omit_empty: true) pub subject_types_supported: Vec<str> = [],
+    @std.Json(omit_empty: true) pub id_token_signing_alg_values_supported: Vec<str> = [],
+    @std.Json(omit_empty: true) pub dpop_signing_alg_values_supported: Vec<str> = [],
+    @std.Json(omit_empty: true) pub acr_values_supported: Vec<str> = [],
+    @std.Json(omit_empty: true) pub claims_supported: Vec<str> = [],
+    @std.Json(omit_empty: true) pub prompt_values_supported: Vec<str> = [],
+    pub authorization_response_iss_parameter_supported: bool = false,
+    pub require_pushed_authorization_requests: bool = false,
+    pub backchannel_logout_supported: bool = false,
+    pub backchannel_logout_session_supported: bool = false,
+    pub client_id_metadata_document_supported: bool = false,
+}
+
+/// Why a metadata document is refused.
+@derive(Eq, Show)
+pub enum BadMetadata {
+    /// Not one JSON object with unique names and the right types.
+    Malformed,
+    /// The document speaks for another issuer than the one that was asked (RFC 8414 §3.3).
+    WrongIssuer,
+    /// An endpoint is not `https`.
+    UnsafeUrl { name: str },
+}
+
+/// Reads the document of `issuer`, which must be the same text letter for letter.
+pub fn Metadata.parse(json: [u8], issuer: str) -> Metadata fails { BadMetadata } {
+    if json.len() > MAX_METADATA_BYTES { fail .Malformed }
+    let _ = hyper.jose.members(json, 256) catch { _ => fail .Malformed }
+    let text = std.bytes.to_str(json) catch { std.Malformed { .. } => fail .Malformed }
+    let m = std.json.decode<Metadata>(text) catch { std.json.Bad { .. } => fail .Malformed }
+    if m.issuer != issuer { fail .WrongIssuer }
+    for (name, url) in m.endpoints() {
+        if !url.is_empty() && !is_safe_url(url) { fail BadMetadata.UnsafeUrl { name: name.clone() } }
+    }
+    m
+}
+
+pub fn Metadata.endpoints(m: Metadata) -> Vec<(str, str)> {
+    [
+        ("authorization_endpoint", m.authorization_endpoint.clone()), ("token_endpoint", m.token_endpoint.clone()),
+        ("userinfo_endpoint", m.userinfo_endpoint.clone()), ("jwks_uri", m.jwks_uri.clone()),
+        ("registration_endpoint", m.registration_endpoint.clone()), ("revocation_endpoint", m.revocation_endpoint.clone()),
+        ("introspection_endpoint", m.introspection_endpoint.clone()), ("end_session_endpoint", m.end_session_endpoint.clone()),
+        ("pushed_authorization_request_endpoint", m.pushed_authorization_request_endpoint.clone()),
+        ("device_authorization_endpoint", m.device_authorization_endpoint.clone()),
+    ]
+}
+
+/// Whether the token endpoint takes `method`. Without a list it takes `client_secret_basic` (RFC 8414 §2).
+pub fn Metadata.takes(m: Metadata, method: AuthMethod) -> bool {
+    if m.token_endpoint_auth_methods_supported.is_empty() { return method is .SecretBasic }
+    m.token_endpoint_auth_methods_supported.contains(method.name())
+}
+
+/// Where the documents of an issuer are: OpenID adds the path behind the issuer, and RFC 8414 puts
+/// it between the host and the path.
+pub fn openid_url(issuer: str) -> str { "${no_slash(issuer)}/.well-known/openid-configuration" }
+pub fn metadata_url(issuer: str) -> str { well_known(issuer, "oauth-authorization-server") }
+
+/// Where the metadata of a resource is (RFC 9728 §3.1).
+pub fn resource_url(resource: str) -> str { well_known(resource, "oauth-protected-resource") }
+
+priv fn no_slash(url: str) -> str { if url.ends_with("/") { url[0..url.len() - 1].clone() } else { url.clone() } }
+
+priv fn well_known(url: str, name: str) -> str {
+    let host: u64 = (url.find("://") ?? return "") + 3
+    let path: u64 = url.find_from("/", host) ?? url.len()
+    "${url[0..path]}/.well-known/$name${no_slash("${url[path..]}")}"
+}
+
+/// The metadata of a protected resource, which tells a client where to sign in.
+@derive(std.Json, Eq, Show)
+pub struct ResourceMetadata {
+    pub resource: str,
+    @std.Json(omit_empty: true) pub authorization_servers: Vec<str> = [],
+    @std.Json(omit_empty: true) pub scopes_supported: Vec<str> = [],
+    @std.Json(omit_empty: true) pub bearer_methods_supported: Vec<str> = [],
+    @std.Json(omit_empty: true) pub resource_name: str = "",
+    @std.Json(omit_empty: true) pub resource_documentation: str = "",
+    @std.Json(omit_empty: true) pub dpop_signing_alg_values_supported: Vec<str> = [],
+}

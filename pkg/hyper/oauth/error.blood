@@ -1,0 +1,59 @@
+/// `hyper.oauth`: what a client and a provider of OAuth 2.1 and OpenID Connect share. The client is
+/// `hyper.oauth.client`, and the provider is `hyper.oauth.provider`.
+namespace hyper.oauth
+
+/// An error as OAuth writes it (RFC 6749 §4.1.2.1 and §5.2), in JSON and in a redirect.
+@derive(std.Json, Eq, Show)
+pub struct Error {
+    /// The stable name: `invalid_request`, `invalid_client`, `invalid_grant`, `access_denied`.
+    pub error: str,
+    @std.Json(omit_empty: true) pub error_description: str = "",
+    @std.Json(omit_empty: true) pub error_uri: str = "",
+}
+
+/// An error without the characters that RFC 6749 forbids. `description` reaches the other side, so
+/// it must not hold a secret.
+pub fn Error.new(code: str, description: str = "") -> Error {
+    Error { error: plain(code), error_description: plain(description) }
+}
+
+pub fn invalid_request(description: str) -> Error { Error.new("invalid_request", description) }
+pub fn invalid_client(description: str = "") -> Error { Error.new("invalid_client", description) }
+
+/// `text` in the characters of RFC 6749 §5.2, and 200 of them at most: visible ASCII and spaces,
+/// without `"` and `\`.
+pub fn plain(text: str) -> str {
+    let out: str = ""
+    for b in std.bytes.of_str(text) {
+        if out.len() == 200 { break }
+        std.text.push_byte(mut out, if b < ' ' || b > '~' || b == '"' || b == '\\' { ' ' } else { b })
+    }
+    out
+}
+
+/// `401` for `invalid_client` and `400` for the others.
+pub fn Error.status(e: Error) -> u16 { if e.error == "invalid_client" { 401 } else { 400 } }
+
+/// The JSON answer of a token endpoint. No cache may keep it.
+pub fn Error.response(e: Error) -> http.Response { json(e.status(), e) }
+
+/// A JSON answer that no cache may keep, because it holds tokens or speaks about them (RFC 6749 §5.1).
+pub fn json<T: std.Json>(status: u16, body: T) -> http.Response {
+    http.Response.json(status, body).with_header("Cache-Control", "no-store").with_header("Pragma", "no-cache")
+}
+
+/// The error in the body of an answer, when there is one.
+pub fn Error.parse(body: [u8]) -> Option<Error> {
+    let r = try hyper.jose.members(body, 32)
+    let .Ok(ms) = r else { return .None }
+    let code = text_of(ms, "error")
+    if code.is_empty() { return .None }
+    .Some(Error { error: plain(code), error_description: plain(text_of(ms, "error_description")), error_uri: plain(text_of(ms, "error_uri")) })
+}
+
+priv fn text_of(ms: Vec<hyper.jose.Member>, name: str) -> str {
+    for m in ms {
+        if m.name == name { return m.text() ?? "" }
+    }
+    ""
+}

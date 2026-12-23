@@ -1,0 +1,53 @@
+/// PKCE (RFC 7636), and the random values of the flows.
+namespace hyper.oauth
+
+/// `bytes` random bytes in base64url. 32 bytes make a `state`, a `nonce`, a code or a token that
+/// nobody can guess.
+pub fn random_text(bytes: u64 = 32) -> str needs { std.sys.Random } fails { std.os.Errno } {
+    std.enc.base64_str(std.sys.Random.bytes(bytes)?, .UrlNoPad)
+}
+
+/// The SHA-256 of `text` in base64url. It stands in the store for a code or a token, so that a copy
+/// of the store signs nobody in.
+pub fn digest(text: str) -> str { std.enc.base64_str(std.crypto.sha256(text), .UrlNoPad) }
+
+/// The `code_challenge` of a `code_verifier`, with the method `S256`.
+pub fn challenge(verifier: str) -> str { digest(verifier) }
+
+/// Whether `verifier` belongs to the challenge `S256` of the authorization request.
+pub fn challenge_fits(verifier: str, challenge: str) -> bool {
+    is_verifier(verifier) && same(hyper.oauth.digest(verifier), challenge)
+}
+
+/// 43 to 128 unreserved characters (RFC 7636 §4.1).
+pub fn is_verifier(text: str) -> bool {
+    if text.len() < 43 || text.len() > 128 { return false }
+    for b in std.bytes.of_str(text) {
+        let word: bool = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+        if !word && b != '-' && b != '.' && b != '_' && b != '~' { return false }
+    }
+    true
+}
+
+/// Whether a `code_challenge` has the form of `S256`: 43 characters of base64url.
+pub fn is_challenge(text: str) -> bool {
+    let r = try hyper.jose.unb64(text)
+    if r is .Ok(raw) { raw.len() == 32 } else { false }
+}
+
+/// Compares two texts in a time that does not depend on where they differ.
+pub fn same(a: str, b: str) -> bool { std.crypto.ct_eq(a, b) }
+
+/// `at_hash` of an access token and `c_hash` of a code (OpenID Connect Core §3.1.3.6 and §3.3.2.11):
+/// the left half of the hash that `alg` uses. OpenID names no hash for `EdDSA`, and Ed25519 uses SHA-512.
+pub fn half_hash(alg: hyper.jose.Alg, text: str) -> str {
+    let hash: tls.HashAlg = match alg {
+        .HS384 | .RS384 | .PS384 | .ES384 => .Sha384,
+        .HS512 | .RS512 | .PS512 | .EdDSA => .Sha512,
+        _ => .Sha256,
+    }
+    let n = hash.len()
+    let out: [u8; 64] = [0; 64]
+    tls.hash_into(hash, text, mut out[0..n])
+    std.enc.base64_str(out[0..n / 2], .UrlNoPad)
+}

@@ -1,0 +1,32 @@
+/// The addresses that a flow trusts.
+namespace hyper.oauth
+
+/// Whether nobody on the way can read or change what goes to `url`: `https`, or `http` to this
+/// machine. Another scheme, a user name, a fragment and a character that two parsers could read
+/// differently are refused.
+pub fn is_safe_url(url: str) -> bool {
+    for b in std.bytes.of_str(url) {
+        if b <= ' ' || b > '~' || b == '\\' || b == '#' || b == '"' || b == '<' || b == '>' { return false }
+    }
+    let r = try http.parse_url(url)
+    let .Ok(u) = r else { return false }
+    u.scheme is .Https || is_loopback(u.host)
+}
+
+pub fn is_loopback(host: str) -> bool { host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]" }
+
+/// Whether `text` is an issuer: a safe URL without a query (RFC 8414 §2).
+pub fn is_issuer(text: str) -> bool { is_safe_url(text) && !text.contains("?") }
+
+/// Where in the app a caller goes after a flow. Only a path of this app counts, and everything else
+/// is `fallback`: a full URL, `//host`, `/\host`, and a path with a control character would send the
+/// caller to another site.
+pub fn local_path(path: str, fallback: str = "/") -> str {
+    let b = std.bytes.of_str(path)
+    if b.len() == 0 || b.len() > 2000 || b[0] != '/' { return fallback.clone() }
+    if b.len() > 1 && (b[1] == '/' || b[1] == '\\') { return fallback.clone() }
+    for x in b {
+        if x <= ' ' || x > '~' || x == '\\' { return fallback.clone() }
+    }
+    path.clone()
+}

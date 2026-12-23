@@ -1,0 +1,136 @@
+namespace hyper.oauth
+
+test "the challenge is the one of RFC 7636 appendix B" {
+    let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+    let want = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    assert challenge(verifier) == want
+    assert challenge_fits(verifier, want) && is_challenge(want)
+    assert !challenge_fits("${verifier}x", want) && !challenge_fits(verifier, verifier) && !challenge_fits(verifier, "")
+    assert !is_verifier("short") && !is_verifier("a".repeat(129)) && !is_verifier("${"a".repeat(43)}+")
+    assert !is_challenge("$want=") && !is_challenge("plain")
+    provide { std.sys.Random.Live } {
+        let made = random_text()?
+        assert is_verifier(made) && made != random_text()?
+    }
+}
+
+test "the hashes are the ones of OpenID Connect Core appendix A" {
+    assert half_hash(.RS256, "jHkWEdUXMU1BwAsC4vtUsZwnNvTIxEl0z9K3vx5KF0Y") == "77QmUPtjPfzWtF2AnpK9RQ"
+    assert half_hash(.RS256, "Qcb0Orv1zh30vL1MPRsbm-diHiMwcLyZvn1arpZv-Jxf_11jnpEX3Tgfvk") == "LDktKdoQak3Pk0cnXxCltA"
+    assert half_hash(.ES384, "x").len() == 32 && half_hash(.EdDSA, "x").len() == 43
+}
+
+test "a parameter comes once" {
+    let p = Params.parse("a=1&b=x+y%26z&empty=&c")?
+    assert p.get("a") == .Some("1") && p.get("b") == .Some("x y&z") && p.get("empty") is .None && p.get("c") is .None
+    assert (try p.need("d")) is .Err(_)
+    for bad in ["a=1&a=2", "a=1&%61=2", "a=%zz", "a=%ff", "a=&a=1"] { assert (try Params.parse(bad)) is .Err(_) }
+    assert Params.parse("resource=x&resource=y", ["resource"])?.all("resource") == ["x", "y"]
+    assert (try Params.parse("a=1&".repeat(100), ["a"])) is .Err(_)
+
+    let q = Params.new()
+    q.add("redirect_uri", "https://a.example/cb?x=1&y=é")
+    q.add("nothing", "")
+    assert q.encode() == "redirect_uri=https%3A%2F%2Fa.example%2Fcb%3Fx%3D1%26y%3D%C3%A9"
+    assert Params.parse(q.encode())? == q
+    assert q.onto("https://id.example/a?t=1").starts_with("https://id.example/a?t=1&redirect_uri=")
+    assert q.onto("https://id.example/a").starts_with("https://id.example/a?redirect_uri=")
+}
+
+test "only a path of the app is a place to return to" {
+    assert local_path("/todos?page=2") == "/todos?page=2" && local_path("/") == "/"
+    for bad in ["", "todos", "//evil.example", "/\\evil.example", "/a\\b", "https://evil.example", "javascript:alert(1)", "/\t/evil.example", "/a\r\nSet-Cookie: x=1", " /a", "/é"] {
+        assert local_path(bad, "/home") == "/home"
+    }
+}
+
+test "a safe address is https, or this machine" {
+    for good in ["https://id.example", "https://id.example:8443/a?b=c", "http://localhost:3000/cb", "http://127.0.0.1/cb"] { assert is_safe_url(good) }
+    for bad in ["http://id.example", "ftp://id.example", "https://user@id.example", "https://user:pw@localhost", "https://id.example/#x", "https://id.example\\@evil.example", "https://", "", "javascript:alert(1)", "http://localhost.evil.example"] {
+        assert !is_safe_url(bad)
+    }
+    assert is_issuer("https://id.example/t") && !is_issuer("https://id.example/?t=1")
+}
+
+test "basic encodes both parts before it joins them" {
+    let header = basic("a:b c", "p%&é:")
+    let p = presented(.Some(header), Params.new())?
+    assert p.client_id == "a:b c" && p.secret == "p%&é:" && p.method is .SecretBasic
+    assert basic("s6BhdRkqt3", "7Fjfp0ZBr1KtDRbnfVdmIw") == "Basic czZCaGRSa3F0Mzo3RmpmcDBaQnIxS3REUmJuZlZkbUl3"
+}
+
+test "a client proves who it is in one way" {
+    let form = Params.parse("client_id=app&client_secret=s")?
+    assert presented(.None, form)?.method is .SecretPost
+    assert presented(.None, Params.parse("client_id=app")?)?.method is .None
+    assert (try presented(.Some(basic("app", "s")), form)) is .Err(_)
+    assert (try presented(.Some(basic("app", "s")), Params.parse("client_id=other")?)) is .Err(_)
+    for bad in ["Bearer x", "Basic", "Basic %%%", "Basic bm9jb2xvbg==", "Basic Og=="] { assert (try presented(.Some(bad.clone()), Params.new())) is .Err(_) }
+    assert (try presented(.None, Params.new())) is .Err(_)
+}
+
+test "an assertion names its client, and its key proves it" {
+    provide { std.sys.Random.Live, std.sys.Clock.Live } {
+        let s = hyper.jose.Signer.from_jwk(hyper.jose.generate_jwk(.ES256)?)?
+        defer hyper.jose.Signer.wipe(move s)
+        let token = assertion(s, "app", "https://id.example")?
+        let form = Params.new()
+        form.add("client_assertion", token)
+        assert (try presented(.None, form)) is .Err(_)
+        form.add("client_assertion_type", ASSERTION_TYPE)
+        let p = presented(.None, form)?
+        assert p.client_id == "app" && p.method is .PrivateKeyJwt
+        let want = hyper.jose.Expect { issuer: .Some("app"), audience: .Some("https://id.example"), subject: .Some("app"), required: ["jti"] }
+        assert (try hyper.jose.verify_jwt(s.verifier(), p.assertion, want, hyper.jose.now())).is_ok()
+        form.add("client_id", "other")
+        assert (try presented(.None, form)) is .Err(_)
+    }
+}
+
+test "metadata speaks for its own issuer, over https" {
+    let iss = "https://id.example/t"
+    let m = Metadata {
+        issuer: iss.clone(), token_endpoint: "https://id.example/token", jwks_uri: "https://id.example/jwks",
+        code_challenge_methods_supported: ["S256"], authorization_response_iss_parameter_supported: true,
+    }
+    let text = std.json.encode(m)
+    assert !text.contains("userinfo") && Metadata.parse(text, iss)? == m
+    assert m.takes(.SecretBasic) && !m.takes(.None)
+    assert (try Metadata.parse(text, "https://id.example/t/")) is .Err(.WrongIssuer)
+    assert (try Metadata.parse(text.replace("https://id.example/token", "http://id.example/token"), iss)) is .Err(.UnsafeUrl { .. })
+    for bad in ["", "[]", "{}", "{\"issuer\":\"$iss\",\"issuer\":\"$iss\"}", "{\"issuer\":\"$iss\",\"token_endpoint\":7}", "{\"issuer\":\"$iss\"} x"] {
+        assert (try Metadata.parse(bad, iss)) is .Err(.Malformed)
+    }
+}
+
+test "the addresses of the documents follow the issuer" {
+    assert openid_url("https://id.example/t/") == "https://id.example/t/.well-known/openid-configuration"
+    assert metadata_url("https://id.example") == "https://id.example/.well-known/oauth-authorization-server"
+    assert metadata_url("https://id.example/t") == "https://id.example/.well-known/oauth-authorization-server/t"
+    assert resource_url("https://api.example/mcp") == "https://api.example/.well-known/oauth-protected-resource/mcp"
+    assert resource_url("https://api.example/") == "https://api.example/.well-known/oauth-protected-resource"
+}
+
+test "an error holds only the characters of the RFC" {
+    let e = Error.new("invalid_client", "say \"no\"\r\nX: \\é")
+    assert e.error_description == "say  no   X:    "
+    let r = e.response()
+    assert r.status == 401 && r.header("Cache-Control") == .Some("no-store")
+    assert Error.parse(r.body.as_bytes()) == .Some(e)
+    assert Error.parse("{\"error\":7}") is .None && Error.parse("oops") is .None
+}
+
+test "random text never stops the program" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let words = ["%", "&", "=", "+", "%2", "\"", "{", "}", ":", "://", "/", "\\", "é", "issuer", "https", "Basic ", ".", ",", "a"]
+    for _ in 0..400 {
+        let text: str = ""
+        for _ in 0..t.pick(12) { text.push(words[t.pick(words.len())]) }
+        let _ = try Params.parse(text)
+        let path = local_path("/$text")
+        assert path.starts_with("/") && !path.starts_with("//") && !path.contains("\\")
+        let _ = try presented(.Some(text.clone()), Params.new())
+        let _ = try Metadata.parse(text, "https://id.example")
+        let _ = (Error.parse(text), is_safe_url(text), openid_url(text), metadata_url(text), resource_url(text))
+    }
+}
