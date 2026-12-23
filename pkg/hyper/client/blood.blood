@@ -2,7 +2,7 @@
 namespace hyper.client
 
 priv const BLOOD_RESERVED: str = "break const continue else ensures enum false fn for if let loop match move mut namespace priv provide pub recur region requires return self Self struct test true try while in is view linear"
-priv const BLOOD_TYPES: str = "Auth Call Client Error Issue Problem Option Vec Map Set Box Result Ordering Eq Ord Show Hash NotFound Malformed Overflow Wire"
+priv const BLOOD_TYPES: str = "String Bool Int Float Auth Call Client Error Issue Problem Option Vec Map Set Box Result Ordering Eq Ord Show Hash NotFound Malformed Overflow Wire"
 
 priv const BLOOD_RUNTIME: str = r#"
 /// One broken rule in the input.

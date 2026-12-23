@@ -308,7 +308,7 @@ priv fn kt_method(p: Plan, mut c: Code, op: PlanOp) {
 pub fn kotlin(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
     let p = plan(spec, options, Style {
         reserved: KT_RESERVED, types_taken: "$KT_TYPES Call Problem", failure: "Exception", args_taken: "call core form json",
-        fields_taken: "hashCode toString equals copy", methods_taken: "segment rest pairs text escape hashCode toString equals",
+        fields_taken: "hashCode toString equals copy", methods_taken: "core segment rest pairs text escape hashCode toString equals",
     })
     let c = Code {}
     c.doc(std.text.join([x.clone() for x in [p.banner(), p.description.clone()] if !x.is_empty()], "\n\n"))

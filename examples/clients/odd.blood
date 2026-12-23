@@ -1,0 +1,105 @@
+/// An API whose names are words of some language, or names that a client uses itself. The clients
+/// only have to compile, so no program calls it.
+namespace clients
+
+/// Hard text: */ """ \u0041 \N{x} #{x} ${x} $x `x` <b> & @x %s {@code} ''' // -->
+@derive(hyper.Schema, Eq)
+@hyper.Schema(name: "Error")
+pub struct OddNames {
+    /// Hard text: */ """ \u0041 #{x} ${x} <b> & @x %s '''
+    @hyper.Schema(rename: "class") pub a: str,
+    @hyper.Schema(rename: "default") pub b: Option<bool>,
+    @hyper.Schema(rename: "self") pub c: u8,
+    @hyper.Schema(rename: "a-b") pub d: i32,
+    @hyper.Schema(rename: "a_b") pub e: i32,
+    @hyper.Schema(rename: "2nd") pub f: i32,
+    @hyper.Schema(rename: "$$ref") pub g: str,
+    @hyper.Schema(rename: "api_key") pub h: str,
+    @hyper.Schema(rename: "it's") pub i: Option<f64>,
+    @hyper.Schema(rename: "hashCode") pub j: str,
+    @hyper.Schema(rename: "Error") pub k: str,
+    @hyper.Schema(rename: "str") pub l: str,
+    @hyper.Schema(rename: "list") pub m: Vec<str>,
+    pub int: i64,
+    pub bytes: Vec<u8>,
+    pub grid: Vec<Vec<i32>>,
+    pub table: Map<str, Vec<str>>,
+    pub holes: Option<Vec<Option<u64>>>,
+    pub maps: Vec<Map<str, bool>>,
+    pub word: Option<OddWord>,
+    pub words: Vec<OddWord>,
+    pub empty: OddEmpty,
+    pub any: Option<std.json.Value>,
+}
+
+@derive(hyper.Schema, Eq, Copy)
+@hyper.Schema(name: "Client")
+pub enum OddWord {
+    @hyper.Schema(rename: "class") Class,
+    @hyper.Schema(rename: "2x") Twice,
+    @hyper.Schema(rename: "a b") Spaced,
+    @hyper.Schema(rename: "a-b") Dashed,
+    @hyper.Schema(rename: "$$x") Dollar,
+    @hyper.Schema(rename: "nil") Nil,
+}
+
+@derive(hyper.Schema, Eq)
+@hyper.Schema(name: "String")
+pub struct OddEmpty {}
+
+@derive(hyper.Schema, Eq)
+@hyper.Schema(name: "Result", tag: "kind")
+pub enum OddTagged { None, Some { value: OddEmpty, tag: Option<str> }, Error { error: Vec<OddWord> } }
+
+@derive(hyper.Schema, Eq)
+@hyper.Schema(name: "Option")
+pub enum OddWrapped { None, Value { value: Option<OddTagged>, v: f64 }, Self_ { x: Map<str, OddTagged> } }
+
+@derive(hyper.Failure)
+pub enum OddError {
+    /// Hard text: */ """ \u0041 #{x} ${x} <b> & @x %s '''
+    @hyper.Failure(status: 418, code: "2-odd") Digits,
+    @hyper.Failure(status: 419, code: "transport", fix: "It's \"quoted\".") Transport,
+    @hyper.Failure(status: 420, code: "ok") Okay,
+}
+
+@derive(hyper.Api)
+@hyper.api(prefix: "/odd")
+pub service Core {
+    /// Hard text: */ """ \u0041 #{x} ${x} $x `x` <b> & @x %s '''
+    @hyper.get(path: "/get/{id}")
+    @hyper.query_params(client: "c'l$$ient", call: "call", options: "options", body: "body", input: "input", v: "v", x: "x")
+    @hyper.docs(id: "Hard text: */ \"\"\" #{x} $${x} <b> %s '''")
+    fn get(id: bool, client: str, call: i32, options: Option<str>, body: Vec<OddWord>, input: Option<f64>, v: Option<OddWord>, x: Vec<u64>) -> OddNames fails { OddError }
+    @hyper.post(path: "/add")
+    fn add(names: OddNames) -> Vec<OddNames>
+    @hyper.post(path: "/send")
+    fn send(list: Vec<OddWrapped>) -> Option<OddWrapped>
+    @hyper.put(path: "/list")
+    fn list(map: Map<str, OddTagged>) -> Vec<Option<str>>
+    @hyper.post(path: "/read")
+    fn read(word: OddWord) -> OddWord
+    @hyper.post(path: "/delete")
+    fn delete(maybe: Option<OddEmpty>) -> bool
+    @hyper.post(path: "/int")
+    fn int(number: u8) -> f64
+    @hyper.query(path: "/query")
+    fn text(text: str) -> OddTagged
+    @hyper.head(path: "/head")
+    fn segment() -> OddEmpty
+    @hyper.post(path: "/none")
+    fn close() -> u8
+}
+
+pub layer CoreLive: Core {
+    fn get(id: bool, client: str, call: i32, options: Option<str>, body: Vec<OddWord>, input: Option<f64>, v: Option<OddWord>, x: Vec<u64>) -> OddNames fails { OddError } { fail .Digits }
+    fn add(names: OddNames) -> Vec<OddNames> { [names.clone()] }
+    fn send(list: Vec<OddWrapped>) -> Option<OddWrapped> { list.get_cloned(0) }
+    fn list(map: Map<str, OddTagged>) -> Vec<Option<str>> { [.None] }
+    fn read(word: OddWord) -> OddWord { word }
+    fn delete(maybe: Option<OddEmpty>) -> bool { maybe.is_some() }
+    fn int(number: u8) -> f64 { number.to_f64() }
+    fn text(text: str) -> OddTagged { .None }
+    fn segment() -> OddEmpty { OddEmpty {} }
+    fn close() -> u8 { 0 }
+}
