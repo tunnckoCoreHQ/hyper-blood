@@ -174,25 +174,19 @@ layer LoginLive: Login {
     fn reset() -> str { "" }
 }
 
-/// Adds the header that the check looks for.
-layer NoSniff: hyper.App needs { hyper.App } {
-    fn handle(mut c: hyper.Ctx) -> http.Response { c.set_header("X-Content-Type-Options", "nosniff"); hyper.App.handle(mut c) }
-    ..
-}
-
 fn level(all: Vec<Finding>, id: str) -> Option<Level> {
     for f in all { if f.id == id { return .Some(f.level) } }
     .None
 }
 
 test "the security check finds open tools, sign-in without a limit, cookies and missing headers" {
-    provide { JobsLive, Jobs.App } {
+    provide { JobsLive, Jobs.App, hyper.PlainHeaders } {
         let found = audit()
         assert level(found, "sec-mcp-auth") == .Some(.Warn) && found.any({ f => f.message.contains("POST /jobs") })
         assert level(found, "sec-headers") == .Some(.Warn)
         assert level(found, "sec-auth-rate") == .None && level(found, "sec-csrf") == .None
     }
-    provide { LoginLive, Login.App, NoSniff } {
+    provide { LoginLive, Login.App } {
         let found = audit()
         assert level(found, "sec-auth-rate") == .Some(.Fail) && found.any({ f => f.message.contains("POST /login") && !f.message.contains("/reset") })
         assert level(found, "sec-csrf") == .Some(.Warn) && level(found, "sec-headers") == .Some(.Pass) && level(found, "sec-mcp-auth") == .None
