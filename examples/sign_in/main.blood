@@ -81,11 +81,12 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict, hyper.store.Unavailab
     let boss = hyper.basic.User.of("boss", "example password", ["staff"])?
     let payments = hyper.webhook.Source { name: "payments", scheme: .Standard, secrets: ["whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"] }
     provide {
-        std.sys.Host, hyper.store.Memory(64 * 1024 * 1024), SiteLive, Site.App,
+        std.sys.Host, std.os.Libc, hyper.store.Memory(64 * 1024 * 1024), SiteLive, Site.App,
         hyper.session.Sessions(hyper.session.Config {}),
         hyper.webhook.Webhooks([payments]),
         hyper.api_key.Static([key]), hyper.api_key.Auth(hyper.api_key.Config { prefix: "sk_" }),
         hyper.basic.Static([boss]), hyper.basic.Auth(hyper.basic.Config { realm: "Staff" }),
+        hyper.SocketPeers,
     } {
         std.sys.Stdio.eprintln("http://localhost:8080")
         hyper.serve(8080)?
