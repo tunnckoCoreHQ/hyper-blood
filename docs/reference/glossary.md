@@ -33,6 +33,10 @@ _Avoid_: Server
 A layer that wraps an app and is itself an app.
 _Avoid_: Middleware, component
 
+**Store**:
+The service `hyper.store.Store`, which holds text under a key for a time.
+_Avoid_: Cache, database
+
 **Caller**:
 Who sends the request, as a `hyper.Principal`. An auth plugin finds it out.
 _Avoid_: User, identity

@@ -1,0 +1,88 @@
+namespace hyper.store
+
+/// What every layer does. `ns` keeps two runs on one server apart.
+fn check_store(ns: str) needs { Store, std.sys.Clock, std.test.Asserts } fails { Unavailable } {
+    let k = "$ns:it's; -- a \"key\"\r\n\0 é"
+    assert Store.get(k)? == .None
+    assert !Store.delete(k)?
+    Store.set(k, "one\r\n\0'é", 60000)?
+    assert Store.get(k)? == .Some("one\r\n\0'é")
+    assert !Store.add(k, "two", 60000)?
+    assert !Store.swap(k, .None, "two", 60000)?
+    assert !Store.swap(k, .Some("wrong"), "two", 60000)?
+    assert Store.swap(k, .Some("one\r\n\0'é"), "", 60000)?
+    assert Store.get(k)? == .Some("")
+    assert Store.swap(k, .Some(""), "three", 60000)?
+    assert Store.delete(k)?
+    assert Store.get(k)? == .None
+    assert Store.swap(k, .None, "four", 60000)?
+    assert Store.delete(k)? && Store.add(k, "five", 60000)?
+    assert Store.get(k)? == .Some("five")
+    assert (try Store.incr(k, 1, 0)).is_err()
+    assert Store.get(k)? == .Some("five")
+
+    let c = "$ns:count"
+    let (one, left) = Store.incr(c, 1, 60000)?
+    assert one == 1 && left > 50000 && left <= 60000
+    let (six, less) = Store.incr(c, 5, 900000)?
+    assert six == 6 && less <= left && less > 50000
+    assert Store.incr(c, 0, 1)?.0 == 6
+    assert Store.get(c)? == .Some("6")
+    assert (try Store.incr(c, std.u64.MAX, 0)).is_err()
+    assert (try Store.incr(c, MAX_COUNT, 0)).is_err()
+    assert Store.incr("$ns:forever", 2, 0)? == (2, 0)
+    assert Store.incr("$ns:forever", 1, 60000)? == (3, 0)
+
+    Store.set("$ns:short", "x", 60000)?
+    Store.set("$ns:short", "x", 30)?
+    let _ = Store.incr("$ns:window", 7, 30)?
+    Store.set("$ns:kept", "x", 30)?
+    Store.set("$ns:kept", "y", 0)?
+    Store.set("$ns:long", "z", std.u64.MAX)?
+    std.sys.Clock.sleep(std.time.millis(60))
+    assert Store.get("$ns:short")? == .None
+    assert !Store.delete("$ns:short")?
+    assert Store.add("$ns:short", "again", 60000)?
+    assert Store.incr("$ns:window", 1, 60000)?.0 == 1
+    assert Store.get("$ns:kept")? == .Some("y") && Store.get("$ns:long")? == .Some("z")
+}
+
+fn add_many(key: str, times: u64) -> u64 needs { Store } {
+    let won: u64 = 0
+    for i in 0..times {
+        let _ = try Store.incr(key, 1, 60000)
+        if (try Store.add("$key:$i", "x", 60000) ) is .Ok(first) && first { won += 1 }
+    }
+    won
+}
+
+/// Eight tasks count to the right sum, and each `add` has one winner.
+fn check_parallel(ns: str, times: u64) needs { Store, std.tasks.Tasks, std.test.Asserts } fails { Unavailable } {
+    let key = "$ns:race"
+    let wins = std.tasks.par_map([0u64, 1, 2, 3, 4, 5, 6, 7], { _ => add_many(key, times) })
+    let won: u64 = 0
+    for w in wins { won += w }
+    assert won == times
+    assert Store.get(key)? == .Some("${times * 8}")
+}
+
+test "the memory store does what every store does" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, Memory(1_000_000) } { check_store("m")? }
+}
+
+test "the memory store counts right from many tasks" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.tasks.PoolTasks, Memory(10_000_000) } { check_parallel("m", 500)? }
+}
+
+test "the memory store stays within its size and drops the oldest" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Memory(2000) } {
+        for i in 0..1000 { Store.set("k$i", "v", 0)? }
+        assert Store.get("k0")? == .None && Store.get("k999")? == .Some("v")
+        Store.set("k999", "short", 1)?
+        std.sys.Clock.TestControl.advance(std.time.millis(5))
+        assert Store.get("k998")? == .Some("v") && Store.get("k999")? == .None
+        let big: str = std.text.repeat("x", 3000)
+        assert (try Store.set("big", big, 0)).is_err() && Store.get("big")? == .None
+        assert Store.get("k998")? == .Some("v")
+    }
+}

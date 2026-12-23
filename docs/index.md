@@ -13,4 +13,5 @@ Blood is a pre-alpha language and its cryptography is unaudited, so do not use t
 
 - [Install](guide/install.md): how to add it to a project
 - [Define an API](guide/api.md): operations, parameters, schemas, failures and plugins
+- [Store](guide/store.md): what plugins keep between requests
 - [Glossary](reference/glossary.md): the terms, one meaning each
