@@ -124,8 +124,7 @@ priv fn uuid_ok(x: str) -> bool {
 
 priv fn num2(b: [u8], at: u64) -> u64 { (b[at] - '0').to_u64() * 10 + (b[at + 1] - '0').to_u64() }
 
-priv fn date_ok(x: str) -> bool {
-    let b: [u8] = x
+priv fn date_ok(b: [u8]) -> bool {
     if b.len() != 10 || !digits(b, 0, 4) || b[4] != '-' || !digits(b, 5, 2) || b[7] != '-' || !digits(b, 8, 2) { return false }
     let year: u64 = num2(b, 0) * 100 + num2(b, 2)
     let month: u64 = num2(b, 5)
@@ -141,7 +140,8 @@ priv fn date_ok(x: str) -> bool {
 
 priv fn date_time_ok(x: str) -> bool {
     let b: [u8] = x
-    if b.len() < 20 || !date_ok(x[0..10]) || (b[10] != 'T' && b[10] != 't') { return false }
+    // Bytes, because a slice of text traps inside a character.
+    if b.len() < 20 || !date_ok(b[0..10]) || (b[10] != 'T' && b[10] != 't') { return false }
     if !digits(b, 11, 2) || b[13] != ':' || !digits(b, 14, 2) || b[16] != ':' || !digits(b, 17, 2) { return false }
     if num2(b, 11) > 23 || num2(b, 14) > 59 || num2(b, 17) > 60 { return false }
     let at: u64 = 19
