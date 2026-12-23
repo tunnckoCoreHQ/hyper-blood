@@ -67,6 +67,7 @@ These fields change one of the calls or your own client, such as `Client { keep_
 | `post_logout_redirect_uri` | Where the provider sends the person after a sign-out, as it is registered |
 | `keep_tokens` | Keeps the access token and the refresh token in the session |
 | `backchannel_logout` | Takes logout tokens |
+| `dpop_jwk` | A private JWK. The access tokens then belong to this key (DPoP) |
 | `insecure` | Cookies for plain HTTP on a machine that is not `localhost`. Never for a public site |
 
 ## Accounts
@@ -97,6 +98,13 @@ fn calendar(c: hyper.Ctx) -> str {
 
 The plugin refreshes the token 30 seconds before it ends. When requests come at once, only one of them sends the refresh token. When the provider refuses it, `access_token` gives `.None`, and the person stays signed in.
 
+With `dpop_jwk`, the token belongs to that key. Each request with it then needs a proof, for the same method and address:
+
+```rust
+let proof = hyper.oauth.proof(key, "GET", url, token)?
+let req = http.ClientRequest.get(url).with_header("Authorization", "DPoP $token")?.with_header("DPoP", proof)?
+```
+
 ## When a sign-in fails
 
 | Code | Status | Reason |
@@ -125,4 +133,4 @@ The reason goes to `std.Log`, without tokens, codes or secrets.
 - An ID token with a shared secret (`HS256`), encrypted tokens, and a signed answer of UserInfo are not supported.
 - `keep_tokens` writes the tokens into the store as they are. Protect the store as you protect passwords.
 - The store holds the sign-ins on their way and the marks of the back-channel logout. `hyper.store.Memory` drops entries when it is full.
-- DPoP and mutual TLS are not supported.
+- Mutual TLS is not supported.

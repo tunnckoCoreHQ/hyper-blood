@@ -1,0 +1,70 @@
+namespace hyper.oauth
+
+priv const RFC_KEY: str = "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwieCI6Imw4dEZyaHgtMzR0VjNoUklDUkRZOXpDa0RscEJoRjQyVVFVZldWQVdCRnMiLCJ5IjoiOVZFNGpmX09rX282NHpiVFRsY3VOSmFqSG10NnY5VERWclUwQ2R2R1JEQSIsImNydiI6IlAtMjU2In19"
+
+test "the proofs of RFC 9449 are right for their own request only" {
+    let at_token = "$RFC_KEY.eyJqdGkiOiItQndDM0VTYzZhY2MybFRjIiwiaHRtIjoiUE9TVCIsImh0dSI6Imh0dHBzOi8vc2VydmVyLmV4YW1wbGUuY29tL3Rva2VuIiwiaWF0IjoxNTYyMjYyNjE2fQ.2-GxA6T8lP4vfrg8v-FdWP0A0zdrj8igiMLvqRMUvwnQg4PtFLbdLXiOSsX0x7NVY-FNyJK70nfbV37xRZT3Lg"
+    let p = read_proof(at_token, "POST", "https://server.example.com/token", "", 1_562_262_616)?
+    assert p.jkt == "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I" && p.jti == "-BwC3ESc6acc2lTc"
+    assert (try read_proof(at_token, "POST", "HTTPS://Server.example.com:443/token?x=1", "", 1_562_262_600)).is_ok()
+
+    let at_api = "$RFC_KEY.eyJqdGkiOiJlMWozVl9iS2ljOC1MQUVCIiwiaHRtIjoiR0VUIiwiaHR1IjoiaHR0cHM6Ly9yZXNvdXJjZS5leGFtcGxlLm9yZy9wcm90ZWN0ZWRyZXNvdXJjZSIsImlhdCI6MTU2MjI2MjYxOCwiYXRoIjoiZlVIeU8ycjJaM0RaNTNFc05yV0JiMHhXWG9hTnk1OUlpS0NBcWtzbVFFbyJ9.2oW9RP35yRqzhrtNP86L-Ey71EOptxRimPPToA1plemAgR6pxHF8y6-yqyVnmcw6Fy1dqd-jfxSYoMxhAJpLjA"
+    let (api, access) = ("https://resource.example.org/protectedresource", "Kz~8mXK1EalYznwH-LC-1fBAo.4Ljp~zsPE_NeO.gxU")
+    let now: i64 = 1_562_262_618
+    assert (try read_proof(at_api, "GET", api, access, now)).is_ok()
+    for r in [
+        try read_proof(at_api, "POST", api, access, now), try read_proof(at_api, "GET", "$api/x", access, now), try read_proof(at_api, "GET", api.replace("org", "com"), access, now),
+        try read_proof(at_api, "GET", api, "other", now), try read_proof(at_api, "GET", api, access, now + 61), try read_proof(at_api, "GET", api, access, now - 61),
+        try read_proof(at_token, "POST", "https://server.example.com/token", access, now), try read_proof(at_api.replace(".2oW9", ".3oW9"), "GET", api, access, now), try read_proof("", "GET", api, access, now),
+    ] { assert r is .Err(_) }
+}
+
+/// A proof with any header, signed with the key of `s`.
+priv fn forged(s: hyper.jose.Signer, header: str) -> str needs { std.sys.Clock } fails { hyper.jose.Error } {
+    let out = "${hyper.jose.b64(header)}.${hyper.jose.b64("{\"jti\":\"1\",\"htm\":\"GET\",\"htu\":\"https://a.example/\",\"iat\":${hyper.jose.now()}}")}"
+    "$out.${hyper.jose.b64(s.sign_bytes(out)?.view_of())}"
+}
+
+test "a proof works once, and only with a public key of its own" {
+    provide { std.sys.Random.Live, std.sys.Clock.Live, hyper.store.Memory(100_000) } {
+        let jwk = hyper.jose.generate_jwk(.ES256)?
+        let s = hyper.jose.Signer.from_jwk(jwk)?
+        defer hyper.jose.Signer.wipe(move s)
+        let made = proof(s, "GET", "https://a.example/b?c=d", "at", "n1")?
+        let p = check_proof(made, "GET", "https://a.example/b", "at")?
+        assert p.nonce == "n1" && p.jkt == s.verifier().thumbprint()
+        assert (try read_proof(made, "GET", "https://a.example/b", "at", hyper.jose.now())).is_ok()
+        let again: Option<Proof> = try check_proof(made, "GET", "https://a.example/b", "at")
+        assert again is .None
+
+        let public = s.verifier().to_jwk()?
+        let now = hyper.jose.now()
+        assert (try read_proof(forged(s, "{\"typ\":\"dpop+jwt\",\"alg\":\"ES256\",\"jwk\":$public}")?, "GET", "https://a.example/", "", now)).is_ok()
+        for header in [
+            "{\"typ\":\"JWT\",\"alg\":\"ES256\",\"jwk\":$public}", "{\"typ\":\"dpop+jwt\",\"alg\":\"ES256\"}", "{\"typ\":\"dpop+jwt\",\"alg\":\"ES256\",\"jwk\":$jwk}",
+            "{\"typ\":\"dpop+jwt\",\"alg\":\"HS256\",\"jwk\":$public}", "{\"typ\":\"dpop+jwt\",\"alg\":\"none\",\"jwk\":$public}", "{\"typ\":\"dpop+jwt\",\"alg\":\"ES256\",\"jwk\":${hyper.jose.Key.from_jwk(hyper.jose.generate_jwk(.ES256)?)?.to_jwk()?}}",
+        ] { assert (try read_proof(forged(s, header)?, "GET", "https://a.example/", "", now)) is .Err(_) }
+    }
+}
+
+test "no proof stops the program" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let words = ["{", "}", "[", "]", ",", ":", "\"jti\":\"1\"", "\"htm\":\"GET\"", "\"htu\":\"https://a\"", "\"iat\":", "1", "-1", "9223372036854775807", "-9223372036854775808", "1e400", "\"typ\":\"dpop+jwt\"", "\"alg\":\"ES256\"", "\"jwk\":", "é", "://", "/", "?", "#", ".", "https"]
+    provide { std.sys.Random.Live, std.sys.Clock.Live } {
+        let s = hyper.jose.Signer.from_jwk(hyper.jose.generate_jwk(.ES256)?)?
+        defer hyper.jose.Signer.wipe(move s)
+        let header = hyper.jose.b64("{\"typ\":\"dpop+jwt\",\"alg\":\"ES256\",\"jwk\":${s.verifier().to_jwk()?}}")
+        for _ in 0..40 {
+            let text: str = ""
+            for _ in 0..t.pick(14) { text.push(words[t.pick(words.len())]) }
+            let _ = plain_url(text)
+            let signed = "$header.${hyper.jose.b64(text)}"
+            let proof = "$signed.${hyper.jose.b64(s.sign_bytes(signed)?.view_of())}"
+            for made in [proof, text.clone(), "${hyper.jose.b64(text)}.e30.AA"] { assert (try read_proof(made, "GET", "https://b", "", 5)) is .Err(_) }
+        }
+        for iat in ["9223372036854775807", "-9223372036854775808"] {
+            let signed = "$header.${hyper.jose.b64("{\"jti\":\"1\",\"htm\":\"GET\",\"htu\":\"https://b\",\"iat\":$iat}")}"
+            assert (try read_proof("$signed.${hyper.jose.b64(s.sign_bytes(signed)?.view_of())}", "GET", "https://b", "", 5)) is .Err(_)
+        }
+    }
+}

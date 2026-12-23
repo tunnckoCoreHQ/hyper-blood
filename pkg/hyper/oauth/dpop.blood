@@ -1,0 +1,89 @@
+/// DPoP (RFC 9449): a client proves with each request that it holds the key that its token belongs
+/// to, so a stolen token alone is of no use.
+namespace hyper.oauth
+
+/// The algorithms of a proof that [[read_proof]] takes, for the metadata and the challenge.
+pub const DPOP_ALGS: [str; 4] = ["ES256", "EdDSA", "ES384", "PS256"]
+/// How far the `iat` of a proof may be from now, in seconds.
+pub const PROOF_SECONDS: i64 = 60
+
+@derive(std.Json)
+priv struct ProofClaims {
+    jti: str,
+    htm: str,
+    htu: str,
+    iat: i64,
+    @std.Json(omit_empty: true) ath: str = "",
+    @std.Json(omit_empty: true) nonce: str = "",
+}
+
+/// The value of the header `DPoP` for one request. `access` is the access token that the request
+/// carries, and `nonce` the last `DPoP-Nonce` of that server.
+pub fn proof(key: hyper.jose.Signer, method: str, url: str, access: str = "", nonce: str = "") -> str needs { std.sys.Clock, std.sys.Random } fails { hyper.jose.Error, std.os.Errno } {
+    let claims = ProofClaims {
+        jti: random_text(16)?, htm: method.clone(), htu: plain_url(url), iat: hyper.jose.now(),
+        ath: if access.is_empty() { "" } else { digest(access) }, nonce: nonce.clone(),
+    }
+    let header = "{\"typ\":\"dpop+jwt\",\"alg\":\"${key.alg().name()}\",\"jwk\":${key.verifier().to_jwk()?}}"
+    let out = "${hyper.jose.b64(header)}.${hyper.jose.b64(std.json.encode(claims))}"
+    let sig = key.sign_bytes(out)?
+    "$out.${hyper.jose.b64(sig.view_of())}"
+}
+
+/// A proof whose signature and request are right.
+@derive(Eq, Show)
+pub struct Proof {
+    /// The thumbprint of its key: the `cnf.jkt` of a token that belongs to it.
+    pub jkt: str,
+    pub jti: str,
+    pub nonce: str,
+}
+
+priv fn bad_proof(why: str) -> Error { Error.new("invalid_dpop_proof", why) }
+
+/// Checks a proof for the request `method` to `url` at `now` (RFC 9449 §4.3). `access` is the access
+/// token of the request, or `""` at a token endpoint. It does not know whether the proof was used
+/// before: [[check_proof]] does.
+pub fn read_proof(proof: str, method: str, url: str, access: str, now: i64) -> Proof fails { Error } {
+    let head = hyper.jose.peek(proof) catch { _ => fail bad_proof("the proof is malformed") }
+    if std.text.ascii_lower_str(head.typ) != "dpop+jwt" { fail bad_proof("the type is not dpop+jwt") }
+    if !DPOP_ALGS.any({ a => a == head.alg.name() }) { fail bad_proof("the algorithm is not supported") }
+    let jwk = hyper.jose.members(head.jwk, 32) catch { _ => fail bad_proof("the proof has no key") }
+    for m in jwk {
+        if ["d", "p", "q", "dp", "dq", "qi", "k"].any({ x => x == m.name }) { fail bad_proof("the key is not public") }
+    }
+    let key = hyper.jose.Key.from_jwk(head.jwk, .Some(head.alg)) catch { _ => fail bad_proof("the key is not usable") }
+    let token = hyper.jose.verify(key, proof) catch { _ => fail bad_proof("the signature is wrong") }
+
+    let text = std.bytes.to_str(token.payload.view_of()) catch { std.Malformed { .. } => fail bad_proof("the proof is malformed") }
+    if (try hyper.jose.members(text, 64)).is_err() { fail bad_proof("the proof is malformed") }
+    let c = std.json.decode<ProofClaims>(text) catch { std.json.Bad { .. } => fail bad_proof("a claim is missing") }
+    if c.jti.is_empty() || c.jti.len() > 256 { fail bad_proof("the jti has a wrong length") }
+    if c.htm != method { fail bad_proof("the proof is for another method") }
+    if plain_url(c.htu) != plain_url(url) { fail bad_proof("the proof is for another address") }
+    if c.iat < 0 || c.iat < now.saturating_sub(PROOF_SECONDS) || c.iat > now.saturating_add(PROOF_SECONDS) { fail bad_proof("the proof is too old, or from the future") }
+    if !access.is_empty() && !same(c.ath, digest(access)) { fail bad_proof("the proof is for another token") }
+    Proof { jkt: key.thumbprint(), jti: c.jti.clone(), nonce: c.nonce.clone() }
+}
+
+/// [[read_proof]], and the proof works once.
+pub fn check_proof(proof: str, method: str, url: str, access: str) -> Proof needs { hyper.store.Store, std.sys.Clock } fails { Error, hyper.store.Unavailable } {
+    let p = read_proof(proof, method, url, access, hyper.jose.now())?
+    let fresh = hyper.store.Store.add("oauth:dpop:${digest("${p.jkt} ${p.jti}")}", "1", 2 * PROOF_SECONDS.to_u64() * 1000 + 1000)?
+    if !fresh { fail bad_proof("the proof was used before") }
+    p
+}
+
+/// `url` without its query and fragment, with the scheme and the host in lower case, and without the
+/// port that the scheme has anyway.
+priv fn plain_url(url: str) -> str {
+    let end: u64 = std.num.min(url.find("?") ?? url.len(), url.find("#") ?? url.len())
+    let host: u64 = (url.find("://") ?? return url[0..end].clone()) + 3
+    if host > end { return url[0..end].clone() }
+    let path: u64 = std.num.min(url.find_from("/", host) ?? end, end)
+    let origin = std.text.ascii_lower_str("${url[0..path]}")
+    if origin.starts_with("https://") && origin.ends_with(":443") { origin = origin[0..origin.len() - 4].clone() }
+    if origin.starts_with("http://") && origin.ends_with(":80") { origin = origin[0..origin.len() - 3].clone() }
+    let rest = url[path..end].clone()
+    if rest.is_empty() { "$origin/" } else { "$origin$rest" }
+}

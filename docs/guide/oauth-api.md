@@ -44,6 +44,17 @@ hyper.oauth.resource.Tokens.Introspect(hyper.oauth.resource.Introspection {
 
 An answer that names no audience is refused. Set `any_audience: true` only when the provider serves nothing but this API.
 
+## Tokens that belong to a key
+
+With DPoP (RFC 9449), a client proves with each request that it holds the key of its token. A stolen token alone is then of no use. Add `Dpop` after `Guard`. It needs a store, because a proof works once:
+
+```rust
+hyper.oauth.resource.Guard(config),
+hyper.oauth.resource.Dpop("https://api.example"),
+```
+
+The value is the address of the API that clients see. Without `Dpop`, a token that belongs to a key is refused.
+
 ## What a request gets
 
 The caller is in `ctx.principal`, with its scopes and claims. A request without a token has no caller, and the routes with `auth` or `scopes` refuse it.
@@ -61,5 +72,5 @@ The metadata of RFC 9728 is at `/.well-known/oauth-protected-resource`, followed
 
 ## Limits
 
-- Only bearer tokens work. A token that is bound to a key (`cnf`, as with DPoP) is refused.
+- A token that is bound to a TLS certificate is refused.
 - The answer of an introspection is not kept.

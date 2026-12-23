@@ -373,3 +373,36 @@ test "no answer of a provider and no callback stops the program" (seed: u64) {
         }
     }
 }
+
+test "with DPoP, each request proves the key, and the nonce of the provider goes into a second try" {
+    let jwk = provide { std.sys.Random.Live } { hyper.jose.generate_jwk(.ES256)? }
+    let config = Client { dpop_jwk: jwk.clone(), ..idp() }
+    provide { World, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct, Login(config.clone()), hyper.session.Sessions(.{}) } {
+        let jkt = hyper.jose.Key.from_jwk(jwk)?.thumbprint()
+        assert start()?.asked.get("dpop_jkt") == .Some(jkt.clone())
+
+        let headers = http.ClientHeaders.new()
+        headers.set("DPoP-Nonce", "n-1")?
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(.Post, .Exact { path: "/token" }, 400, move headers, std.bytes.of_str("{\"error\":\"use_dpop_nonce\"}")))
+        let form = hyper.oauth.Params.new()
+        assert post_form(config, "$ISS/token", form)?.status == 400
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 2
+        for (i, nonce) in [(0u64, ""), (1, "n-1")] {
+            let p = hyper.oauth.read_proof(sent[i].headers.get("DPoP") ?? "", "POST", "$ISS/token", "", hyper.jose.now())?
+            assert p.jkt == jkt && p.nonce == nonce
+        }
+
+        // Every other error is final, because a refresh token works once.
+        let headers = http.ClientHeaders.new()
+        headers.set("DPoP-Nonce", "n-2")?
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(.Post, .Exact { path: "/token" }, 400, move headers, std.bytes.of_str("{\"error\":\"invalid_grant\"}")))
+        assert post_form(config, "$ISS/token", form)?.status == 400 && http.ClientStubCtrl.request_count() == 3
+
+        // A provider that gives a bearer token anyway is refused.
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/token", 200, "{\"access_token\":\"a\",\"token_type\":\"Bearer\"}")
+        assert (try ask_tokens(config, meta(), form)) is .Err(_)
+    }
+}

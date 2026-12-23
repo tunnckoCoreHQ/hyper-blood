@@ -3,13 +3,28 @@
 //   bun add oidc-provider                     in a folder of its own, with this file
 //   blood build oauth.main -o ./oauth-example
 //   bun oidc.ts ./oauth-example
+//   bun oidc.ts ./oauth-example dpop       with tokens that belong to a key, and nonces
 import assert from "node:assert/strict";
-import { generateKeyPairSync } from "node:crypto";
+import { createHash, createPrivateKey, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
 import Provider from "oidc-provider";
 
 const ISSUER = "http://localhost:4000";
 const APP = "http://localhost:8080";
 const SECRET = "a secret with : and % in it";
+
+const DPOP = process.argv[3] === "dpop";
+const key = { ...generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ format: "jwk" }), alg: "ES256" };
+
+/** The headers of a request to the API, with a proof when the tokens belong to a key. */
+function carry(token: string, path: string, method = "GET"): Record<string, string> {
+  if (!DPOP) return { authorization: `Bearer ${token}` };
+  const { d: _, ...jwk } = key as any;
+  const part = (x: object) => Buffer.from(JSON.stringify(x)).toString("base64url");
+  const ath = createHash("sha256").update(token).digest("base64url");
+  const data = `${part({ typ: "dpop+jwt", alg: "ES256", jwk })}.${part({ jti: randomUUID(), htm: method, htu: `${APP}${path}`, iat: Math.floor(Date.now() / 1000), ath })}`;
+  const sig = sign("sha256", Buffer.from(data), { key: createPrivateKey({ key: key as any, format: "jwk" }), dsaEncoding: "ieee-p1363" });
+  return { authorization: `DPoP ${token}`, dpop: `${data}.${sig.toString("base64url")}` };
+}
 
 const jwk = { ...generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ format: "jwk" }), kid: "k1", use: "sig", alg: "RS256" };
 const provider = new Provider(ISSUER, {
@@ -18,6 +33,7 @@ const provider = new Provider(ISSUER, {
     client_id: "app", client_secret: SECRET, redirect_uris: [`${APP}/auth/id/callback`], post_logout_redirect_uris: [`${APP}/`],
     grant_types: ["authorization_code", "refresh_token"], backchannel_logout_uri: `${APP}/auth/id/backchannel`,
     backchannel_logout_session_required: true,
+    dpop_bound_access_tokens: DPOP,
   }],
   pkce: { required: () => true },
   scopes: ["openid", "offline_access", "notes:read"],
@@ -26,6 +42,7 @@ const provider = new Provider(ISSUER, {
   // Shorter than the 30 seconds before the end when the client refreshes, so each request refreshes.
   ttl: { AccessToken: 20, Session: 600, Grant: 600, Interaction: 600, IdToken: 600, RefreshToken: 600 },
   features: {
+    dPoP: { enabled: true, nonceSecret: randomBytes(32), requireNonce: () => DPOP },
     revocation: { enabled: true }, introspection: { enabled: true }, backchannelLogout: { enabled: true },
     resourceIndicators: {
       enabled: true, defaultResource: async () => APP, useGrantedResource: async () => true,
@@ -34,12 +51,12 @@ const provider = new Provider(ISSUER, {
   },
 });
 const seen: Record<string, number> = {};
-for (const e of ["grant.success", "grant.error", "grant.revoked", "backchannel.success", "backchannel.error", "server_error", "authorization.error"]) {
-  provider.on(e, (...args: any[]) => { seen[e] = (seen[e] ?? 0) + 1; const err = args.find((a) => a instanceof Error); if (err) console.log("provider:", e, err.message, (err as any).error_description ?? ""); });
+for (const name of ["grant.success", "grant.error", "grant.revoked", "backchannel.success", "backchannel.error", "server_error", "authorization.error"]) {
+  provider.on(name, (...args: any[]) => { let e = name; if (args.some((a) => a?.error === "use_dpop_nonce")) e = "nonce asked"; seen[e] = (seen[e] ?? 0) + 1; const err = args.find((a) => a instanceof Error); if (err && e !== "nonce asked") console.log("provider:", e, err.message, (err as any).error_description ?? ""); });
 }
 const server = provider.listen(4000);
 
-const app = Bun.spawn([process.argv[2]!], { env: { ...process.env, OIDC_ISSUER: ISSUER, OIDC_CLIENT_ID: "app", OIDC_CLIENT_SECRET: SECRET }, stdout: "inherit", stderr: "inherit" });
+const app = Bun.spawn([process.argv[2]!], { env: { ...process.env, OIDC_ISSUER: ISSUER, OIDC_CLIENT_ID: "app", OIDC_CLIENT_SECRET: SECRET, OIDC_DPOP_JWK: DPOP ? JSON.stringify(key) : "" }, stdout: "inherit", stderr: "inherit" });
 
 /** A browser with a cookie jar for each site, which also keeps `Path`. */
 class Browser {
@@ -98,9 +115,8 @@ await step("a person signs in and comes back to the page", async () => {
 let token = "";
 await step("the access token opens the API, and names its scopes", async () => {
   token = (await (await ada.go(`${APP}/token`)).text());
-  const bearer = { headers: { authorization: `Bearer ${token}` } };
-  assert.equal(await (await fetch(`${APP}/me`, bearer)).text(), "ada (oauth)");
-  assert.equal(await (await fetch(`${APP}/notes`, bearer)).text(), "notes");
+  assert.equal(await (await fetch(`${APP}/me`, { headers: carry(token, "/me") })).text(), "ada (oauth)");
+  assert.equal(await (await fetch(`${APP}/notes`, { headers: carry(token, "/notes") })).text(), "notes");
 });
 
 await step("a client without a token finds the provider", async () => {
@@ -113,7 +129,15 @@ await step("a client without a token finds the provider", async () => {
 await step("a token with another person in it is refused", async () => {
   const parts = token.split(".");
   const forged = `${parts[0]}.${Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(parts[1]!, "base64url").toString()), sub: "eve" })).toString("base64url")}.${parts[2]}`;
-  assert.equal((await fetch(`${APP}/me`, { headers: { authorization: `Bearer ${forged}` } })).status, 401);
+  assert.equal((await fetch(`${APP}/me`, { headers: carry(forged, "/me") })).status, 401);
+});
+
+if (DPOP) await step("a stolen token is of no use, and a proof works once", async () => {
+  assert.equal((await fetch(`${APP}/me`, { headers: { authorization: `Bearer ${token}` } })).status, 401);
+  assert.equal((await fetch(`${APP}/me`, { headers: { authorization: `DPoP ${token}` } })).status, 401);
+  assert.equal((await fetch(`${APP}/me`, { headers: carry(token, "/notes") })).status, 401);
+  const headers = carry(token, "/me");
+  assert.deepEqual([(await fetch(`${APP}/me`, { headers })).status, (await fetch(`${APP}/me`, { headers })).status], [200, 401]);
 });
 
 await step("each refresh rotates the token, also when requests come at once", async () => {
