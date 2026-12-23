@@ -1,0 +1,128 @@
+/// The store in Redis, or in a server that speaks its protocol and runs Lua scripts.
+namespace hyper.store
+
+/// The open connections that wait for the next call. More than this are closed after use.
+const REDIS_IDLE: u64 = 16
+/// A connection that waited longer is asked whether it still works.
+const REDIS_STALE_NS: u64 = 1_000_000_000
+/// How long a call may take when the URL names no time.
+const REDIS_WAIT_MS: u64 = 2000
+
+/// `ARGV`: whether an old value is expected, that value, the new one and the time.
+const REDIS_SWAP: str = "local v = redis.call('GET', KEYS[1])\nif ARGV[1] == '1' then if v ~= ARGV[2] then return 0 end elseif v then return 0 end\nif ARGV[4] == '0' then redis.call('SET', KEYS[1], ARGV[3]) else redis.call('SET', KEYS[1], ARGV[3], 'PX', ARGV[4]) end\nreturn 1"
+/// `ARGV`: what to add, the time and the largest count.
+const REDIS_INCR: str = "local v = redis.call('GET', KEYS[1])\nif v and not string.match(v, '^%d+$') then return redis.error_reply('ERR the entry is not a counter') end\nif (tonumber(v or '0') + tonumber(ARGV[1])) > tonumber(ARGV[3]) then return redis.error_reply('ERR the counter is full') end\nlocal n = redis.call('INCRBY', KEYS[1], ARGV[1])\nif not v and ARGV[2] ~= '0' then redis.call('PEXPIRE', KEYS[1], ARGV[2]) end\nreturn {n, redis.call('PTTL', KEYS[1])}"
+
+linear struct RedisIdle { client: redis.Client, since: u64 }
+linear struct RedisPool { idle: Vec<RedisIdle>, config: redis.Config }
+
+priv fn redis_open(url: str) -> std.sync.Shared<std.sync.Mutex<RedisPool>> needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { Unavailable } {
+    let config = try { redis.Config.from_url(url)? } catch { e => fail Unavailable { why: "redis: $e" } }
+    if config.read_timeout_ms == 0 { config.read_timeout_ms = REDIS_WAIT_MS }
+    if config.write_timeout_ms == 0 { config.write_timeout_ms = REDIS_WAIT_MS }
+    if !url.contains("connect_timeout_ms=") { config.connect_timeout_ms = REDIS_WAIT_MS }
+    let client = try { redis.Client.connect(config)? } catch { e => fail Unavailable { why: "redis: $e" } }
+    let idle: Vec<RedisIdle> = Vec.new_linear()
+    idle.push_linear(RedisIdle { client: move client, since: std.sys.Clock.now() })
+    std.sync.Shared.new_mutex<RedisPool>(RedisPool { idle: move idle, config })
+}
+
+priv fn redis_close(move pool: std.sync.Shared<std.sync.Mutex<RedisPool>>) needs { std.sys.Net, std.sys.Poll } {
+    std.sync.Shared.release_mutex_with(move pool, { move p =>
+        let RedisPool { idle, config: _ } = move p
+        idle.drain_with { move i =>
+            let RedisIdle { client, since: _ } = move i
+            redis.Client.close(move client)
+        }
+    })
+}
+
+/// A connection that works: one that waits, or a new one.
+priv fn redis_take(pool: std.sync.Shared<std.sync.Mutex<RedisPool>>) -> redis.Client needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { redis.Error } {
+    loop {
+        let waiting = std.sync.Shared.with_mutex(pool, { mut p => (try p.idle.pop_linear()).ok() })
+        match move waiting {
+            .Some(i) => {
+                let RedisIdle { client, since } = move i
+                let fresh = std.sys.Clock.now().saturating_sub(since) < REDIS_STALE_NS
+                if fresh || (try client.ping()).is_ok() { return move client }
+                redis.Client.close(move client)
+            },
+            .None => break,
+        }
+    }
+    let config = std.sync.Shared.with_mutex(pool, { mut p => p.config.clone() })
+    redis.Client.connect(config)?
+}
+
+priv fn redis_give(pool: std.sync.Shared<std.sync.Mutex<RedisPool>>, move client: redis.Client) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let room = !client.is_closed() && std.sync.Shared.with_mutex(pool, { mut p => p.idle.len_linear() < REDIS_IDLE })
+    if !room {
+        redis.Client.close(move client)
+        return
+    }
+    std.sync.Shared.with_mutex(pool, { mut p => p.idle.push_linear(RedisIdle { client: move client, since: now }) })
+}
+
+/// Runs one command. It never runs a command twice, because a lost answer does not say whether it ran.
+priv fn redis_call(pool: std.sync.Shared<std.sync.Mutex<RedisPool>>, args: Vec<str>) -> redis.Value needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { Unavailable } {
+    let client = try { redis_take(pool)? } catch { e => fail Unavailable { why: "redis: $e" } }
+    let answer = try client.cmd_strs(args.view_of())
+    redis_give(pool, move client)
+    match answer {
+        .Ok(v) => v.clone(),
+        .Err(e) => fail Unavailable { why: "redis: $e" },
+    }
+}
+
+priv fn redis_set_args(key: str, value: str, ttl_ms: u64) -> Vec<str> {
+    let args: Vec<str> = ["SET", key.clone(), value.clone()]
+    if ttl_ms != 0 {
+        args.push("PX")
+        args.push("${std.num.min(ttl_ms, MAX_TTL_MS)}")
+    }
+    args
+}
+
+/// Keeps the entries in Redis: `redis://:password@host:6379/0`, or `rediss://` for TLS. A user name, `read_timeout_ms` and more go in the URL too.
+///
+/// It opens a connection for each call that runs at the same time and keeps up to 16 of them. A call waits 2 seconds at most, unless the URL says otherwise.
+/// The keys go to the server as they are, so give the app a database number of its own.
+pub layer Redis(url: str): Store needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { Unavailable } {
+    let pool: std.sync.Shared<std.sync.Mutex<RedisPool>> = redis_open(url)?
+    defer redis_close(move pool)
+
+    fn get(key: str) -> Option<str> fails { Unavailable } {
+        match redis_call(pool, ["GET", key.clone()])? {
+            .Null => .None,
+            .Bulk(b) => .Some(std.bytes.to_str(b) ?? fail Unavailable { why: "redis: the entry is not text" }),
+            _ => fail Unavailable { why: "redis: an unknown answer" },
+        }
+    }
+    fn set(key: str, value: str, ttl_ms: u64) fails { Unavailable } {
+        let _ = redis_call(pool, redis_set_args(key, value, ttl_ms))?
+    }
+    fn add(key: str, value: str, ttl_ms: u64) -> bool fails { Unavailable } {
+        let args = redis_set_args(key, value, ttl_ms)
+        args.push("NX")
+        !(redis_call(pool, args)? is .Null)
+    }
+    fn swap(key: str, old: Option<str>, new: str, ttl_ms: u64) -> bool fails { Unavailable } {
+        let ttl = "${std.num.min(ttl_ms, MAX_TTL_MS)}"
+        let args: Vec<str> = ["EVAL", REDIS_SWAP, "1", key.clone(), if old is .Some(_) { "1" } else { "0" }, old.clone() ?? "", new.clone(), ttl]
+        redis_call(pool, args)? is .Int(n) && n == 1
+    }
+    fn incr(key: str, by: u64, ttl_ms: u64) -> (u64, u64) fails { Unavailable } {
+        if by > MAX_COUNT { fail Unavailable { why: "the counter is full" } }
+        let args: Vec<str> = ["EVAL", REDIS_INCR, "1", key.clone(), "$by", "${std.num.min(ttl_ms, MAX_TTL_MS)}", "$MAX_COUNT"]
+        let answer = redis_call(pool, args)?
+        if answer is .Array(parts) && parts.len() == 2 && parts[0] is .Int(n) && parts[1] is .Int(left) && n >= 0 {
+            return (n.to_u64(), if left > 0 { left.to_u64() } else { 0 })
+        }
+        fail Unavailable { why: "redis: an unknown answer" }
+    }
+    fn delete(key: str) -> bool fails { Unavailable } {
+        redis_call(pool, ["DEL", key.clone()])? is .Int(n) && n > 0
+    }
+}

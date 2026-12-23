@@ -38,4 +38,25 @@ Each operation can fail with `hyper.store.Unavailable`. It is a failure, so an o
 
 `hyper.store.Memory(max_bytes)` keeps the entries in the process. They end with the process, and a second process does not see them.
 
-When it is full, it drops the entries that nobody used for the longest time. A caller who can make many new entries can therefore push out the entries of others. An entry that is larger than the whole store is refused.
+When it is full, it drops the entries that nobody used for the longest time. A caller who can make many new entries can therefore push out the entries of others.
+
+An entry that is larger than the whole store is refused.
+
+## SQLite
+
+`hyper.store.Sqlite("app.db")` keeps the entries in the table `hyper_store` of a SQLite file, and makes both when they are missing. They are there after a restart, and other processes on the machine can share the file.
+
+- A call waits up to 2 seconds for another process that writes, and then fails with `Unavailable`.
+- A power cut can lose the last writes. A crash of the process does not.
+- Expired rows are deleted once in 256 writes. Nothing else limits the size of the file.
+
+## Redis
+
+`hyper.store.Redis("redis://:password@host:6379/0")` keeps the entries in Redis, for any number of machines. Use `rediss://` for TLS. Blood's TLS is unaudited.
+
+- A call waits 2 seconds at most. Set `connect_timeout_ms`, `read_timeout_ms` and `write_timeout_ms` in the URL for another time.
+- A call that gets no answer fails and is not sent again, because it may have run. The next call opens a new connection.
+- The keys go to the server as they are, so give the app a database number of its own.
+- With a `maxmemory-policy` other than `noeviction`, Redis also drops entries when it is full.
+
+The app does not start when the file or the server cannot be opened.
