@@ -1,0 +1,505 @@
+/// The Python client: one file over the standard library, with types for `mypy --strict`.
+namespace hyper.client
+
+priv const PY_RESERVED: str = "False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case type self"
+priv const PY_TYPES: str = "Any ApiError Auth Callable Client Core Issue Mapping Request Response StrEnum False None True"
+/// A member with one of these names hides the type from the others.
+priv const PY_BUILTINS: str = "int str bool float bytes list dict"
+
+priv const PY_HEAD: str = r#"
+from __future__ import annotations
+
+import base64
+import builtins
+import json
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from enum import StrEnum
+from typing import Any
+"#
+
+priv const PY_RUNTIME: str = r#"
+
+@dataclass(slots=True)
+class Issue:
+    """One broken rule in the input."""
+
+    path: str
+    code: str
+    message: str
+
+
+class ApiError(Exception):
+    """Every failure that the server answers with. Each ``code`` has a subclass."""
+
+    def __init__(self, status: int, code: str, message: str, fix: str | None, issues: list[Issue], body: bytes) -> None:
+        super().__init__(message)
+        self.status = status
+        #: The stable name of the failure, or ``"unknown"``.
+        self.code = code
+        self.message = message
+        #: What the caller can do about it.
+        self.fix = fix
+        self.issues = issues
+        self.body = body
+
+
+@dataclass(slots=True, kw_only=True)
+class Auth:
+    """The credentials of the caller. Those that are set go with every request."""
+
+    bearer: str | None = field(default=None, repr=False)
+    #: The name and the password.
+    basic: tuple[str, str] | None = field(default=None, repr=False)
+    api_key: str | None = field(default=None, repr=False)
+    api_key_header: str = "X-API-Key"
+    cookies: Mapping[str, str] = field(default_factory=dict, repr=False)
+
+
+@dataclass(slots=True)
+class Request:
+    """What a transport sends."""
+
+    method: str
+    url: str
+    headers: dict[str, str] = field(repr=False)
+    body: bytes | None
+    #: Seconds until the request gives up, or ``None`` for no limit.
+    timeout: float | None
+
+
+@dataclass(slots=True)
+class Response:
+    """What a transport gives back. The names of the headers are in lower case."""
+
+    status: int
+    headers: dict[str, str]
+    body: bytes
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    # A redirect is not followed, so the credentials never reach another host.
+    def redirect_request(self, *_: Any) -> None:
+        return None
+
+
+_opener = urllib.request.build_opener(_NoRedirect)
+
+
+def send(request: Request) -> Response:
+    """The transport over ``urllib``."""
+    if not request.url.startswith(("http://", "https://")):
+        raise ValueError("the base URL needs http:// or https://")
+    wire = urllib.request.Request(request.url, request.body, request.headers, method=request.method)
+    try:
+        reply = _opener.open(wire, timeout=request.timeout)
+    except urllib.error.HTTPError as error:
+        reply = error
+    with reply:
+        return Response(reply.status, {name.lower(): value for name, value in reply.headers.items()}, reply.read())
+
+
+class Core:
+    def __init__(
+        self,
+        base_url: str,
+        auth: Auth | Callable[[], Auth],
+        headers: Mapping[str, str],
+        timeout: float | None,
+        transport: Callable[[Request], Response],
+    ) -> None:
+        self._base_url = base_url.rstrip("/")
+        self._auth = auth
+        self._headers = headers
+        self._timeout = timeout
+        self._transport = transport
+
+    def send(
+        self,
+        method: str,
+        path: str,
+        *,
+        query: list[tuple[str, Any]] | None = None,
+        headers: list[tuple[str, Any]] | None = None,
+        cookies: list[tuple[str, Any]] | None = None,
+        body: bytes | None = None,
+        media: str | None = None,
+    ) -> Response:
+        auth = self._auth() if callable(self._auth) else self._auth
+        sent = dict(self._headers)
+        if auth.basic is not None:
+            sent["Authorization"] = "Basic " + base64.b64encode(":".join(auth.basic).encode()).decode()
+        if auth.bearer is not None:
+            sent["Authorization"] = f"Bearer {auth.bearer}"
+        if auth.api_key is not None:
+            sent[auth.api_key_header] = auth.api_key
+        if media is not None:
+            sent["Content-Type"] = media
+        for name, value in headers or []:
+            if value is not None:
+                sent[name] = _text(value)
+        jar = dict(auth.cookies)
+        for name, value in cookies or []:
+            if value is not None:
+                jar[name] = _text(value)
+        for name, value in jar.items():
+            if any(c in ';," \\' or ord(c) < 33 for c in value):
+                raise ValueError(f"the cookie {name} has a character that a cookie can't hold")
+        if jar:
+            sent["Cookie"] = "; ".join(f"{name}={value}" for name, value in jar.items())
+
+        search = _pairs(query or [])
+        url = self._base_url + path + (f"?{search}" if search else "")
+        reply = self._transport(Request(method, url, sent, body, self._timeout))
+        if not 200 <= reply.status < 400:
+            raise _failure(reply)
+        return reply
+
+    def json[T](self, reply: Response, read: Callable[[Any], T]) -> T:
+        try:
+            return read(json.loads(reply.body))
+        except (ValueError, KeyError, TypeError, AttributeError) as error:
+            raise ApiError(reply.status, "invalid_response", f"the answer is not what the spec says: {error!r}", None, [], reply.body) from error
+
+
+def _failure(reply: Response) -> ApiError:
+    try:
+        problem = json.loads(reply.body)
+    except ValueError:
+        problem = None
+    if not isinstance(problem, dict):
+        problem = {}
+    code = str(problem.get("code") or "unknown")
+    message = str(problem.get("detail") or problem.get("title") or f"HTTP {reply.status}")
+    found = problem.get("issues")
+    issues = [
+        Issue(str(x.get("path", "")), str(x.get("code", "")), str(x.get("message", "")))
+        for x in (found if isinstance(found, list) else [])
+        if isinstance(x, dict)
+    ]
+    return _FAILURES.get(code, ApiError)(reply.status, code, message, problem.get("fix"), issues, reply.body)
+
+
+def _dump(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+
+def _text(value: Any) -> str:
+    # A value outside JSON: a string stays as it is.
+    return str(value) if isinstance(value, str) else _dump(value)
+
+
+def _pairs(pairs: list[tuple[str, Any]]) -> str:
+    # A list repeats its key.
+    flat = [(name, item) for name, value in pairs for item in (value if isinstance(value, list) else [value])]
+    return urllib.parse.urlencode([(name, _text(item)) for name, item in flat if item is not None], quote_via=urllib.parse.quote)
+
+
+def _form(fields: dict[str, Any]) -> bytes:
+    return _pairs(list(fields.items())).encode()
+
+
+def _segment(value: Any) -> str:
+    # A URL drops "." and "..", so they would reach another operation.
+    text = _text(value)
+    if text in ("", ".", ".."):
+        raise ValueError(f"a path parameter can't be {text!r}")
+    return urllib.parse.quote(text, safe="")
+
+
+def _rest(value: Any) -> str:
+    return "/".join(_segment(part) for part in _text(value).split("/"))
+
+
+def _drop(value: dict[str, Any], *optional: str) -> dict[str, Any]:
+    return {name: item for name, item in value.items() if item is not None or name not in optional}
+"#
+
+/// `b` is `builtins.` in a class where a member has the name of a type, else empty.
+priv fn py_type(p: Plan, ty: hyper.Type, b: str) -> str {
+    match ty {
+        .Any => "Any",
+        .Nothing => "None",
+        .Bool => "${b}bool",
+        .Int { .. } => "${b}int",
+        .Float { .. } => "${b}float",
+        .Text => "${b}str",
+        .Bytes => "${b}bytes",
+        .List { item } => "${b}list[${py_type(p, std.Box.get(item), b)}]",
+        .Dict { value } => "${b}dict[${b}str, ${py_type(p, std.Box.get(value), b)}]",
+        .Maybe { inner } => "${py_type(p, std.Box.get(inner), b)} | None",
+        .Ref { name } => p.type_id(name),
+    }
+}
+
+/// The expression between JSON and Python for the value `at`. `verb` is `read` or `write`.
+priv fn py_turn(p: Plan, ty: hyper.Type, at: str, verb: str, depth: u64) -> str {
+    let x = "x$depth"
+    match ty {
+        .Float { .. } => if verb == "read" { "float($at)" } else { at.clone() },
+        .List { item } => {
+            let inner = py_turn(p, std.Box.get(item), x, verb, depth + 1)
+            if inner == x && verb == "write" { at.clone() } else { "[$inner for $x in $at]" }
+        },
+        .Dict { value } => {
+            let inner = py_turn(p, std.Box.get(value), x, verb, depth + 1)
+            if inner == x && verb == "write" { at.clone() } else { "{k$depth: $inner for k$depth, $x in $at.items()}" }
+        },
+        .Maybe { inner } => {
+            let turned = py_turn(p, std.Box.get(inner), at, verb, depth)
+            if turned == at { turned } else { "None if $at is None else $turned" }
+        },
+        .Ref { name } => match p.shape_of(name) {
+            .Some(s) => if s is .Choice { .. } { if verb == "read" { "${p.type_id(name)}($at)" } else { at.clone() } } else { "_${verb}_${p.type_id(name)}($at)" },
+            .None => at.clone(),
+        },
+        _ => at.clone(),
+    }
+}
+
+priv fn py_scope(ids: Vec<str>) -> str {
+    if hyper.internal.words(PY_BUILTINS, " ").any({ x => ids.contains(x) }) { "builtins." } else { "" }
+}
+
+priv fn py_doc(mut c: Code, text: str) {
+    if text.trim().is_empty() { return }
+    let safe = text.replace("\\", "\\\\").replace("\"\"\"", "\\\"\\\"\\\"")
+    if safe.ends_with("\"") { safe.push(" ") }
+    if safe.contains("\n") {
+        c.lines("\"\"\"", "", safe)
+        c.line("\"\"\"")
+    } else { c.line("\"\"\"$safe\"\"\"") }
+}
+
+priv fn py_class(p: Plan, mut c: Code, id: str, doc: str, fields: Vec<PlanField>) {
+    let b = py_scope([f.id.clone() for f in fields])
+    c.block("\n\n")
+    c.line("@dataclass(slots=True, kw_only=True)")
+    c.open("class $id:")
+    py_doc(mut c, doc)
+    if !doc.trim().is_empty() && fields.len() > 0 { c.line("") }
+    if doc.trim().is_empty() && fields.len() == 0 { c.line("pass") }
+    for f in fields {
+        c.lines("#: ", "#: ", f.doc)
+        c.line(if f.optional { "${f.id}: ${py_type(p, f.ty, b)} | None = None" } else { "${f.id}: ${py_type(p, f.ty, b)}" })
+    }
+    c.depth -= 1
+}
+
+priv fn py_read_fields(p: Plan, mut c: Code, fields: Vec<PlanField>, from: str) {
+    for f in fields {
+        let at = if f.optional { "$from.get(${lit(f.wire)})" } else { "$from[${lit(f.wire)}]" }
+        let read = py_turn(p, f.ty, at, "read", 0)
+        c.line("${f.id}=${if f.optional && read != at { "None if $at is None else $read" } else { read }},")
+    }
+}
+
+priv fn py_write_fields(p: Plan, mut c: Code, fields: Vec<PlanField>) {
+    for f in fields {
+        let at = "v.${f.id}"
+        let write = py_turn(p, f.ty, at, "write", 0)
+        c.line("${lit(f.wire)}: ${if f.optional && write != at { "None if $at is None else $write" } else { write }},")
+    }
+}
+
+/// The names that `_drop` may leave out, as more arguments.
+priv fn py_optional(fields: Vec<PlanField>) -> str {
+    std.text.join([", ${lit(f.wire)}" for f in fields if f.optional], "")
+}
+
+priv fn py_declare(p: Plan, mut c: Code, t: PlanType) {
+    match t.shape {
+        .Object { fields } => py_class(p, mut c, t.id, t.doc, fields),
+        .Choice { values } => {
+            c.block("\n\n")
+            c.open("class ${t.id}(StrEnum):")
+            py_doc(mut c, t.doc)
+            if !t.doc.is_empty() { c.line("") }
+            for v in values {
+                c.lines("#: ", "#: ", v.doc)
+                c.line("${v.id} = ${lit(v.wire)}")
+            }
+            c.depth -= 1
+        },
+        .Union { variants, .. } => {
+            for v in variants { py_class(p, mut c, v.type_id, v.doc, v.fields) }
+            c.block("\n\n")
+            c.lines("#: ", "#: ", t.doc)
+            c.line("type ${t.id} = ${std.text.join([v.type_id.clone() for v in variants], " | ")}")
+        },
+    }
+}
+
+priv fn py_codec(p: Plan, mut c: Code, t: PlanType) {
+    if t.shape is .Choice { .. } { return }
+    c.block("\n\n")
+    c.open("def _read_${t.id}(v: Any) -> ${t.id}:")
+    match t.shape {
+        .Object { fields } => {
+            c.open("return ${t.id}(")
+            py_read_fields(p, mut c, fields, "v")
+            c.close(")")
+        },
+        .Union { tag, variants } => {
+            for v in variants {
+                let name = lit(v.wire)
+                if !tag.is_empty() { c.open("if v[${lit(tag)}] == $name:") }
+                else if v.fields.len() == 0 { c.open("if v == $name:") }
+                else { c.open("if isinstance(v, dict) and $name in v:") }
+                if v.fields.len() == 0 { c.line("return ${v.type_id}()") } else {
+                    if tag.is_empty() { c.line("f = v[$name]") }
+                    c.open("return ${v.type_id}(")
+                    py_read_fields(p, mut c, v.fields, if tag.is_empty() { "f" } else { "v" })
+                    c.close(")")
+                }
+                c.depth -= 1
+            }
+            c.line("raise ValueError(f\"${t.name} has no such variant: {v!r}\")")
+        },
+        .Choice { .. } => (),
+    }
+    c.depth -= 1
+    c.block("\n\n")
+    c.open("def _write_${t.id}(v: ${t.id}) -> Any:")
+    match t.shape {
+        .Object { fields } => {
+            c.open("return _drop({")
+            py_write_fields(p, mut c, fields)
+            c.close("}${py_optional(fields)})")
+        },
+        .Union { tag, variants } => {
+            for i in 0..variants.len() {
+                let v = variants[i]
+                let name = lit(v.wire)
+                // The last one needs no test, and a type checker sees that every variant has an answer.
+                if i + 1 < variants.len() { c.open("if isinstance(v, ${v.type_id}):") }
+                if tag.is_empty() && v.fields.len() == 0 { c.line("return $name") } else {
+                    c.open(if tag.is_empty() { "return {$name: _drop({" } else { "return _drop({" })
+                    if !tag.is_empty() { c.line("${lit(tag)}: $name,") }
+                    py_write_fields(p, mut c, v.fields)
+                    c.close(if tag.is_empty() { "}${py_optional(v.fields)})}" } else { "}${py_optional(v.fields)})" })
+                }
+                if i + 1 < variants.len() { c.depth -= 1 }
+            }
+        },
+        .Choice { .. } => (),
+    }
+    c.depth -= 1
+}
+
+priv fn py_pairs(p: Plan, op: PlanOp, place: Place) -> str {
+    std.text.join(["(${lit(a.wire)}, ${a.id})" for a in op.args if a.place == place], ", ")
+}
+
+priv fn py_method(p: Plan, mut c: Code, op: PlanOp, b: str) {
+    let result = if op.reply == "*/*" { "Response" } else { py_type(p, op.reply_ty, b) }
+    c.line("")
+    if op.deprecated { c.line("# Deprecated.") }
+    if op.args.len() == 0 { c.open("def ${op.id}(self) -> $result:") } else {
+        c.open("def ${op.id}(")
+        c.line("self,")
+        let named: bool = false
+        for a in op.args {
+            if a.optional && !named {
+                c.line("*,")
+                named = true
+            }
+            c.line(if a.optional { "${a.id}: ${py_type(p, a.ty, b)} | None = None," } else { "${a.id}: ${py_type(p, a.ty, b)}," })
+        }
+        c.close(") -> $result:")
+        c.depth += 1
+    }
+    let args = [":param ${a.id}: ${a.doc.replace("\n", " ")}" for a in op.args if !a.doc.is_empty()]
+    let fails = [":raises ${f.id}: ${f.message.replace("\n", " ")}" for f in op.failures]
+    py_doc(mut c, std.text.join([x.clone() for x in [op.doc.clone(), if op.deprecated { "Deprecated." } else { "" }, std.text.join(args, "\n"), std.text.join(fails, "\n")] if !x.is_empty()], "\n\n"))
+
+    let path: Vec<str> = []
+    for part in op.parts {
+        match part {
+            .Text { text } => path.push(lit(text)),
+            .Arg { id, rest } => path.push("${if rest { "_rest" } else { "_segment" }}($id)"),
+        }
+    }
+    let call: Vec<str> = [lit(op.method), std.text.join(path, " + ")]
+    for (key, place) in [("query", Place.Query), ("headers", Place.Header), ("cookies", Place.Cookie)] {
+        let pairs = py_pairs(p, op, place)
+        if !pairs.is_empty() { call.push("$key=[$pairs]") }
+    }
+    if op.args.find({ a => a.place is .Body }) is .Some(body) {
+        let written = py_turn(p, body.ty, body.id, "write", 0)
+        call.push(match op.body {
+            "application/json" => "body=_dump($written).encode()",
+            "application/x-www-form-urlencoded" => "body=_form($written)",
+            _ => "body=${body.id}",
+        })
+        call.push("media=${lit(op.body)}")
+    }
+    let send = "self._core.send(${std.text.join(call, ", ")})"
+    match op.reply {
+        "" => c.line(send),
+        "*/*" => c.line("return $send"),
+        "text/plain" => c.line("return $send.body.decode()"),
+        "application/octet-stream" => c.line("return $send.body"),
+        _ => {
+            c.line("reply = $send")
+            c.line("result: $result = self._core.json(reply, lambda v: ${py_turn(p, op.reply_ty, "v", "read", 0)})")
+            c.line("return result")
+        },
+    }
+    c.depth -= 1
+}
+
+/// One file, `<package>.py`, for Python 3.12 or later.
+pub fn python(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
+    let p = plan(spec, options, Style {
+        fields: "snake_case", args: "snake_case", methods: "snake_case", values: "SCREAMING_SNAKE_CASE",
+        reserved: PY_RESERVED, types_taken: PY_TYPES, args_taken: "float reply result",
+    })
+    let c = Code {}
+    py_doc(mut c, std.text.join([x.clone() for x in [p.banner(), p.description.clone()] if !x.is_empty()], "\n\n"))
+    c.block(PY_HEAD)
+    c.block(PY_RUNTIME)
+    for f in p.failures {
+        c.block("\n\n")
+        c.open("class ${f.id}(ApiError):")
+        py_doc(mut c, std.text.join([x.clone() for x in ["``${f.code}``: ${f.message}", f.fix.clone()] if !x.is_empty()], " "))
+        c.depth -= 1
+    }
+    c.block("\n\n")
+    c.open("_FAILURES: dict[str, type[ApiError]] = {")
+    for f in p.failures { c.line("${lit(f.code)}: ${f.id},") }
+    c.close("}")
+    for t in p.types { py_declare(p, mut c, t) }
+    for t in p.types { py_codec(p, mut c, t) }
+
+    for g in p.groups {
+        c.block("\n\n")
+        c.open("class ${g.type_id}:")
+        c.open("def __init__(self, core: Core) -> None:")
+        c.line("self._core = core")
+        c.depth -= 1
+        let b = py_scope([op.id.clone() for op in g.ops])
+        for op in g.ops { py_method(p, mut c, op, b) }
+        c.depth -= 1
+    }
+    c.block("\n\n")
+    c.open("class Client:")
+    py_doc(mut c, "Every operation of ${p.title}, grouped by API.")
+    c.line("")
+    c.open("def __init__(")
+    c.line("self,")
+    c.line("base_url: str${if p.base_url.is_empty() { "" } else { " = ${lit(p.base_url)}" }},")
+    c.line("*,")
+    c.line("auth: Auth | Callable[[], Auth] = Auth(),")
+    c.line("headers: Mapping[str, str] = {},")
+    c.line("timeout: float | None = 30.0,")
+    c.line("transport: Callable[[Request], Response] = send,")
+    c.close(") -> None:")
+    c.depth += 1
+    c.line("core = Core(base_url, auth, headers, timeout, transport)")
+    for g in p.groups { c.line("self.${g.id} = ${g.type_id}(core)") }
+    [File { path: "${p.package}.py", text: c.text }]
+}

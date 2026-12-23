@@ -1,0 +1,36 @@
+/// Typed clients from the spec: one pure function for each language.
+///
+///     for file in hyper.client.generate(Todos.spec(), "typescript")? { .. }
+///
+/// Every language reads the same [[Plan]], so a name, a type or an argument is decided once.
+namespace hyper.client
+
+/// One generated file.
+@derive(Eq, Show)
+pub struct File {
+    pub path: str,
+    pub text: str,
+}
+
+pub struct Options {
+    /// The name of the module or package. The title of the spec when empty.
+    pub package: str = "",
+    /// The base URL that a client uses when its caller gives none.
+    pub base_url: str = "",
+}
+
+/// There is no client for this language. [[languages]] lists the names.
+@derive(Eq, Show)
+pub struct UnknownLanguage { pub name: str }
+
+/// The names that [[generate]] takes.
+pub fn languages() -> Vec<str> { ["typescript", "python"] }
+
+/// The client for `language`, which is one of [[languages]].
+pub fn generate(spec: hyper.Spec, language: str, options: Options = Options {}) -> Vec<File> fails { UnknownLanguage } {
+    match language {
+        "typescript" => typescript(spec, options),
+        "python" => python(spec, options),
+        _ => fail UnknownLanguage { name: language.clone() },
+    }
+}
