@@ -1,0 +1,237 @@
+/// The `curl` client: one Bash script, for a terminal and for other scripts.
+namespace hyper.client
+
+priv const SH_RUNTIME: str = r##"
+die() {
+  printf '%s\n' "$1" >&2
+  exit 2
+}
+
+# Percent-encodes $1, byte by byte.
+escape() {
+  local LC_ALL=C text=$1 out='' c i n
+  for ((i = 0; i < ${#text}; i++)); do
+    c=${text:i:1}
+    case $c in
+      [A-Za-z0-9._~-]) out+=$c ;;
+      *)
+        printf -v n '%d' "'$c"
+        printf -v c '%%%02X' $((n & 255))
+        out+=$c
+        ;;
+    esac
+  done
+  printf '%s' "$out"
+}
+
+# One segment of a path. A URL drops "." and "..", so they would reach another operation.
+segment() {
+  case $1 in
+    '' | . | ..) die "a path parameter can't be \"$1\"" ;;
+  esac
+  escape "$1"
+}
+
+# The rest of a path, which keeps its slashes.
+rest() {
+  local part left=$1/
+  local out=''
+  while [ -n "$left" ]; do
+    part=${left%%/*}
+    left=${left#*/}
+    part=$(segment "$part") || exit 2
+    out+=/$part
+  done
+  printf '%s' "${out#/}"
+}
+
+# One line of a curl config. The credentials go there, so no list of processes shows them.
+config() {
+  local value=$2
+  case $value in
+    *$'\n'* | *$'\r'*) die "a header can't have a line break" ;;
+  esac
+  value=${value//\\/\\\\}
+  printf '%s = "%s"\n' "$1" "${value//\"/\\\"}"
+}
+
+# Adds the pair $1=$2 to the query, a header, a cookie or the form.
+add_query() { query+="&$1=$(escape "$2")"; }
+add_form() { form+="&$1=$(escape "$2")"; }
+add_header() { headers+=("$1: $2"); }
+add_cookie() {
+  case $2 in
+    *[\;,\"\\[:space:][:cntrl:]]*) die "the cookie $1 has a character that a cookie can't hold" ;;
+  esac
+  cookies+="; $1=$2"
+}
+
+# Calls $1 $2, and prints the body. A failure goes to stderr with the exit status 22.
+request() {
+  local method=$1 url=$BASE$2 media=${3:-} data=${4:-} status out
+  [ -z "$query" ] || url+="?${query#&}"
+  [ -z "$COOKIES" ] || cookies+="; $COOKIES"
+  local args=(--silent --show-error --globoff --path-as-is --request "$method" --max-time "$TIMEOUT" --url "$url")
+  if [ "$method" = HEAD ]; then args+=(--head); fi
+  if [ -n "$media" ]; then
+    headers+=("Content-Type: $media" "Expect:")
+    if [ "$media" = application/x-www-form-urlencoded ]; then args+=(--data-raw "$data"); else args+=(--data-binary "$data"); fi
+  fi
+  out=$(mktemp) || exit 1
+  # shellcheck disable=SC2064
+  trap "rm -f '$out'" EXIT
+  local lines
+  lines=$(
+    [ -z "$BASIC" ] || config user "$BASIC"
+    [ -z "$BEARER" ] || config header "Authorization: Bearer $BEARER"
+    [ -z "$API_KEY" ] || config header "$API_KEY_HEADER: $API_KEY"
+    [ -z "$cookies" ] || config header "Cookie: ${cookies#; }"
+    for line in "${headers[@]}"; do config header "$line"; done
+  ) || exit 2
+  status=$(curl "${args[@]}" --output "$out" --write-out '%{http_code}' --config <(printf '%s\n' "$lines")) || exit $?
+  if [ "$status" -lt 200 ] || [ "$status" -ge 400 ]; then
+    cat "$out" >&2
+    printf '\n' >&2
+    exit 22
+  fi
+  cat "$out"
+}
+
+query='' form='' cookies=''
+headers=()
+"##
+
+/// A Bash literal in single quotes.
+priv fn sh_lit(text: str) -> str { "'${text.replace("'", "'\\''")}'" }
+
+/// The arguments on the command line: a form is one argument for each of its fields.
+priv fn sh_args(p: Plan, op: PlanOp) -> Vec<PlanArg> {
+    let out: Vec<PlanArg> = []
+    for a in op.args {
+        if a.place is .Body && op.body == "application/x-www-form-urlencoded" && a.ty is .Ref { name } && p.shape_of(name) is .Some(s) && s is .Object { fields } {
+            for f in fields { out.push(PlanArg { id: f.id.clone(), field: f.id.clone(), wire: f.wire.clone(), place: .Body, ty: f.ty.clone(), optional: f.optional, doc: f.doc.clone() }) }
+        } else { out.push(a.clone()) }
+    }
+    out
+}
+
+priv fn sh_usage(args: Vec<PlanArg>, op: PlanOp) -> str {
+    let out: Vec<str> = [op.id.clone()]
+    for a in args { if !a.optional { out.push("<${a.id}>") } }
+    for a in args { if a.optional { out.push("[--${a.id} <value>]${if a.ty is .List { .. } { "..." } else { "" }}") } }
+    std.text.join(out, " ")
+}
+
+priv fn sh_add(op: PlanOp, a: PlanArg, value: str) -> str {
+    let name = std.text.replace(sh_lit(a.wire), "%", "%")
+    match a.place {
+        .Query => "add_query $name $value",
+        .Header => "add_header $name $value",
+        .Cookie => "add_cookie $name $value",
+        .Path => "${a.id}=$value",
+        .Body => if op.body == "application/x-www-form-urlencoded" { "add_form $name $value" } else { "${a.id}=$value" },
+    }
+}
+
+priv fn sh_operation(p: Plan, mut c: Code, op: PlanOp) {
+    let args = sh_args(p, op)
+    let need = [a.clone() for a in args if !a.optional]
+    let may = [a.clone() for a in args if a.optional]
+    let usage = sh_usage(args, op)
+    c.open("${op.id})")
+    c.line("shift")
+    if may.len() > 0 {
+        c.line("words=()")
+        c.open("while [ $$# -gt 0 ]; do")
+        c.open("case $$1 in")
+        for a in may { c.line("--${a.id}) [ $$# -ge 2 ] || die \"$$1 needs a value\"; ${sh_add(op, a, "\"$$2\"")}; shift 2 ;;") }
+        c.line("--) shift; words+=(\"$$@\"); break ;;")
+        c.line("--*) die \"there is no option $$1. usage: ${usage}\" ;;")
+        c.line("*) words+=(\"$$1\"); shift ;;")
+        c.close("esac")
+        c.close("done")
+        c.line("set -- \"$${words[@]}\"")
+    }
+    c.line("[ $$# -eq ${need.len()} ] || die ${sh_lit("usage: $usage")}")
+    let path: str = ""
+    for part in op.parts {
+        match part {
+            .Text { text } => path.push(sh_lit(text)),
+            .Arg { id, rest } => {
+                for i in 0..need.len() {
+                    if need[i].id == id && need[i].place is .Path { c.line("at_$id=$$(${if rest { "rest" } else { "segment" }} \"$$${i + 1}\") || exit 2") }
+                }
+                path.push("\"$$at_$id\"")
+            },
+        }
+    }
+    let data = "\"\""
+    for i in 0..need.len() {
+        let a = need[i]
+        let value = "\"$$${i + 1}\""
+        if a.place is .Path { continue }
+        if a.place is .Body && op.body != "application/x-www-form-urlencoded" { data = value } else { c.line(sh_add(op, a, value)) }
+    }
+    if op.body == "application/x-www-form-urlencoded" { data = "\"$${form#&}\"" }
+    c.line("request ${op.method} $path${if op.body.is_empty() { "" } else { " ${op.body} $data" }}")
+    c.line(";;")
+    c.depth -= 1
+}
+
+/// One file, `<package>.sh`, for Bash 4 and curl.
+pub fn curl(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
+    let p = plan(spec, options, Style {
+        fields: "kebab-case", args: "snake_case", methods: "snake_case", joined: true, methods_taken: "help",
+        args_taken: "words query form cookies headers",
+    })
+    let name = std.text.ascii_upper_str(p.package)
+    let c = Code { unit: "  " }
+    c.line("#!/usr/bin/env bash")
+    c.lines("# ", "# ", std.text.join([x.clone() for x in [p.banner(), p.description.clone()] if !x.is_empty()], "\n\n"))
+    c.line("#")
+    c.line("#   ${p.package}.sh help")
+    c.line("#")
+    c.lines("# ", "# ", """
+        The settings come from the environment:
+          ${name}_BASE_URL   the server
+          ${name}_BEARER     a token
+          ${name}_BASIC      name:password
+          ${name}_API_KEY    a key, and ${name}_API_KEY_HEADER its header, which is X-API-Key
+          ${name}_COOKIES    a=1; b=2
+          ${name}_TIMEOUT    seconds, 30 when it is not set, and 0 for no limit
+
+        A body is JSON text, @file or @- for stdin. The answer goes to stdout. A failure goes
+        to stderr as the server wrote it, with its code, and the exit status is 22. No redirect
+        is followed, so the credentials never reach another host.
+        """)
+    c.line("set -euo pipefail")
+    c.line("")
+    c.line("BASE=$${${name}_BASE_URL:-${if p.base_url.is_empty() { "" } else { p.base_url.clone() }}}")
+    c.line("BASE=$${BASE%/}")
+    for (key, default) in [("BEARER", ""), ("BASIC", ""), ("API_KEY", ""), ("API_KEY_HEADER", "X-API-Key"), ("COOKIES", ""), ("TIMEOUT", "30")] { c.line("$key=$${${name}_$key:-$default}") }
+    c.block(SH_RUNTIME)
+    c.line("")
+    c.open("usage() {")
+    c.line("cat << 'USAGE'")
+    let depth = c.depth
+    c.depth = 0
+    for g in p.groups {
+        c.line("${g.name}")
+        for op in g.ops {
+            c.line("  ${sh_usage(sh_args(p, op), op)}")
+            c.line("      ${op.doc.lines()[0]}${if op.deprecated { " (deprecated)" } else { "" }}")
+            for a in sh_args(p, op) { if !a.doc.is_empty() { c.line("      ${a.id}: ${a.doc.replace("\n", " ")}") } }
+            for f in op.failures { c.line("      fails with ${f.code}: ${f.message.replace("\n", " ")}") }
+        }
+    }
+    c.line("USAGE")
+    c.depth = depth
+    c.close("}")
+    c.line("")
+    c.open("case $${1:-help} in")
+    c.line("help | --help | -h) usage ;;")
+    for g in p.groups { for op in g.ops { sh_operation(p, mut c, op) } }
+    c.line("*) die \"there is no operation $$1. See: $$0 help\" ;;")
+    c.close("esac")
+    [File { path: "${p.package}.sh", text: c.text }]
+}

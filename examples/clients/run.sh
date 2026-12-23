@@ -131,6 +131,57 @@ PROJECT
     export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 DOTNET_CLI_HOME=$work
     with dotnet-sdk_10 -- dotnet run -maxcpucount:2
     ;;
+  kotlin)
+    cp "$here/checks/check.kt" .
+    maven() { curl -fsSLO "https://repo1.maven.org/maven2/org/jetbrains/kotlinx/$1/$2/$1-$2.jar"; }
+    maven kotlinx-serialization-core-jvm 1.9.0
+    maven kotlinx-serialization-json-jvm 1.9.0
+    jars=kotlinx-serialization-core-jvm-1.9.0.jar:kotlinx-serialization-json-jvm-1.9.0.jar
+    export JAVA_OPTS=-Xmx1500m
+    # shellcheck disable=SC2016
+    with kotlin -- bash -c 'lib=$(dirname "$(dirname "$(readlink -f "$(command -v kotlinc)")")")/lib
+      kotlinc -Werror -Xexplicit-api=strict -Xplugin="$lib/kotlinx-serialization-compiler-plugin.jar" -cp "$1" Shop.kt -d shop.jar
+      kotlinc -Werror -cp "$1:shop.jar" check.kt -d check.jar' - "$jars"
+    # shellcheck disable=SC2016
+    with kotlin jdk -- bash -c 'lib=$(dirname "$(dirname "$(readlink -f "$(command -v kotlinc)")")")/lib
+      java -cp "check.jar:shop.jar:$1:$lib/kotlin-stdlib.jar" CheckKt' - "$jars"
+    ;;
+  java)
+    cp "$here/checks/check.java" Check.java
+    for jar in core annotations databind; do
+      curl -fsSLO "https://repo1.maven.org/maven2/com/fasterxml/jackson/core/jackson-$jar/2.18.2/jackson-$jar-2.18.2.jar"
+    done
+    with jdk -- javac -J-Xmx1g -Xlint:all,-classfile -Werror -cp "$(printf '%s:' ./*.jar)" -d out shop/Shop.java Check.java
+    with jdk -- java -cp "$(printf '%s:' ./*.jar)out" Check
+    ;;
+  dart)
+    cp "$here/checks/check.dart" .
+    printf 'name: check\nenvironment:\n  sdk: ^3.8.0\ndependencies:\n  http: ^1.2.0\n' > pubspec.yaml
+    export PUB_CACHE=${PUB_CACHE:-$root/.blood/clients-pub} DART_DISABLE_ANALYTICS=1
+    with dart -- dart pub get > /dev/null
+    with dart -- dart analyze --fatal-infos --fatal-warnings .
+    with dart -- dart run check.dart
+    ;;
+  elixir)
+    cp "$here/checks/check.exs" .
+    mkdir ebin
+    with elixir -- elixirc --warnings-as-errors -o ebin shop.ex
+    with elixir -- elixir -pa ebin check.exs
+    ;;
+  curl)
+    cp "$here/checks/check.sh" .
+    with shellcheck -- shellcheck shop.sh
+    with curl jq -- bash check.sh
+    ;;
+  swift)
+    cp "$here/checks/check.swift" .
+    # Foundation is a library of its own on Linux, so a shell with only the compiler does not find it.
+    shell='let p = (builtins.getFlake "nixpkgs").legacyPackages.${builtins.currentSystem}; in
+      p.mkShell.override { stdenv = p.swift.stdenv; } { packages = [ p.swift p.swiftPackages.Foundation p.swiftPackages.Dispatch ]; }'
+    nix develop --impure --expr "$shell" -c bash -c '
+      swiftc -parse-as-library -strict-concurrency=complete -warnings-as-errors -emit-module -emit-library -module-name Shop Shop.swift -o libShop.so
+      swiftc -parse-as-library Shop.swift check.swift -o check && ./check'
+    ;;
   *)
     echo "no check for $language" >&2
     exit 2

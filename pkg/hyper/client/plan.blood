@@ -8,7 +8,7 @@ pub struct Style {
     args: str = "camelCase",
     methods: str = "camelCase",
     values: str = "PascalCase",
-    /// When it is set, the failures are names of their own, and these are taken among them.
+    /// When it is set, the failures are values with names of their own, and these are taken among them.
     failures_apart: str = "",
     /// Whether every operation is one name with that of its API, such as `items_get`.
     joined: bool = false,
@@ -358,12 +358,12 @@ priv fn plan(spec: hyper.Spec, options: Options, style: Style) -> Plan {
     for e in shown {
         for f in e.failures {
             if failures.any({ x => x.code == f.code }) { continue }
-            failures.push(PlanFailure { id: if apart { codes.give(f.code, style.types, style) } else { names.give("${style.failure_first}_${f.code}_${style.failure}", style.types, style) }, code: f.code.clone(), message: f.message.clone(), fix: f.fix.clone() })
+            failures.push(PlanFailure { id: if apart { codes.give(f.code, style.values, style) } else { names.give("${style.failure_first}_${f.code}_${style.failure}", style.types, style) }, code: f.code.clone(), message: f.message.clone(), fix: f.fix.clone() })
         }
     }
     for (code, message) in COMMON {
         if failures.any({ x => x.code == code }) { continue }
-        failures.push(PlanFailure { id: if apart { codes.give(code, style.types, style) } else { names.give("${style.failure_first}_${code}_${style.failure}", style.types, style) }, code: code.clone(), message: message.clone(), fix: "" })
+        failures.push(PlanFailure { id: if apart { codes.give(code, style.values, style) } else { names.give("${style.failure_first}_${code}_${style.failure}", style.types, style) }, code: code.clone(), message: message.clone(), fix: "" })
     }
 
     let groups: Vec<PlanGroup> = []
