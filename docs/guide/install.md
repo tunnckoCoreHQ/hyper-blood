@@ -20,3 +20,5 @@ The repo has a flake with both tools. It works in a checkout of the repo, and in
 ```sh
 nix develop github:tunnckoCoreHQ/hyper-blood
 ```
+
+Blood accepts its standard library only from the exact released binary, so the flake does not patch it. NixOS runs that binary through `programs.nix-ld.enable = true`.
