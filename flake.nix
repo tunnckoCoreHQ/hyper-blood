@@ -14,9 +14,9 @@
           sha256 = "1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8";
         };
         sourceRoot = ".";
-        nativeBuildInputs = [ pkgs.autoPatchelfHook ];
-        buildInputs = [ pkgs.stdenv.cc.cc.lib ];
-        dontStrip = true;
+        # Blood refuses a std-store that another binary built, and patchelf makes it another binary.
+        # So the binary stays as released, and NixOS runs it through programs.nix-ld.
+        dontFixup = true;
         # std-store has to stay beside the binary.
         installPhase = "mkdir -p $out/bin && cp -r blood std-store share $out/bin/";
       };
