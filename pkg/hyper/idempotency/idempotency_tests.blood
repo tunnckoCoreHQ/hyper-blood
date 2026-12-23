@@ -1,0 +1,131 @@
+namespace hyper.idempotency
+
+@derive(hyper.Schema)
+struct Order { item: str }
+
+@derive(hyper.Api)
+service Pay {
+    @hyper.post(path: "/orders", status: 201)
+    @hyper.headers(tenant: "X-Tenant")
+    fn order(order: Order, tenant: Option<str>, mut c: hyper.Ctx) -> str
+    @hyper.post(path: "/orders/{id}/pay")
+    @hyper.meta(idempotency: "required")
+    fn pay(id: u64) -> str
+    @hyper.post(path: "/mine", scopes: "pay")
+    fn mine() -> str
+    @hyper.post(path: "/broken")
+    fn broken(mut c: hyper.Ctx) -> http.Response
+    @hyper.post(path: "/off")
+    @hyper.meta(idempotency: "off")
+    fn off() -> str
+    @hyper.get(path: "/read")
+    fn read() -> str
+    @hyper.put(path: "/raw")
+    @hyper.raw_body(data)
+    fn raw(data: Vec<u8>) -> Vec<u8>
+}
+
+service Runs { fn next() -> u64 }
+layer RunsLive: Runs {
+    let n: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+    fn next() -> u64 { std.sync.Shared.with_mutex(n, { mut x => x += 1; x }) }
+}
+
+layer PayLive: Pay needs { Runs } {
+    fn order(order: Order, tenant: Option<str>, mut c: hyper.Ctx) -> str {
+        let n = Runs.next()
+        c.set_header("X-Order", "$n")
+        c.set_header("Set-Cookie", "sid=secret")
+        "${order.item} $n"
+    }
+    fn pay(id: u64) -> str { "paid ${Runs.next()}" }
+    fn mine() -> str { "mine ${Runs.next()}" }
+    fn broken(mut c: hyper.Ctx) -> http.Response { http.Response.text(if Runs.next() == 1 { 500 } else { 200 }, "done") }
+    fn off() -> str { "${Runs.next()}" }
+    fn read() -> str { "${Runs.next()}" }
+    fn raw(data: Vec<u8>) -> Vec<u8> { let _ = Runs.next(); [255, 0, 10] }
+}
+
+layer Fake: hyper.App needs { hyper.App } {
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        if c.header("X-User") is .Some(u) { c.principal = .Some(hyper.Principal { subject: u, scheme: "fake", scopes: hyper.internal.words(c.header("X-Scopes") ?? "", " ") }) }
+        hyper.App.handle(mut c)
+    }
+    ..
+}
+
+const JSON: str = "Content-Type: application/json\r\n"
+
+fn body_of(r: http.Response) -> str { std.text.from_utf8_lossy(r.body.as_bytes()) }
+fn order(key: str, item: str, more: str = "") -> http.Response needs { hyper.App } {
+    hyper.call(.Post, "/orders", "${JSON}Idempotency-Key: $key\r\n$more", "{\"item\":\"$item\"}")
+}
+
+test "a retry gets the first answer, and the operation runs once" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, PayLive, Pay.App, Plugin(Config {}), Fake() } {
+        let first = order("k1", "tea")
+        assert first.status == 201 && body_of(first) == "tea 1" && first.header("Set-Cookie").is_some() && first.header("Idempotent-Replayed") is .None
+        let again = order("k1", "tea")
+        assert again.status == 201 && body_of(again) == "tea 1" && again.content_type == first.content_type
+        assert again.header("X-Order") == .Some("1") && again.header("Idempotent-Replayed") == .Some("true") && again.header("Set-Cookie") is .None
+        assert body_of(order("k2", "tea")) == "tea 2"
+        assert body_of(hyper.call(.Post, "/orders", JSON, "{\"item\":\"tea\"}")) == "tea 3"
+        std.sys.Clock.TestControl.advance(std.time.seconds(86401))
+        assert body_of(order("k1", "tea")) == "tea 4"
+        let raw = hyper.call(.Put, "/raw", "Idempotency-Key: r\r\n", "x")
+        assert raw.body.as_bytes().eq([255, 0, 10]) && hyper.call(.Put, "/raw", "Idempotency-Key: r\r\n", "x").body.as_bytes().eq([255, 0, 10]) && Runs.next() == 6
+    }
+}
+
+test "a key belongs to its caller, its URL and its body" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, PayLive, Pay.App, Plugin(Config {}), Fake() } {
+        assert body_of(order("k", "tea", "X-User: ada\r\n")) == "tea 1" && body_of(order("k", "tea", "X-User: bob\r\n")) == "tea 2"
+        assert body_of(order("k", "tea", "Authorization: Bearer a\r\n")) == "tea 3" && body_of(order("k", "tea", "Authorization: Bearer b\r\n")) == "tea 4"
+        assert body_of(order("k", "tea", "Cookie: a=1\r\nCookie: b=1\r\n")) == "tea 5" && body_of(order("k", "tea", "Cookie: a=1\r\nCookie: b=2\r\n")) == "tea 6"
+        let other = order("k", "milk", "X-User: ada\r\n")
+        assert other.status == 422 && body_of(other).contains("idempotency_key_reused")
+        assert order("k", "tea", "X-User: ada\r\nX-Tenant: t2\r\n").status == 422
+        assert body_of(hyper.call(.Post, "/orders/1/pay", "Idempotency-Key: k\r\n")) == "paid 7" && body_of(hyper.call(.Post, "/orders/2/pay", "Idempotency-Key: k\r\n")) == "paid 8"
+    }
+}
+
+test "a failed run can be tried again, and a refusal is not kept" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, PayLive, Pay.App, Plugin(Config {}), Fake() } {
+        assert hyper.call(.Post, "/broken", "Idempotency-Key: k\r\n").status == 500
+        let next = hyper.call(.Post, "/broken", "Idempotency-Key: k\r\n")
+        assert next.status == 200 && next.header("Idempotent-Replayed") is .None
+        assert hyper.call(.Post, "/broken", "Idempotency-Key: k\r\n").header("Idempotent-Replayed").is_some()
+        let ada = "Idempotency-Key: m\r\nX-User: ada\r\n"
+        assert hyper.call(.Post, "/mine", ada).status == 403
+        assert body_of(hyper.call(.Post, "/mine", ada.concat("X-Scopes: pay\r\n"))) == "mine 3"
+        // The scope is gone, and so is the right to read the answer again.
+        assert hyper.call(.Post, "/mine", ada).status == 403
+    }
+}
+
+test "the header is required, ignored or refused as the operation says" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, PayLive, Pay.App, Plugin(Config {}) } {
+        assert body_of(hyper.call(.Post, "/orders/1/pay")).contains("idempotency_key_missing")
+        assert body_of(hyper.call(.Post, "/off", "Idempotency-Key: k\r\n")) == "1" && body_of(hyper.call(.Post, "/off", "Idempotency-Key: k\r\n")) == "2"
+        assert body_of(hyper.call(.Get, "/read", "Idempotency-Key: k\r\n")) == "3" && body_of(hyper.call(.Get, "/read", "Idempotency-Key: k\r\n")) == "4"
+        assert order(std.text.repeat("x", 256), "tea").status == 400 && order("a\r\nIdempotency-Key: b", "tea").status == 400 && order("", "tea").status == 400
+        assert hyper.call(.Post, "/nothing", "Idempotency-Key: k\r\n").status == 404
+    }
+}
+
+test "a request that still runs gives 409, and one that died frees its key" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000) } {
+        let mine = std.json.encode(Record { print: "p", run: "1" })
+        assert claim("k", mine, "p", 1000)? is .None
+        assert claim("k", mine, "p", 1000)? is .Some(r) && r.status == 409 && r.header("Retry-After").is_some()
+        assert claim("k", mine, "other", 1000)? is .Some(r) && r.status == 422
+        std.sys.Clock.TestControl.advance(std.time.millis(1001))
+        assert claim("k", mine, "p", 1000)? is .None
+        assert hyper.store.Store.swap("k", .Some(mine.clone()), "", 1000)? && claim("k", mine, "p", 1000)? is .None
+    }
+}
+
+test "a config that makes no sense stops the start" {
+    let ok = try { provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, PayLive, Pay.App, Plugin(Config { lock: "soon" }) } { true } } catch { hyper.BadConfig { .. } => false, hyper.store.Unavailable { .. } => true }
+    assert !ok
+}

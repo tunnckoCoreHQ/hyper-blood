@@ -15,6 +15,8 @@ Blood is a pre-alpha language and its cryptography is unaudited, so do not use t
 - [Define an API](guide/api.md): operations, parameters, schemas, failures and plugins
 - [Typed clients](guide/clients.md): a client in TypeScript and Python
 - [Store](guide/store.md): what plugins keep between requests
+- [Rate limit](guide/rate-limit.md): how many requests a caller sends
+- [Idempotency](guide/idempotency.md): a retry that runs once
 - [OpenAPI and JSON Schema](guide/openapi.md): the schemas from your types
 - [llms.txt](guide/llms.md): the API in Markdown for language models
 - [HTTP plugins](guide/http-plugins.md): CORS, security headers, ETags, compression, timing and health probes

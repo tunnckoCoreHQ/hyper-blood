@@ -1,0 +1,133 @@
+/// The header `Idempotency-Key`: a request that is sent again gets the first answer again, and the operation runs once.
+namespace hyper.idempotency
+
+pub struct Config {
+    /// How long an answer is kept.
+    pub keep: str = "1d",
+    /// How long a key stays taken when the process dies in the middle. Longer than the slowest operation, or that one can run twice.
+    pub lock: str = "5m",
+}
+
+@derive(Copy)
+struct Times { keep_ms: u64, lock_ms: u64 }
+
+/// What the store holds under a key.
+@derive(std.Json)
+struct Record {
+    /// A hash of the request, because the same key with another body is a mistake.
+    print: str,
+    /// Different for each run, so that a run never ends the lock of the next one.
+    run: str = "",
+    /// Empty while the first request runs.
+    answer: Option<hyper.store.Answer> = .None,
+}
+
+priv fn time(text: str, field: str) -> u64 fails { hyper.BadConfig } {
+    let ms = hyper.store.duration_ms(text) ?? 0
+    if ms == 0 { fail hyper.BadConfig { plugin: "idempotency", reason: "`$text` in `$field` is not a time such as `5m`" } }
+    ms
+}
+
+priv fn compile(config: Config) -> Times needs { hyper.App } fails { hyper.BadConfig } {
+    for e in hyper.App.spec().endpoints {
+        if e.meta_of("idempotency") is .Some(v) && v != "required" && v != "off" {
+            fail hyper.BadConfig { plugin: "idempotency", reason: "`$v` on ${e.id()} is neither `required` nor `off`" }
+        }
+    }
+    Times { keep_ms: time(config.keep, "keep")?, lock_ms: time(config.lock, "lock")? }
+}
+
+priv fn valid_key(k: str) -> bool {
+    if k.is_empty() || k.len() > 255 { return false }
+    for b in std.bytes.of_str(k) { if b < ' ' || b >= 127 { return false } }
+    true
+}
+
+/// A retry repeats these: nothing happened yet, or it went wrong.
+priv fn is_final(r: http.Response) -> bool {
+    match r.status { 401 | 403 | 408 | 409 | 425 | 429 => false, s => s < 500 } && !r.content_type.starts_with("text/event-stream")
+}
+
+priv fn replay(r: Record, print: str) -> http.Response {
+    if r.print != print {
+        return hyper.problem(422, "idempotency_key_reused", "This Idempotency-Key belongs to another request.", "Send a new key with a new request.")
+    }
+    match r.answer {
+        .Some(a) => a.response().with_header("Idempotent-Replayed", "true"),
+        .None => hyper.problem(409, "idempotency_in_flight", "The first request with this Idempotency-Key still runs.", "Try again in a moment.").with_header("Retry-After", "1"),
+    }
+}
+
+priv fn down() -> http.Response { hyper.problem(503, "store_unavailable", "The service is not ready. Try again.").with_header("Retry-After", "1") }
+
+priv fn read_spec() -> hyper.Spec needs { hyper.App } { hyper.App.spec() }
+
+/// Takes the key, or gives the answer to a request whose key is taken.
+priv fn claim(key: str, mine: str, print: str, lock_ms: u64) -> Option<http.Response> needs { hyper.store.Store } fails { hyper.store.Unavailable } {
+    // The record can end between the two calls, and then the key is free again.
+    for _ in 0..3 {
+        if hyper.store.Store.add(key, mine, lock_ms)? { return .None }
+        if hyper.store.Store.get(key)? is .Some(text) {
+            // A run that ended without an answer to keep leaves an empty record.
+            if text.is_empty() {
+                if hyper.store.Store.swap(key, .Some(""), mine, lock_ms)? { return .None }
+                continue
+            }
+            let r = try { std.json.decode<Record>(text)? } catch { e => fail hyper.store.Unavailable { why: "a record is broken: $e" } }
+            return .Some(replay(r, print))
+        }
+    }
+    fail hyper.store.Unavailable { why: "the key is taken and free by turns" }
+}
+
+/// Works for `POST`, `PUT`, `PATCH` and `DELETE`. `@hyper.meta(idempotency: "required")` refuses a request without the header, and `"off"` ignores the header.
+///
+/// In `provide` it comes before the auth plugin, which then runs first, so that a key belongs to its caller.
+pub layer Plugin(move config: Config): hyper.App needs { hyper.App, hyper.store.Store, std.sys.Random } fails { hyper.BadConfig } {
+    let times: Times = compile(config)?
+    let endpoints: hyper.Spec = read_spec()
+
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        let .Some(e) = endpoints.by_route(c.route()) else { return hyper.App.handle(mut c) }
+        let mode = e.meta_of("idempotency") ?? ""
+        if e.is_read_only() || mode == "off" { return hyper.App.handle(mut c) }
+        // The dispatcher refuses this caller, and must do so for a replay too.
+        if e.auth && (try hyper.guard(c, std.text.join(e.scopes, " "))).is_err() { return hyper.App.handle(mut c) }
+
+        let given = hyper.store.header_values(c, "Idempotency-Key")
+        if given.is_empty() {
+            if mode != "required" { return hyper.App.handle(mut c) }
+            return hyper.problem(400, "idempotency_key_missing", "This needs the header Idempotency-Key.", "Send a new random key with each new request, and the same key with a retry.")
+        }
+        if given.len() > 1 || !valid_key(given[0]) {
+            return hyper.problem(400, "idempotency_key_invalid", "The header Idempotency-Key must be one value of 1 to 255 visible characters.")
+        }
+
+        let target = "${c.path()}?${std.text.from_utf8_lossy(c.req.query())}"
+        let key = hyper.store.key("idem", [hyper.store.caller(c), given[0].clone(), "${e.method}", target])
+        let parts = hyper.store.header_params(c, e)
+        parts.push(c.header("Content-Type") ?? "")
+        parts.push(std.enc.hex_str(std.crypto.sha256(c.req.body_bytes())))
+        let print = hyper.store.key("req", parts)
+        let run = try { std.enc.hex_str(std.sys.Random.bytes(16)?) } catch { std.os.Errno { .. } => return down() }
+        let mine = std.json.encode(Record { print: print.clone(), run })
+
+        let known = try { claim(key, mine, print, times.lock_ms)? } catch { hyper.store.Unavailable { .. } => return down() }
+        if known is .Some(r) { return r.clone() }
+
+        let before = c.reply_headers.len()
+        let stranger = c.principal is .None
+        let answer = hyper.App.handle(mut c)
+        // An auth plugin on the inside: the key did not hold who calls, so nobody gets this answer again.
+        let named_inside = stranger && c.principal is .Some(_)
+        // The operation ran. When the store fails now, the lock stays and a retry gets 409 until it ends.
+        if is_final(answer) && !named_inside {
+            let done = std.json.encode(Record { print, answer: .Some(hyper.store.Answer.of(c, answer, before)) })
+            let _ = (try hyper.store.Store.swap(key, .Some(mine), done, times.keep_ms)).ok()
+        } else {
+            let _ = (try hyper.store.Store.swap(key, .Some(mine), "", 1)).ok()
+        }
+        answer
+    }
+    ..
+}

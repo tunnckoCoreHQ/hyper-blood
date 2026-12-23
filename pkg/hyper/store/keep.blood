@@ -1,0 +1,109 @@
+/// What the plugins that use a store share: safe keys, times, who calls, and an answer as text.
+namespace hyper.store
+
+/// A key for a plugin. The parts can hold anything and have any length: the key is a hash, and two lists of parts never give the same one.
+///
+///     hyper.store.key("cart", [c.path(), id])
+pub fn key(plugin: str, parts: Vec<str>) -> str {
+    let all = std.bytes.Bytes.new()
+    for p in parts {
+        all.push_u64_le(p.len())
+        all.push_str(p)
+    }
+    "$plugin:${std.enc.hex_str(std.crypto.sha256(all.view_of()))}"
+}
+
+/// `500ms`, `30s`, `5m`, `1h` or `1d` in milliseconds. A bare number is seconds.
+pub fn duration_ms(text: str) -> Option<u64> {
+    let t = text.trim()
+    let units: Vec<(str, u64)> = [("ms", 1), ("s", 1000), ("m", 60_000), ("h", 3_600_000), ("d", 86_400_000)]
+    for (unit, size) in units {
+        if t.ends_with(unit) {
+            let n = (try std.num.parse_u64(t[0..t.len() - unit.len()].trim())).ok()
+            return match n { .Some(v) => (try v.checked_mul(size)).ok(), .None => .None }
+        }
+    }
+    match (try std.num.parse_u64(t)).ok() { .Some(v) => (try v.checked_mul(1000)).ok(), .None => .None }
+}
+
+/// Every value of the request header `name`. A caller can send a header twice, and the first line alone would hide the second.
+pub fn header_values(c: hyper.Ctx, name: str) -> Vec<str> {
+    let rx: [u8] = c.req.rx.view_of()
+    let span = c.req.head.headers
+    let from: u64 = span.off.to_u64()
+    let to: u64 = std.num.min<u64>(from + span.len.to_u64(), rx.len())
+    let out: Vec<str> = []
+    if from >= to { return out }
+    for line in std.text.from_utf8_lossy(rx[from..to]).split("\r\n") {
+        let colon: u64 = line.find(":") ?? continue
+        if line[0..colon].eq_ignore_ascii_case(name) { out.push(line[colon + 1..].trim().clone()) }
+    }
+    out
+}
+
+/// Who calls, the same for each request of one caller: the subject, else a hash of the credentials in the request, else `""`.
+pub fn caller(c: hyper.Ctx) -> str {
+    if c.principal is .Some(p) { return key("p", [p.scheme.clone(), p.subject.clone()]) }
+    let given: Vec<str> = []
+    for name in ["authorization", "x-api-key", "cookie"] {
+        for v in header_values(c, name) { given.push("$name:$v") }
+    }
+    if given.is_empty() { "" } else { key("c", given) }
+}
+
+/// The values of the headers that the definition of `e` reads, so that two values of `X-Tenant` are two requests.
+pub fn header_params(c: hyper.Ctx, e: hyper.Endpoint) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in e.params {
+        if p.at is .Header { out.push("${p.wire}:${std.text.join(header_values(c, p.wire), "\n")}") }
+    }
+    out
+}
+
+/// An answer as text, for [[Store.set]].
+@derive(std.Json, Eq, Show)
+pub struct Answer {
+    pub status: u16,
+    pub content_type: str,
+    /// `Name: value`, one for each line.
+    pub headers: Vec<str> = [],
+    pub body: str = "",
+    /// Whether `body` is Base64, because the bytes are not text.
+    pub binary: bool = false,
+}
+
+/// `r` with the headers that the operation set on `c`: those after the first `from`. Without its cookies, because a cookie is a credential.
+pub fn Answer.of(c: hyper.Ctx, r: http.Response, from: u64) -> Answer {
+    let headers: Vec<str> = []
+    for line in r.headers.split("\r\n") { if !line.is_empty() { headers.push(line.clone()) } }
+    for i in from..c.reply_headers.len() {
+        let (name, value) = c.reply_headers[i]
+        headers.push("$name: $value")
+    }
+    headers.retain { h => !std.text.ascii_lower_str(h).starts_with("set-cookie:") }
+
+    let bytes: [u8] = r.body.as_bytes()
+    let text = (try std.bytes.to_str(bytes)).ok()
+    Answer {
+        status: r.status,
+        content_type: r.content_type.clone(),
+        headers,
+        binary: text is .None,
+        body: text ?? std.enc.base64_str(bytes, .Standard),
+    }
+}
+
+pub fn Answer.response(a: Answer) -> http.Response {
+    let r = http.Response.empty(a.status)
+    r.content_type = a.content_type.clone()
+    if a.binary {
+        r.body = .Bytes(std.enc.base64_decode_vec(a.body, .Standard) ?? [])
+    } else if !a.body.is_empty() {
+        r.body = .Text(a.body.clone())
+    }
+    for line in a.headers {
+        let colon: u64 = line.find(":") ?? continue
+        r = r.with_added_header(line[0..colon], line[colon + 1..].trim())
+    }
+    r
+}

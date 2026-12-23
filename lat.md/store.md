@@ -25,3 +25,11 @@ Each write is a transaction that takes the write lock before it reads, so two pr
 [[pkg/hyper/store/redis.blood]] does `swap` and `incr` in Lua, because Redis runs a script in one step. The largest count is below 2^53, the last integer that Lua holds exactly, and every layer has the same limit.
 
 It never sends a command twice. A lost answer does not say whether the command ran, and a second `incr` or `swap` would give a wrong result. A connection that waited for more than a second is tested with a `PING` first.
+
+## The plugins on it
+
+The rate limit and the idempotency each decide what a dead store means. Both close, because one guards the sign-in and the other guards against paying twice.
+
+- [[pkg/hyper/rate_limit/rate_limit.blood]] counts in a fixed window with one `incr`. It has no other algorithm: Hyper has none, and one call is one step in every layer.
+- [[pkg/hyper/idempotency/idempotency.blood]] keeps the lock and the answer in one entry, and `swap` turns the first into the second. With two entries, a retry could arrive between them.
+- An auth plugin on the inside names the caller too late for the key. The idempotency plugin sees that and keeps nothing, so no caller gets the answer of another.
