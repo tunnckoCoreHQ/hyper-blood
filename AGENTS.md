@@ -40,4 +40,5 @@ pnpm build
 - A runtime trap in a handler ends the whole server. Request data goes through checked operations: `checked_add`, `get_view`, `??` and `fail`, never `+` or `[i]` on a number that a caller sent.
 - The files in `pkg/hyper` at the top level are the core, and every output reads `hyper.Spec` from it. A plugin or an output is a folder of its own with the namespace `hyper.<name>`, and it does not change the core.
 - `check` and `test` share one store, and the later one cancels the earlier one. To run them at the same time, give one of them its own: `blood --db .blood/store-check check`.
+- Never write the output of `export`, `env` or `nix print-dev-env` to a file or to the terminal, because it holds the live secrets of the machine. Run `nix develop -c <command>`, or set only `PATH` and `BLOOD_CC`.
 - Never approve, merge, or push to the release pull request from `release/master`, because its merge ships prod. CI approves it, and only the user merges it.

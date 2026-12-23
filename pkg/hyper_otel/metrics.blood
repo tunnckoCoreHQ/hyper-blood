@@ -1,5 +1,5 @@
 /// `/metrics` for Prometheus: how many requests, how long they took, and how they ended.
-namespace hyper.otel
+namespace hyper_otel
 
 pub struct MetricsConfig {
     pub path: str = "/metrics",

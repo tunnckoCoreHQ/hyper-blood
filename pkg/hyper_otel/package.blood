@@ -1,11 +1,11 @@
-/// `hyper_otel`: OpenTelemetry spans and Prometheus metrics for `hyper`. A package of its own, because
-/// `pkg/otel` reads the environment, and an app without tracing does not need that capability.
+/// `hyper_otel`: OpenTelemetry spans and Prometheus metrics for `hyper`. A package of its own, so that
+/// an app without tracing does not fetch and approve OpenTelemetry.
 Package {
     name: "hyper_otel"
     version: "0.1.0"
-    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty]
     deps: [
-        Dep { name: "hyper", source: .Path { path: "../hyper" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "hyper", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty], allow_ffi: true }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "metrics", source: .Blood }
         Dep { name: "otel", source: .Blood, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }

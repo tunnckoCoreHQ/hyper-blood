@@ -1,9 +1,9 @@
 /// One span for each request, sent to an OTLP collector from a thread of its own.
 ///
-///     provide { .., hyper.otel.Spans.Live("notes"), hyper.otel.Plugin(hyper.otel.Config {}) } {
-///         hyper.otel.sending(otel.OtlpHttpConfig {}) { hyper.serve(8080)? }
+///     provide { .., hyper_otel.Spans.Live("notes"), hyper_otel.Plugin(hyper_otel.Config {}) } {
+///         hyper_otel.sending(otel.OtlpHttpConfig {}) { hyper.serve(8080)? }
 ///     }
-namespace hyper.otel
+namespace hyper_otel
 
 pub struct Config {
     /// Continues the trace of the caller. Off for a public API: any caller could pick the id of the
