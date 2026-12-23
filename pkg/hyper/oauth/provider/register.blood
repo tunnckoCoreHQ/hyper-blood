@@ -1,0 +1,91 @@
+/// Clients that register themselves (RFC 7591). Anybody can do it, so such a client can prove
+/// nothing about its name, never skips the consent page, and never makes the browser leave by itself.
+namespace hyper.oauth.provider
+
+priv const OPEN_PREFIX: str = "open_"
+priv fn open_key(id: str) -> str { "oauth:client:$id" }
+
+/// The client of the app, else the one that registered itself.
+fn find_client(s: Site, id: str) -> Option<Client> needs { Clients, hyper.store.Store } fails { hyper.store.Unavailable } {
+    let known = Clients.find(id)
+    if known.is_some() || !s.config.registration || !id.starts_with(OPEN_PREFIX) || id.len() > 64 { return known }
+    let .Some(kept) = hyper.store.Store.get(open_key(id))? else { return .None }
+    let read = try std.json.decode<Client>(kept)
+    read.ok()
+}
+
+/// What a client says about itself. Everything else in the request is left out, as RFC 7591 §2 allows.
+@derive(std.Json)
+
+priv struct Application {
+    redirect_uris: Vec<str> = [],
+    post_logout_redirect_uris: Vec<str> = [],
+    client_name: str = "",
+    token_endpoint_auth_method: str = "client_secret_basic",
+    grant_types: Vec<str> = ["authorization_code"],
+    response_types: Vec<str> = ["code"],
+    scope: str = "",
+    subject_type: str = "public",
+    id_token_signed_response_alg: str = "",
+}
+
+priv fn bad_metadata(why: str) -> hyper.oauth.Error { hyper.oauth.Error.new("invalid_client_metadata", why) }
+
+fn register(s: Site, c: hyper.Ctx) -> http.Response needs { Parts } fails { hyper.oauth.Error, hyper.store.Unavailable, std.os.Errno } {
+    limit_starts(s, c)?
+    let _ = hyper.jose.members(c.req.body_bytes(), 128) catch { _ => fail bad_metadata("The body is not one JSON object with unique names.") }
+    let read = try std.json.decode_bytes<Application>(c.req.body_bytes())
+    let .Ok(a) = read else { fail bad_metadata("A member has the wrong type.") }
+
+    if a.redirect_uris.is_empty() || a.redirect_uris.len() > 10 { fail hyper.oauth.Error.new("invalid_redirect_uri", "A client has 1 to 10 redirect_uris.") }
+    if a.redirect_uris.any({ u => !is_redirect(u) }) { fail hyper.oauth.Error.new("invalid_redirect_uri", "A redirect_uri is https, http on a loopback address, or a private scheme with a dot.") }
+    if a.post_logout_redirect_uris.len() > 10 || a.post_logout_redirect_uris.any({ u => !is_redirect(u) }) { fail bad_metadata("A post_logout_redirect_uri is not allowed.") }
+    if a.response_types.any({ x => x != "code" }) { fail bad_metadata("Only the response type code is supported.") }
+    if a.subject_type != "public" { fail bad_metadata("Only public subjects are supported.") }
+    if !a.id_token_signed_response_alg.is_empty() && !Keys.algs().contains(a.id_token_signed_response_alg) { fail bad_metadata("This server does not sign with this algorithm.") }
+    let method = hyper.oauth.AuthMethod.parse(a.token_endpoint_auth_method) ?? fail bad_metadata("The token_endpoint_auth_method is not supported.")
+    if method is .PrivateKeyJwt { fail bad_metadata("The token_endpoint_auth_method is not supported.") }
+    let grants = a.grant_types.filter { x => OPEN_GRANTS.any({ y => x == y }) }
+    if !grants.contains("authorization_code") && !grants.contains(DEVICE) { fail bad_metadata("The client needs the grant type authorization_code.") }
+    let scopes = words(a.scope).filter { x => s.config.scopes.contains(x) }
+
+    let secret: str = if method is .None { "" } else { hyper.oauth.random_text()? }
+    let client = Client {
+        id: "$OPEN_PREFIX${hyper.oauth.random_text(16)?}", name: if a.client_name.is_empty() { "An app without a name" } else { short(a.client_name) },
+        redirect_uris: a.redirect_uris.clone(), sign_out_uris: a.post_logout_redirect_uris.clone(), auth: if method is .None { .None } else { .Secret },
+        secret_hash: if secret.is_empty() { "" } else { hyper.oauth.digest(secret) }, grants, scopes, id_token_alg: a.id_token_signed_response_alg.clone(), open: true,
+    }
+    hyper.store.Store.set(open_key(client.id), std.json.encode(client), s.config.registered_seconds.to_u64() * 1000)?
+
+    let now = hyper.jose.now()
+    let o = Obj.new()
+    o.text("client_id", client.id)
+    o.int("client_id_issued_at", now)
+    if !secret.is_empty() {
+        o.text("client_secret", secret)
+        o.int("client_secret_expires_at", if s.config.registered_seconds == 0 { 0 } else { now + s.config.registered_seconds.to_i64() })
+    }
+    o.text("client_name", client.name)
+    o.texts("redirect_uris", client.redirect_uris)
+    if !client.sign_out_uris.is_empty() { o.texts("post_logout_redirect_uris", client.sign_out_uris) }
+    o.text("token_endpoint_auth_method", method.name())
+    o.texts("grant_types", client.grants)
+    o.texts("response_types", ["code"])
+    o.text_if("scope", std.text.join(client.scopes, " "))
+    o.text_if("id_token_signed_response_alg", client.id_token_alg)
+    json(o.done(), 201)
+}
+
+/// A name without line breaks and marks that turn the text around, 80 characters at most.
+priv fn short(name: str) -> str {
+    let out: str = ""
+    let n: u64 = 0
+    for ch in name.chars() {
+        if n == 80 { break }
+        let odd: bool = ch < 32 || (ch >= 127 && ch < 160) || (ch >= 0x200b && ch <= 0x200f) || (ch >= 0x2028 && ch <= 0x202e) || (ch >= 0x2060 && ch <= 0x206f) || ch == 0xfeff
+        if odd { continue }
+        std.text.push_scalar(mut out, ch)
+        n += 1
+    }
+    out
+}

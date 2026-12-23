@@ -24,10 +24,12 @@ pub struct Client {
     pub secret_hash: str = "",
     /// The JWKS document with the public keys of the client, for `PrivateKey`.
     pub jwks: str = "",
-    /// `authorization_code`, `refresh_token` and `client_credentials`.
+    /// `authorization_code`, `refresh_token`, `client_credentials` and [[DEVICE]].
     pub grants: Vec<str> = ["authorization_code", "refresh_token"],
     /// The scopes that this client can get. Empty means each one of the provider, but none for `client_credentials`.
     pub scopes: Vec<str> = [],
+    /// Where the browser may go after a sign-out. Compared as text.
+    pub sign_out_uris: Vec<str> = [],
     /// Skips the consent page. Only for the apps of the same owner.
     pub trusted: bool = false,
     /// Gives this client subjects that no other client sees.
@@ -39,6 +41,8 @@ pub struct Client {
     pub id_token_alg: str = "",
     /// The resources that this client serves. It may introspect the tokens for them.
     pub serves: Vec<str> = [],
+    /// Set for a client that registered itself.
+    pub open: bool = false,
 }
 
 pub service Clients {
@@ -146,7 +150,7 @@ priv fn authenticate(s: Site, c: hyper.Ctx, f: hyper.oauth.Params) -> Client nee
     let failed = std.num.parse_u64(hyper.store.Store.get(key)? ?? "0") ?? 0
     if failed >= s.config.tries { fail hyper.oauth.Error.new("too_many_requests", "There are too many failed tries. Try again in a minute.") }
 
-    let known = Clients.find(who.client_id)
+    let known = find_client(s, who.client_id)?
     if known is .Some(client) {
         if proves(s, client, who)? { return client.clone() }
     }
@@ -175,4 +179,15 @@ priv fn signed_by(s: Site, client: Client, assertion: str) -> bool needs { hyper
     let left: i64 = (claims.exp ?? now) - now
     if left > 3600 || claims.jti.is_empty() { return false }
     hyper.store.Store.add("oauth:jti:${hyper.oauth.digest("${client.id}\0${claims.jti}")}", "1", (left + 60).to_u64() * 1000)?
+}
+
+/// A member of a token that nobody verified, `""` when it is not there. It only says what to look up.
+priv fn unverified(token: str, name: str) -> str {
+    let parts = token.split(".")
+    if parts.len() != 3 || token.len() > hyper.jose.MAX_TOKEN_BYTES { return "" }
+    let raw = hyper.jose.unb64(parts[1]) ?? []
+    for m in hyper.jose.members(raw.view_of(), 64) ?? [] {
+        if m.name == name { return m.text() ?? "" }
+    }
+    ""
 }

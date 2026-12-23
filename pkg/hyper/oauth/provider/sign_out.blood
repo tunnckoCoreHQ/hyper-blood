@@ -1,0 +1,66 @@
+/// The end of the sign-in at the app, started by a client (OpenID Connect RP-Initiated Logout).
+namespace hyper.oauth.provider
+
+/// A page that asks whether to sign out.
+@derive(std.Json)
+priv struct Leaving { subject: str, to: str = "" }
+
+priv fn leaving_key(ticket: str) -> str { "oauth:leaving:${hyper.oauth.digest(ticket)}" }
+
+/// Signs out at once when the ID token shows that the client knows who is signed in. Else the
+/// person is asked, because any site can send a browser here.
+fn sign_out(s: Site, mut c: hyper.Ctx) -> http.Response needs { Parts } fails { hyper.oauth.Error, hyper.store.Unavailable, std.os.Errno } {
+    let f = if c.method() is .Post { form(c)? } else { query(c)? }
+    let token = said(f, "id_token_hint")
+    let id = said(f, "client_id")
+    if id.is_empty() { id = unverified(token, "aud") }
+
+    let client = if id.is_empty() { Option<Client>.None } else { find_client(s, id)? }
+    if !id.is_empty() && client.is_none() { fail hyper.oauth.invalid_client("The app that sent you here is not known.") }
+    let hint: str = ""
+    let to = said(f, "post_logout_redirect_uri")
+    match client {
+        .Some(x) => {
+            hint = hinted(s, x, token)?
+            if !to.is_empty() && !x.sign_out_uris.contains(to) { fail hyper.oauth.invalid_request("The address to go back to is not one of the app.") }
+        },
+        .None => if !to.is_empty() || !token.is_empty() { fail hyper.oauth.invalid_request("The app that sent you here is not known.") },
+    }
+    if !to.is_empty() {
+        let p = hyper.oauth.Params.new()
+        p.add("state", said(f, "state"))
+        to = p.onto(to)
+    }
+
+    let .Some(login) = Accounts.signed_in(mut c) else { return left(mut c, to) }
+    if client is .Some(x) && !hint.is_empty() {
+        if subject_for(s, x, login.subject)? == hint {
+            Accounts.sign_out(mut c)
+            return left(mut c, to)
+        }
+    }
+
+    let ticket = hyper.oauth.random_text()?
+    hyper.store.Store.set(leaving_key(ticket), std.json.encode(Leaving { subject: login.subject.clone(), to }), 1_800_000)?
+    Accounts.page(mut c, Page.SignOut { subject: login.subject.clone(), action: s.path("sign-out/confirm"), ticket })
+}
+
+priv fn left(mut c: hyper.Ctx, to: str) -> http.Response needs { Accounts } {
+    if to.is_empty() { return Accounts.page(mut c, .SignedOut) }
+    http.Response.empty(303).with_header("Location", to)
+}
+
+fn confirm_sign_out(s: Site, mut c: hyper.Ctx) -> http.Response needs { Parts } fails { hyper.oauth.Error, hyper.store.Unavailable } {
+    same_site(s, c)?
+    let ticket = form(c)?.need("ticket")?
+    let old = hyper.oauth.invalid_request("This page took too long or was answered.")
+    let .Some(kept) = hyper.store.Store.get(leaving_key(ticket))? else { fail old }
+    let read = try std.json.decode<Leaving>(kept)
+    let .Ok(x) = read else { fail old }
+    if Accounts.signed_in(mut c) is .Some(login) {
+        if login.subject != x.subject { fail old }
+        Accounts.sign_out(mut c)
+    }
+    let _ = hyper.store.Store.delete(leaving_key(ticket))?
+    left(mut c, x.to)
+}

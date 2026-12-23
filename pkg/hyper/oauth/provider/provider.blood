@@ -32,6 +32,12 @@ pub struct Config {
     /// What `Accounts.claims` can say, for the discovery document.
     pub claims: Vec<str> = [],
     pub acr_values: Vec<str> = [],
+    /// Lets clients register themselves (RFC 7591), as MCP clients do.
+    pub registration: bool = false,
+    /// How long such a client lives. `0` is forever.
+    pub registered_seconds: u32 = 31_536_000,
+    /// Refuses every authorization request that the client did not push (RFC 9126).
+    pub require_pushed: bool = false,
     /// Failed client authentications in one minute, for one address and one client.
     pub tries: u64 = 20,
     /// Authorization requests and registrations in one minute from one address.
@@ -105,6 +111,8 @@ priv fn is_resource(r: str) -> bool {
 
 /// A second and a third route to one endpoint have ids of their own, `WAY` apart.
 const WAY: u32 = 64
+/// What `hyper.route_id` gives to one owner.
+const MAX_ROUTES: u32 = 4096
 const AUTHORIZE: u32 = 0
 const RESUME: u32 = 1
 const CONSENT: u32 = 2
@@ -114,6 +122,13 @@ const JWKS: u32 = 5
 const REVOKE: u32 = 6
 const INTROSPECT: u32 = 7
 const DISCOVERY: u32 = 8
+const PUSH: u32 = 9
+const REGISTER: u32 = 10
+const SIGN_OUT: u32 = 11
+const CONFIRM: u32 = 12
+const START_DEVICE: u32 = 13
+const DEVICE_PAGE: u32 = 14
+const ENTER_CODE: u32 = 15
 
 priv fn route(index: u32) -> u32 { hyper.route_id("hyper.oauth.provider", index) }
 
@@ -132,12 +147,21 @@ priv fn add_routes(s: Site, mut b: http.RouterBuilder) fails { http.RouteConflic
     add(mut b, .Get, s.path("jwks"), JWKS)?
     add(mut b, .Post, s.path("revoke"), REVOKE)?
     add(mut b, .Post, s.path("introspect"), INTROSPECT)?
+    add(mut b, .Post, s.path("push"), PUSH)?
+    if s.config.registration { add(mut b, .Post, s.path("register"), REGISTER)? }
+    add(mut b, .Get, s.path("sign-out"), SIGN_OUT)?
+    add(mut b, .Post, s.path("sign-out"), SIGN_OUT + WAY)?
+    add(mut b, .Post, s.path("sign-out/confirm"), CONFIRM)?
+    add(mut b, .Post, s.path("device/start"), START_DEVICE)?
+    add(mut b, .Get, s.path("device"), DEVICE_PAGE)?
+    add(mut b, .Post, s.path("device"), ENTER_CODE)?
 
     // OpenID puts the name after the path of the issuer, and RFC 8414 puts it before.
     let openid = "/.well-known/openid-configuration"
     add(mut b, .Get, "${s.base}$openid", DISCOVERY)?
     add(mut b, .Get, "/.well-known/oauth-authorization-server${s.base}", DISCOVERY + WAY)?
     if !s.base.is_empty() { add(mut b, .Get, "$openid${s.base}", DISCOVERY + 2 * WAY)? }
+
 }
 
 /// The endpoints beside the ones of the app.
@@ -151,7 +175,7 @@ pub layer Provider(move config: Config): hyper.App needs { hyper.App, Parts } fa
     fn handle(mut c: hyper.Ctx) -> http.Response {
         let first = route(0)
         let id = c.route()
-        if id == http.NO_ROUTE || id < first || id - first >= 3 * WAY { return hyper.App.handle(mut c) }
+        if id == http.NO_ROUTE || id < first || id - first >= MAX_ROUTES { return hyper.App.handle(mut c) }
         answer(site, mut c, (id - first) % WAY)
     }
     ..
@@ -160,13 +184,16 @@ pub layer Provider(move config: Config): hyper.App needs { hyper.App, Parts } fa
 priv fn answer(s: Site, mut c: hyper.Ctx, at: u32) -> http.Response needs { Parts } {
     if at == JWKS { return public_json(Keys.jwks()) }
     if at == DISCOVERY { return public_json(discovery(s, Keys.algs())) }
-    if at == AUTHORIZE || at == RESUME || at == CONSENT { return front(s, mut c, at) }
+    if at == AUTHORIZE || at == RESUME || at == CONSENT || at == SIGN_OUT || at == CONFIRM || at == DEVICE_PAGE || at == ENTER_CODE { return front(s, mut c, at) }
 
     try {
         match at {
             TOKEN => token(s, c)?,
             USERINFO => userinfo(s, c)?,
             REVOKE => revoke(s, c)?,
+            PUSH => push(s, c)?,
+            REGISTER => register(s, c)?,
+            START_DEVICE => start_device(s, c)?,
             _ => introspect(s, c)?,
         }
     } catch {
@@ -184,7 +211,11 @@ priv fn front(s: Site, mut c: hyper.Ctx, at: u32) -> http.Response needs { Parts
         match at {
             AUTHORIZE => authorize(s, mut c)?,
             RESUME => resume(s, mut c)?,
-            _ => consent(s, mut c)?,
+            CONSENT => consent(s, mut c)?,
+            SIGN_OUT => sign_out(s, mut c)?,
+            CONFIRM => confirm_sign_out(s, mut c)?,
+            DEVICE_PAGE => device_page(s, mut c)?,
+            _ => enter_code(s, mut c)?,
         }
     } catch {
         hyper.oauth.Error { error, error_description, .. } => refused_page(mut c, hyper.oauth.Error.new(error, error_description)),
@@ -221,7 +252,7 @@ priv fn public_json(body: str) -> http.Response {
     http.Response.text(200, body.clone()).with_content_type("application/json").with_header("Cache-Control", "public, max-age=300")
 }
 
-priv fn json(body: str) -> http.Response { no_store(http.Response.text(200, body.clone()).with_content_type("application/json")) }
+priv fn json(body: str, status: u16 = 200) -> http.Response { no_store(http.Response.text(status, body.clone()).with_content_type("application/json")) }
 
 /// The HTTP status of an error. RFC 6749 names `400` and `401`, and RFC 6750 the ones of a bearer token.
 priv fn status_of(e: hyper.oauth.Error) -> u16 {
@@ -259,6 +290,11 @@ priv fn discovery(s: Site, algs: Vec<str>) -> str {
         jwks_uri: s.url("jwks"),
         revocation_endpoint: s.url("revoke"),
         introspection_endpoint: s.url("introspect"),
+        pushed_authorization_request_endpoint: s.url("push"),
+        require_pushed_authorization_requests: c.require_pushed,
+        registration_endpoint: if c.registration { s.url("register") } else { "" },
+        end_session_endpoint: s.url("sign-out"),
+        device_authorization_endpoint: s.url("device/start"),
         scopes_supported: c.scopes.clone(),
         response_types_supported: ["code"],
         response_modes_supported: ["query"],
@@ -276,7 +312,9 @@ priv fn discovery(s: Site, algs: Vec<str>) -> str {
     })
 }
 
-const GRANT_TYPES: [str; 3] = ["authorization_code", "refresh_token", "client_credentials"]
+const GRANT_TYPES: [str; 4] = ["authorization_code", "refresh_token", "client_credentials", DEVICE]
+/// What a client that registers itself can use.
+const OPEN_GRANTS: [str; 3] = ["authorization_code", "refresh_token", DEVICE]
 const PROMPTS: [str; 4] = ["none", "login", "consent", "select_account"]
 
 // ── Small parts ─────────────────────────────────────────────────────────────────────────────

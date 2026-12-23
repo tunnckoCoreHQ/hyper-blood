@@ -21,3 +21,10 @@ The consent page has a ticket of its own, which is not the one in the address of
 ## Where a token works
 
 An access token with the scope `openid` for an API does not open the userinfo endpoint. Else each API could read the profile of its callers. A client asks for a second token with the issuer as `resource`.
+
+## Clients that nobody checked
+
+MCP clients register themselves, so anybody can own a client with any name and any address. [[pkg/hyper/oauth/provider/register.blood]] marks them, and the mark takes rights away.
+
+- The consent page says that nobody checked the client, and `trusted` never holds.
+- An error that no person has seen stays on a page here. A redirect would let an attacker use the host of the provider to send people to any address.
