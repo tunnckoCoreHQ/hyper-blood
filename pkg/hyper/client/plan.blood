@@ -1,0 +1,417 @@
+/// What every language reads: the spec with its names, argument order and types settled for one [[Style]].
+namespace hyper.client
+
+/// How a language spells its names.
+pub struct Style {
+    types: str = "PascalCase",
+    fields: str = "camelCase",
+    args: str = "camelCase",
+    methods: str = "camelCase",
+    values: str = "PascalCase",
+    /// What the name of a failure ends with.
+    failure: str = "Error",
+    /// The words of the language. A name that is one of them gets a `_`.
+    reserved: str = "",
+    /// The type names that the client itself needs.
+    types_taken: str = "",
+    /// The argument names that a method itself needs.
+    args_taken: str = "",
+    /// The names that every object has.
+    fields_taken: str = "",
+    /// The names of the members of the client and of a group of operations.
+    methods_taken: str = "",
+    /// Whether `id` and `url` are written `ID` and `URL`.
+    initialisms: bool = false,
+}
+
+pub struct Plan {
+    title: str,
+    version: str,
+    description: str,
+    package: str,
+    base_url: str,
+    types: Vec<PlanType>,
+    failures: Vec<PlanFailure>,
+    groups: Vec<PlanGroup>,
+}
+
+/// `read` is whether a reply holds the type, and `written` whether a request does.
+pub struct PlanType { id: str, name: str, doc: str, shape: PlanShape, read: bool, written: bool }
+
+priv enum PlanShape {
+    Object { fields: Vec<PlanField> },
+    Choice { values: Vec<PlanValue> },
+    Union { tag: str, variants: Vec<PlanVariant> },
+}
+
+/// `ty` is never a `Maybe`: `optional` says that the field can be left out.
+priv struct PlanField { id: str, wire: str, ty: hyper.Type, optional: bool, doc: str }
+priv struct PlanValue { id: str, wire: str, doc: str }
+/// `type_id` is the name of the variant where it is a type of its own.
+priv struct PlanVariant { id: str, type_id: str, wire: str, doc: str, fields: Vec<PlanField> }
+
+priv struct PlanFailure { id: str, code: str, message: str, fix: str }
+
+/// The operations of one API.
+priv struct PlanGroup { id: str, type_id: str, name: str, ops: Vec<PlanOp> }
+
+@derive(Copy, Eq)
+priv enum Place { Path, Query, Header, Cookie, Body }
+
+/// `ty` is never a `Maybe`: `optional` says that the argument can be left out.
+priv struct PlanArg { id: str, wire: str, place: Place, ty: hyper.Type, optional: bool, doc: str }
+
+/// `/items/{id}` is the text `/items/` and the argument `id`.
+priv enum Part { Text { text: str }, Arg { id: str, rest: bool } }
+
+/// `args` has the required ones first.
+priv struct PlanOp {
+    id: str,
+    type_id: str,
+    method: str,
+    path: str,
+    parts: Vec<Part>,
+    args: Vec<PlanArg>,
+    body: str,
+    reply: str,
+    reply_ty: hyper.Type,
+    failures: Vec<PlanFailure>,
+    doc: str,
+    deprecated: bool,
+}
+
+priv const COMMON: [(str, str); 6] = [
+    ("validation_failed", "The request does not match the schema."),
+    ("unauthorized", "This needs a known caller."),
+    ("forbidden", "The caller lacks a scope."),
+    ("not_found", "There is nothing at this path."),
+    ("method_not_allowed", "This path has no such method."),
+    ("unsupported_media_type", "The body has another type than the operation reads."),
+]
+
+// ── Names ───────────────────────────────────────────────────────────────────────────────────
+
+/// The names given out in one scope.
+pub struct Names { used: Vec<str> }
+
+pub fn Names.new(taken: str) -> Names { Names { used: hyper.internal.words(taken, " ") } }
+
+/// `name` in `case`: a word that the language can hold, and that nothing else in the scope has.
+pub fn Names.give(mut n: Names, name: str, case: str, style: Style) -> str {
+    let id = spell(name, case, style)
+    if hyper.internal.words(style.reserved, " ").contains(id) { id.push("_") }
+    let made = id.clone()
+    let i: u64 = 2
+    while n.used.contains(made) {
+        made = "$id$i"
+        i += 1
+    }
+    n.used.push(made.clone())
+    made
+}
+
+priv fn spell(name: str, case: str, style: Style) -> str {
+    let id = hyper.internal.apply_case(hyper.internal.safe_name(name), case)
+    if id.is_empty() { id = hyper.internal.apply_case("value", case) }
+    let first = id.byte(0)
+    if first >= '0' && first <= '9' { id = hyper.internal.apply_case("n_$id", case) }
+    if style.initialisms { id = initialisms(id, case) }
+    id
+}
+
+/// `ItemId` as `ItemID`.
+priv fn initialisms(id: str, case: str) -> str {
+    let words = hyper.internal.apply_case(id, "snake_case").split("_")
+    let out: str = ""
+    for i in 0..words.len() {
+        let lower: bool = i == 0 && case == "camelCase"
+        if !lower && ["id", "url", "uri", "http", "api", "json", "ip", "uuid"].any({ x => x == words[i] }) { out.push(std.text.ascii_upper_str(words[i])) }
+        else if lower { out.push(words[i]) }
+        else { out.push(hyper.internal.apply_case(words[i], "PascalCase")) }
+    }
+    out
+}
+
+/// The name of a type in the language.
+pub fn Plan.type_id(p: Plan, name: str) -> str {
+    for t in p.types {
+        if t.name == name { return t.id.clone() }
+    }
+    ""
+}
+
+pub fn Plan.shape_of(p: Plan, name: str) -> Option<PlanShape> {
+    for t in p.types {
+        if t.name == name { return .Some(t.shape.clone()) }
+    }
+    .None
+}
+
+/// Whether a value of `ty` is one string in JSON, so it stands unquoted in a path or a query.
+pub fn Plan.is_text(p: Plan, ty: hyper.Type) -> bool {
+    match ty {
+        .Text => true,
+        .Ref { name } => p.shape_of(name) is .Some(s) && s is .Choice { .. },
+        _ => false,
+    }
+}
+
+// ── Which types a client needs ──────────────────────────────────────────────────────────────
+
+priv fn reach(ty: hyper.Type, defs: hyper.Defs, mut seen: Vec<str>) {
+    match ty {
+        .List { item } => reach(std.Box.get(item), defs, mut seen),
+        .Dict { value } => reach(std.Box.get(value), defs, mut seen),
+        .Maybe { inner } => reach(std.Box.get(inner), defs, mut seen),
+        .Ref { name } => {
+            if seen.contains(name) { return }
+            seen.push(name.clone())
+            let .Some(def) = defs.find(name) else { return }
+            match def.shape {
+                .Object { fields, .. } => for f in fields { reach(f.ty, defs, mut seen) },
+                .Union { variants, .. } => for v in variants { for f in v.fields { reach(f.ty, defs, mut seen) } },
+                .Choice { .. } => (),
+                .Alias { ty: other } => reach(other, defs, mut seen),
+            }
+        },
+        _ => (),
+    }
+}
+
+/// `ty` without a `Maybe` around it, and with each alias replaced by what it names.
+priv fn settle(ty: hyper.Type, defs: hyper.Defs) -> hyper.Type {
+    match ty {
+        .Maybe { inner } => settle(std.Box.get(inner), defs),
+        _ => inside(ty, defs),
+    }
+}
+
+priv fn inside(ty: hyper.Type, defs: hyper.Defs) -> hyper.Type {
+    match ty {
+        .List { item } => .List { item: Box.new(inside(std.Box.get(item), defs)) },
+        .Dict { value } => .Dict { value: Box.new(inside(std.Box.get(value), defs)) },
+        .Maybe { inner } => .Maybe { inner: Box.new(settle(std.Box.get(inner), defs)) },
+        .Ref { name } => match defs.find(name) {
+            .Some(d) => match d.shape { .Alias { ty: other } => inside(other, defs), _ => ty.clone() },
+            .None => .Any,
+        },
+        _ => ty.clone(),
+    }
+}
+
+// ── Documentation ───────────────────────────────────────────────────────────────────────────
+
+/// `doc`, then the rules and the default as sentences.
+priv fn describe(doc: str, r: hyper.Rules, ty: hyper.Type, default_json: str) -> str {
+    let out: Vec<str> = []
+    if !doc.trim().is_empty() { out.push(doc.trim().clone()) }
+    let unit: str = match ty { .Text => "character", .List { .. } => "item", _ => "key" }
+    if r.min is .Some(v) { out.push("At least $v.") }
+    if r.max is .Some(v) { out.push("At most $v.") }
+    if r.min_len is .Some(v) { out.push("At least ${counted(v, unit)}.") }
+    if r.max_len is .Some(v) { out.push("At most ${counted(v, unit)}.") }
+    if !r.format.is_empty() { out.push("Format: ${r.format}.") }
+    if !r.pattern.is_empty() { out.push("Pattern: ${r.pattern}") }
+    if !default_json.is_empty() { out.push("The server uses $default_json when it is left out.") }
+    std.text.join(out, "\n")
+}
+
+priv fn counted(n: u64, unit: str) -> str { if n == 1 { "1 $unit" } else { "$n ${unit}s" } }
+
+priv fn op_doc(e: hyper.Endpoint) -> str {
+    let out: Vec<str> = []
+    out.push(if e.summary.is_empty() { "${std.text.ascii_upper_str(e.method.name())} ${e.path}" } else { e.summary.clone() })
+    if !e.description.is_empty() { out.push(e.description.clone()) }
+    if e.scopes.len() > 0 { out.push("Needs a caller with: ${std.text.join(e.scopes, ", ")}.") }
+    else if e.auth { out.push("Needs a known caller.") }
+    std.text.join(out, "\n\n")
+}
+
+// ── The plan ────────────────────────────────────────────────────────────────────────────────
+
+priv fn plan_fields(fields: Vec<hyper.Field>, defs: hyper.Defs, style: Style, taken: str) -> Vec<PlanField> {
+    let names = Names.new(style.fields_taken)
+    if !taken.is_empty() { names.used.push(taken.clone()) }
+    let out: Vec<PlanField> = []
+    for f in fields {
+        out.push(PlanField {
+            id: names.give(f.name, style.fields, style), wire: f.name.clone(), ty: settle(f.ty, defs),
+            optional: !f.required || f.ty is .Maybe { .. }, doc: describe(f.doc, f.rules, settle(f.ty, defs), f.default_json),
+        })
+    }
+    out
+}
+
+priv fn plan_parts(path: str, args: Vec<PlanArg>) -> Vec<Part> {
+    let out: Vec<Part> = []
+    let text: str = ""
+    let rest: str = path.clone()
+    loop {
+        let open: u64 = rest.find("{") ?? rest.len()
+        let star: u64 = rest.find("/*") ?? rest.len()
+        if open >= rest.len() && star >= rest.len() { break }
+        let wild: bool = star < open
+        let from: u64 = if wild { star + 2 } else { open + 1 }
+        let to: u64 = if wild { rest.len() } else { rest.find_from("}", open) ?? rest.len() }
+        text.push(rest[0..if wild { star + 1 } else { open }])
+        let name = rest[from..to].clone()
+        out.push(.Text { text: text.clone() })
+        text = ""
+        for a in args {
+            if a.place is .Path && a.wire == name { out.push(.Arg { id: a.id.clone(), rest: wild }) }
+        }
+        rest = if to < rest.len() { rest[to + 1..].clone() } else { "" }
+    }
+    text.push(rest)
+    if !text.is_empty() { out.push(.Text { text }) }
+    out
+}
+
+priv fn plan_op(e: hyper.Endpoint, spec: hyper.Spec, style: Style, mut names: Names, mut types: Names, failures: Vec<PlanFailure>) -> PlanOp {
+    let ids = Names.new(style.args_taken)
+    let need: Vec<PlanArg> = []
+    let may: Vec<PlanArg> = []
+    for p in e.params {
+        let place: Place = match p.at { .Path => .Path, .Query => .Query, .Header => .Header, .Cookie => .Cookie }
+        let ty = settle(p.ty, spec.defs)
+        // A capture in the path has the name of the parameter in Blood.
+        let wire = if place is .Path { p.name.clone() } else { p.wire.clone() }
+        let arg = PlanArg { id: ids.give(p.name, style.args, style), wire, place, ty: ty.clone(), optional: !p.required, doc: describe(p.doc, p.rules, ty, p.default_json) }
+        if p.required { need.push(arg) } else { may.push(arg) }
+    }
+    if !e.body.media.is_empty() {
+        need.push(PlanArg {
+            id: ids.give("body", style.args, style), wire: "body", place: .Body, ty: inside(e.body.ty, spec.defs), optional: false, doc: "",
+        })
+    }
+    for a in may { need.push(a.clone()) }
+
+    let own: Vec<PlanFailure> = []
+    for f in e.failures {
+        for known in failures {
+            if known.code == f.code && !own.any({ x => x.code == f.code }) {
+                own.push(PlanFailure { message: f.message.clone(), fix: f.fix.clone(), ..known.clone() })
+            }
+        }
+    }
+    let id = names.give(e.name, style.methods, style)
+    // The answer to HEAD has no body, so only a whole response is left of it.
+    let empty: bool = e.method is .Head && e.reply.media != "*/*"
+    PlanOp {
+        type_id: types.give("${e.api}_${e.name}_options", style.types, style),
+        method: std.text.ascii_upper_str(e.method.name()), path: e.path.clone(), parts: plan_parts(e.path, need), args: need,
+        body: e.body.media.clone(), reply: if empty { "" } else { e.reply.media.clone() }, reply_ty: if empty { .Nothing } else { inside(e.reply.ty, spec.defs) },
+        failures: own, doc: op_doc(e), deprecated: e.deprecated, id,
+    }
+}
+
+priv fn plan(spec: hyper.Spec, options: Options, style: Style) -> Plan {
+    let shown: Vec<hyper.Endpoint> = [e.clone() for e in spec.endpoints if !e.hidden]
+    let names = Names.new(style.types_taken)
+
+    let written: Vec<str> = []
+    let read: Vec<str> = []
+    for e in shown {
+        for p in e.params { reach(p.ty, spec.defs, mut written) }
+        reach(e.body.ty, spec.defs, mut written)
+        reach(e.reply.ty, spec.defs, mut read)
+    }
+    let types: Vec<PlanType> = []
+    for d in spec.defs.items {
+        if !(read.contains(d.name) || written.contains(d.name)) || d.shape is .Alias { .. } { continue }
+        let id = names.give(d.name, style.types, style)
+        let shape: PlanShape = match d.shape {
+            .Object { fields, .. } => .Object { fields: plan_fields(fields, spec.defs, style, "") },
+            .Choice { variants } => {
+                let ids = Names.new("")
+                .Choice { values: [PlanValue { id: ids.give(v.name, style.values, style), wire: v.name.clone(), doc: v.doc.trim().clone() } for v in variants] }
+            },
+            .Union { tag, variants } => {
+                let ids = Names.new("")
+                let out: Vec<PlanVariant> = []
+                for v in variants {
+                    out.push(PlanVariant {
+                        id: ids.give(v.name, style.values, style), type_id: names.give("${d.name}_${v.name}", style.types, style),
+                        wire: v.name.clone(), doc: v.doc.trim().clone(), fields: plan_fields(v.fields, spec.defs, style, tag),
+                    })
+                }
+                .Union { tag: tag.clone(), variants: out }
+            },
+            .Alias { .. } => continue,
+        }
+        types.push(PlanType { id, name: d.name.clone(), doc: d.doc.trim().clone(), shape, read: read.contains(d.name), written: written.contains(d.name) })
+    }
+
+    let failures: Vec<PlanFailure> = []
+    for e in shown {
+        for f in e.failures {
+            if failures.any({ x => x.code == f.code }) { continue }
+            failures.push(PlanFailure { id: names.give("${f.code}_${style.failure}", style.types, style), code: f.code.clone(), message: f.message.clone(), fix: f.fix.clone() })
+        }
+    }
+    for (code, message) in COMMON {
+        if failures.any({ x => x.code == code }) { continue }
+        failures.push(PlanFailure { id: names.give("${code}_${style.failure}", style.types, style), code: code.clone(), message: message.clone(), fix: "" })
+    }
+
+    let groups: Vec<PlanGroup> = []
+    let group_ids = Names.new(style.methods_taken)
+    for e in shown {
+        if groups.any({ g => g.name == e.api }) { continue }
+        let type_id = names.give("${e.api}_api", style.types, style)
+        let ids = Names.new(style.methods_taken)
+        let ops: Vec<PlanOp> = []
+        for x in shown {
+            if x.api == e.api { ops.push(plan_op(x, spec, style, mut ids, mut names, failures)) }
+        }
+        groups.push(PlanGroup { id: group_ids.give(e.api, style.fields, style), type_id, name: e.api.clone(), ops })
+    }
+
+    let given = if options.package.is_empty() { spec.title.clone() } else { options.package.clone() }
+    Plan {
+        title: if spec.title.is_empty() { "API" } else { spec.title.clone() }, version: spec.version.clone(), description: spec.description.clone(),
+        package: spell(given, "snake_case", Style {}), base_url: options.base_url.clone(), types, failures, groups,
+    }
+}
+
+// ── Writing code ────────────────────────────────────────────────────────────────────────────
+
+/// Source text that grows line by line.
+pub struct Code { text: str = "", depth: u64 = 0, unit: str = "    " }
+
+pub fn Code.line(mut c: Code, line: str) {
+    if !line.is_empty() {
+        for _ in 0..c.depth { c.text.push(c.unit) }
+        c.text.push(line)
+    }
+    c.text.push("\n")
+}
+pub fn Code.open(mut c: Code, line: str) { c.line(line); c.depth += 1 }
+pub fn Code.close(mut c: Code, line: str) { c.depth -= 1; c.line(line) }
+/// Text that is already indented, such as the runtime part of a client.
+pub fn Code.block(mut c: Code, text: str) { c.text.push(text) }
+/// `text` with `start` before the first line and `next` before the others.
+pub fn Code.lines(mut c: Code, start: str, next: str, text: str) {
+    let first: bool = true
+    for l in text.lines() {
+        c.line("${if first { start } else { next }}$l".trim_end())
+        first = false
+    }
+}
+
+/// A `/** */` comment, which also ends in one line.
+pub fn Code.doc(mut c: Code, text: str) {
+    if text.trim().is_empty() { return }
+    let safe = text.replace("*/", "*\\/")
+    if safe.contains("\n") {
+        c.line("/**")
+        c.lines(" * ", " * ", safe)
+        c.line(" */")
+    } else { c.line("/** $safe */") }
+}
+
+/// The head of a generated file, without the comment marks.
+pub fn Plan.banner(p: Plan) -> str { "The client of ${p.title} ${p.version}. Generated by hyper.client, do not edit." }
+
+/// `text` as a string literal that C, JSON and most languages read the same.
+priv fn lit(text: str) -> str { std.json.encode(text) }

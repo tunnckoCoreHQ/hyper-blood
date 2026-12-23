@@ -1,0 +1,269 @@
+/// An API that uses every feature of the spec, for the clients in every language.
+namespace clients
+
+/// How big an item is.
+@derive(hyper.Schema, Eq, Show, Copy)
+@hyper.Schema(rename_all: "kebab-case")
+pub enum Size {
+    /// Fits in a pocket.
+    Small,
+    ExtraLarge,
+}
+
+type Limit = u32 where 1 <= self && self <= 100
+
+/// How an item is paid. The key `type` says which one it is.
+@derive(hyper.Schema, Eq, Show)
+@hyper.Schema(tag: "type")
+pub enum Payment {
+    /// A card, and not its */ code.
+    Card { number: str, @hyper.Schema(min: 1, max: 12) month: u8 },
+    Transfer { iban: str, note: Option<str> },
+    Cash,
+}
+
+/// What happened to an item.
+@derive(hyper.Schema, Eq, Show)
+pub enum Event {
+    Created { id: u64 },
+    Moved { @hyper.Schema(rename: "from") origin: str, @hyper.Schema(rename: "to") target: str },
+    Deleted,
+}
+
+/// An item of the shop, with "quotes", a \ and a $dollar in its text.
+@derive(hyper.Schema, Eq)
+@hyper.Schema(rename_all: "camelCase")
+pub struct Item {
+    /// Any number of 64 bits.
+    pub id: u64,
+    @hyper.Schema(min_len: 1, max_len: 80) pub name: str,
+    pub price: f64,
+    pub size: Size,
+    /// Below zero when it is owed.
+    pub in_stock: i64,
+    /// A word that most languages reserve.
+    pub class: Option<str>,
+    pub on_sale: bool = false,
+    @hyper.Schema(min: 0, max: 5) pub stars: u8 = 3,
+    pub tags: Vec<str> = [],
+    pub payment: Option<Payment>,
+    pub events: Vec<Event>,
+    /// The items inside this one.
+    pub parts: Vec<Item>,
+    pub counts: Map<str, u64>,
+    pub notes: Vec<Option<str>>,
+    /// Any JSON.
+    pub extra: std.json.Value,
+}
+
+@derive(hyper.Schema, Eq, Show)
+pub struct Search {
+    @hyper.Schema(min_len: 1) pub q: str,
+    @hyper.Schema(min: 1, max: 50) pub limit: u32 = 20,
+    pub after: Option<u64>,
+    pub exact: Option<bool>,
+    pub sizes: Vec<Size> = [],
+}
+
+@derive(hyper.Schema, Eq, Show)
+pub struct Login {
+    pub user: str,
+    pub password: str,
+    pub remember: bool = false,
+}
+
+/// Who called, and how the server knew.
+@derive(hyper.Schema, Eq, Show)
+pub struct Caller { pub name: str, pub scheme: str }
+
+@derive(hyper.Schema, Eq, Show)
+pub struct Hidden { pub secret: str }
+
+@derive(hyper.Failure)
+pub enum ItemError {
+    /// There is no item with this id.
+    @hyper.Failure(status: 404) ItemMissing { id: u64 },
+    /// The name is taken.
+    @hyper.Failure(status: 409, code: "name_taken", fix: "Choose another name.") Taken,
+}
+
+/// The shop is closed.
+@derive(hyper.Failure)
+@hyper.Failure(status: 503)
+pub struct ShopClosed { why: str }
+
+@derive(hyper.Api)
+@hyper.api(prefix: "/v1", title: "Shop", version: "1.2.3", description: "A shop that sells everything.", tags: "shop")
+pub service Items {
+    /// One item.
+    ///
+    /// With its price.
+    @hyper.get(path: "/items/{id}")
+    @hyper.docs(id: "The id of the item.")
+    fn get(id: u64) -> Item fails { ItemError, ShopClosed }
+
+    /// What the server read from the query, the header and the cookie.
+    @hyper.get(path: "/items")
+    @hyper.query_params(tags: "tag")
+    @hyper.headers(tenant: "X-Tenant")
+    @hyper.cookies(sid)
+    fn list(limit: Option<Limit>, size: Option<Size>, tags: Vec<str>, tenant: str, sid: Option<str>) -> Vec<str>
+
+    /// The same search back.
+    @hyper.get(path: "/search")
+    @hyper.query_struct(search)
+    fn search(search: Search) -> Search
+
+    /// The same item back.
+    @hyper.post(path: "/items", status: 201, scopes: "items:write")
+    fn add(item: Item) -> Item fails { ItemError }
+
+    @hyper.patch(path: "/items/{id}")
+    fn rename(id: u64, name: str) -> str fails { ItemError }
+
+    @hyper.delete(path: "/items/{id}")
+    fn delete(id: u64) fails { ItemError }
+
+    /// How many items have this size.
+    @hyper.get(path: "/sizes/{size}/count")
+    fn count(size: Size) -> u64
+
+    /// How often each event is in the list.
+    @hyper.post(path: "/events")
+    fn events(events: Vec<Event>) -> Map<str, u64>
+
+    /// The name, or nothing.
+    @hyper.get(path: "/nickname")
+    fn nickname(of: str) -> Option<str>
+
+    /// Any JSON back.
+    @hyper.post(path: "/echo")
+    fn echo(value: std.json.Value) -> std.json.Value
+}
+
+@derive(hyper.Api)
+pub service Files {
+    /// The path of the file.
+    @hyper.get(path: "/files/*path")
+    fn read(path: str) -> http.With<str>
+
+    /// The same bytes back.
+    @hyper.put(path: "/raw")
+    @hyper.raw_body(data)
+    fn upload(data: Vec<u8>) -> Vec<u8>
+
+    /// A whole response.
+    @hyper.get(path: "/export")
+    fn export() -> http.Response
+
+    /// A redirect to another host, which a client must not follow.
+    @hyper.get(path: "/moved")
+    fn moved() -> http.Response
+}
+
+@derive(hyper.Api)
+pub service Access {
+    @hyper.post(path: "/login")
+    @hyper.form(login)
+    fn login(login: Login) -> str
+
+    /// Who calls.
+    @hyper.get(path: "/me", auth: true)
+    fn me(who: hyper.Principal) -> Caller
+
+    @hyper.get(path: "/old", deprecated: true)
+    fn old() -> str
+
+    @hyper.get(path: "/hidden", hidden: true)
+    fn hidden() -> Hidden
+
+    /// An answer that takes longer than the caller waits.
+    @hyper.get(path: "/slow")
+    fn slow() -> str
+}
+
+pub layer ItemsLive: Items {
+    fn get(id: u64) -> Item fails { ItemError, ShopClosed } {
+        if id == 0 { fail ItemError.ItemMissing { id } }
+        if id == 1 { fail ShopClosed { why: "a secret reason" } }
+        Item {
+            id, name: "Lamp é", price: 9.5, size: .ExtraLarge, in_stock: std.i64.MIN, class: .Some("a"), payment: .Some(.Cash), events: [.Deleted], parts: [],
+            counts: Map.new(), notes: [.None, .Some("x")], extra: .Null,
+        }
+    }
+    fn list(limit: Option<Limit>, size: Option<Size>, tags: Vec<str>, tenant: str, sid: Option<str>) -> Vec<str> {
+        let most: u32 = match limit { .Some(l) => l + 0, .None => 0 }
+        let big: str = match size { .Some(s) => if s is .Small { "small" } else { "extra-large" }, .None => "-" }
+        ["$most", big, std.text.join(tags, "+"), tenant.clone(), (sid ?? "-").clone()]
+    }
+    fn search(search: Search) -> Search { search.clone() }
+    fn add(item: Item) -> Item fails { ItemError } {
+        if item.name == "taken" { fail .Taken }
+        item.clone()
+    }
+    fn rename(id: u64, name: str) -> str fails { ItemError } {
+        if id == 0 { fail .ItemMissing { id } }
+        "$id is $name"
+    }
+    fn delete(id: u64) fails { ItemError } {
+        if id == 0 { fail .ItemMissing { id } }
+    }
+    fn count(size: Size) -> u64 { if size is .Small { 1 } else { std.u64.MAX } }
+    fn events(events: Vec<Event>) -> Map<str, u64> {
+        let out: Map<str, u64> = Map.new()
+        for e in events {
+            let name: str = match e { .Created { .. } => "created", .Moved { origin, target } => "$origin>$target", .Deleted => "deleted" }
+            let seen = out.lookup(name) ?? 0
+            out.insert(name, seen + 1)
+        }
+        out
+    }
+    fn nickname(of: str) -> Option<str> { if of == "nobody" { .None } else { .Some("little $of") } }
+    fn echo(value: std.json.Value) -> std.json.Value { value.clone() }
+}
+
+pub layer FilesLive: Files {
+    fn read(path: str) -> http.With<str> { http.With.ok("file $path").with_header("X-Kind", "text") }
+    fn upload(data: Vec<u8>) -> Vec<u8> { data.clone() }
+    fn export() -> http.Response { http.Response.text(200, "id,name\n").with_header("X-Rows", "1") }
+    fn moved() -> http.Response { http.Response.text(302, "").with_header("Location", "http://127.0.0.1:1/stolen") }
+}
+
+pub layer AccessLive: Access needs { std.sys.Clock } {
+    fn login(login: Login) -> str { "${login.user}:${login.password}:${login.remember}" }
+    fn me(who: hyper.Principal) -> Caller { Caller { name: who.subject.clone(), scheme: who.scheme.clone() } }
+    fn old() -> str { "old" }
+    fn hidden() -> Hidden { Hidden { secret: "x" } }
+    fn slow() -> str {
+        std.sys.Clock.sleep(std.time.millis(1500))
+        "slow"
+    }
+}
+
+/// Knows the caller `ada` by each kind of credentials.
+pub layer ShopAuth: hyper.App needs { hyper.App } {
+    fn spec() -> hyper.Spec { hyper.App.spec() }
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { hyper.App.routes(mut b)? }
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        let sent = c.header("Authorization") ?? ""
+        let cookies = c.header("Cookie") ?? ""
+        let scheme: str = if sent == "Bearer s3cret" { "bearer" }
+            else if sent == "Basic YWRhOnDDpHNz" { "basic" }
+            else if c.header("X-API-Key") == .Some("s3cret") { "api_key" }
+            else if cookies.contains("session=s3cret") { "cookie" }
+            else { "" }
+        // Only the bearer token may write.
+        let scopes: Vec<str> = if scheme == "bearer" { ["items:write"] } else { [] }
+        if !scheme.is_empty() { c.principal = .Some(hyper.Principal { subject: "ada", scopes, scheme }) }
+        hyper.App.handle(mut c)
+    }
+}
+
+/// A second API of the same app.
+@derive(hyper.Api)
+pub service Health {
+    @hyper.get(path: "/health")
+    fn health() -> str
+}
+
+pub layer HealthLive: Health { fn health() -> str { "ok" } }

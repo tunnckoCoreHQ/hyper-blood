@@ -24,6 +24,8 @@
     {
       packages.x86_64-linux.default = blood;
       devShells.x86_64-linux.default = pkgs.mkShell {
+        # Blood would pick the bare Clang, which does not find libgcc on NixOS.
+        BLOOD_CC = "${pkgs.clang}/bin/clang";
         packages = [ blood pkgs.clang pkgs.lld pkgs.git pkgs.curl ];
       };
     };
