@@ -79,7 +79,18 @@ pub fn serve(port: u16) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll } 
 
 /// Answers one request in memory, through every plugin.
 pub fn call(method: http.Method, target: str, headers: str = "", body: str = "") -> http.Response needs { App } {
-    provide { Http } { http.call(method, target, headers, body) }
+    provide { Http } {
+        if ap_bad_target(method, target) { return http.Response.status(400) }
+        http.call(method, target, headers, body)
+    }
+}
+
+/// Whether the server refuses `target` before the app sees it, such as `/a/../b`. `http.call` does not ask.
+priv fn ap_bad_target(method: http.Method, target: str) -> bool needs { http.App } {
+    // `http.call` answers with the conflict when the routes do not compile.
+    let .Ok(router) = (try http.compile_app()) else { return false }
+    let spans: [http.ParamSpan; 16] = [http.ParamSpan { off: 0, len: 0 }; 16]
+    router.match_target_bytes(method, target, mut spans) is .BadTarget
 }
 
 /// The id of route `index` of the owner `path`, the same in every build. Owners share the id

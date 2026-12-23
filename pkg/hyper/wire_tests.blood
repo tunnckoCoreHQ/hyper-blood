@@ -1,0 +1,99 @@
+/// Bytes from the wire through the parser, the router, the plugins and the dispatcher, without a socket.
+namespace hyper
+
+/// What a connection writes back for `bytes`, given in two parts that split at `cut`.
+fn wire(router: http.Router, bytes: [u8], cut: u64) -> str needs { http.App } {
+    let config = http.Config { max_body: 4096 }
+    let now = http.Now { ms: 10, date: [32; 37] }
+    let c = http.Conn.open(config, 10)
+    let at = std.num.min(cut, bytes.len())
+    c.rx.push_bytes(bytes[..at])
+    http.received_service(mut c, router, config, now)
+    c.rx.push_bytes(bytes[at..])
+    http.received_service(mut c, router, config, now)
+    std.text.from_utf8_lossy(c.tx.view_of())
+}
+
+fn status_of(answer: str) -> u64 { if answer.len() < 12 { 0 } else { std.num.parse_u64(answer[9..12]) ?? 0 } }
+
+priv const METHODS: [str; 9] = ["GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS", "PATCH", "QUERY", "BREW"]
+priv const PIECES: [str; 33] = [
+    "/v1/items", "/v1/items/", "/v1/pages", "/v1/login", "/v1/raw", "/v1/files/", "/v1/ctx", "7", "18446744073709551616", "-1", "1e3", "..", "%2e%2e", "%00", "%zz", "%", "/", "//",
+    "?limit=5", "&limit=", "&tag=a", "&sort=desc", "?_method=X", "=", "&", "#", "*", "{id}", "é", "%c3%28", "+", "?", "http://h/v1/ctx",
+]
+priv const HEADS: [str; 17] = [
+    "X-Tenant: a", "X-User: ada\r\nX-Scopes: items:write", "X-Tenant: a", "X-Tenant: b", "Cookie: sid=s; sid=t; =", "Cookie: \t;;", "Content-Type: application/json", "content-type: application/x-www-form-urlencoded; charset=x", "X-User: ada",
+    "X-Scopes: items:write", "Accept: ;q=,*/*;q=9", "X-Forwarded-For: ,,,", "Transfer-Encoding: chunked", "Expect: 100-continue", "Connection: upgrade, close", "X-HTTP-Method: PUT", "Content-Length: 3",
+]
+priv const BODIES: [str; 19] = ["{", "}", "[", "]", "\"id\":", "\"name\":", "\"sort\":", "1", "-1", "1e999", "\"x\"", "\"\\ud800\"", "null", ",", "\"asc\"", "limit=9&tag=%", "3\r\n", "0\r\n\r\n", "\u{1f600}"]
+
+priv fn drawn(mut t: std.Tape, list: [str], most: u64, by: str) -> str {
+    let parts: Vec<str> = []
+    for _ in 0..t.pick(most + 1) { parts.push(list[t.pick(list.len())].clone()) }
+    std.text.join(parts, by)
+}
+
+/// Requests that some operation takes. Half of the drawn ones start from one of these.
+priv const GOOD: [(str, str, str); 7] = [
+    ("GET /v1/items/7", "", ""), ("GET /v1/items?limit=5&tag=a", "X-Tenant: a", ""), ("GET /v1/pages?limit=3", "", ""), ("PUT /v1/raw", "", "abc"), ("GET /v1/files/a/b", "", ""),
+    ("POST /v1/items", "Content-Type: application/json\r\nX-User: ada\r\nX-Scopes: items:write", "{\"id\":1,\"name\":\"milk\"}"), ("POST /v1/login", "Content-Type: application/x-www-form-urlencoded", "limit=9&tag=a"),
+]
+
+priv fn request(mut t: std.Tape) -> std.bytes.Bytes {
+    let body = drawn(mut t, BODIES, 8, "")
+    let heads = drawn(mut t, HEADS, 3, "\r\n")
+    let first = "${METHODS[t.pick(9)]} ${drawn(mut t, PIECES, 4, "")}"
+    if t.pick(2) == 0 {
+        let (line, head, good) = GOOD[t.pick(7)]
+        first = line.clone()
+        heads = head.clone()
+        if t.pick(2) == 0 { first.push(drawn(mut t, PIECES, 2, "")) } else if t.pick(2) == 0 { body = good.concat(body) } else { body = good.clone() }
+    }
+
+    let out = std.bytes.Bytes.new()
+    out.push_str("$first HTTP/1.1\r\nHost: a.test\r\n")
+    if t.pick(10) > 0 { out.push_str("Content-Length: ${body.len()}\r\n") }
+    if !heads.is_empty() { out.push_str("$heads\r\n") }
+    out.push_str("\r\n$body")
+    for _ in 0..(if t.pick(3) == 0 { t.pick(4) } else { 0 }) {
+        let at = t.pick(out.len())
+        let one = out.slice_mut(at, at + 1)
+        one[0] = t.pick(256).to_u8()
+    }
+    out
+}
+
+test "no bytes from the wire stop the server or get a 500" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let seen: Vec<u64> = []
+    provide { ShopLive, Shop.App, FakeAuth, Http } {
+        let router = http.compile_app()?
+        for _ in 0..600 {
+            let bytes = request(mut t)
+            let answer = wire(router, bytes, t.pick(bytes.len() + 1))
+            let status = status_of(answer)
+            if !seen.contains(status) { seen.push(status) }
+            // 501 is the server's answer to CONNECT and to an unknown transfer coding, 505 to a wrong version, and 503 is a failure of this API.
+            assert status < 500 || status == 501 || status == 503 || status == 505
+            assert !answer.contains("SELECT")
+        }
+    }
+    // The requests are not all refused at the door.
+    for status in [200u64, 400, 404] { assert seen.contains(status) }
+}
+
+test "a request in memory gets the answer that the wire gets" {
+    provide { ShopLive, Shop.App, FakeAuth, Http } {
+        let router = http.compile_app()?
+        for target in ["/v1/items/7", "/v1/items/0", "/v1/items/x", "/v1/items/7/", "/v1/items", "/v1/items?limit=5&tag=a", "/v1/pages?limit=51", "/v1/files/a%2Fb/c", "/v1/ctx?_method=x", "/nope", "/v1//ctx", "/v1/files/../ctx"] {
+            for method in [http.Method.Get, .Delete, .Options, .Post] {
+                let one = call(method, target, "X-Tenant: a\r\n")
+                let two = wire(router, std.bytes.of_str("${METHODS[match method { .Get => 0, .Delete => 3, .Options => 5, _ => 1 }]} $target HTTP/1.1\r\nHost: localhost\r\nX-Tenant: a\r\n\r\n"), 0)
+                assert status_of(two) == one.status.to_u64()
+                assert two.ends_with("\r\n\r\n".concat(body_of(one)))
+                // The server refuses a bad target before the app, so that answer has no safe headers.
+                assert two.contains("X-Content-Type-Options: nosniff\r\n") || (one.status == 400 && one.headers.is_empty())
+            }
+        }
+    }
+}
