@@ -14,7 +14,7 @@ pub struct NewUser { pub name: str, pub role: str }
 pub struct Added { pub ok: bool, pub name: str, pub role: str }
 
 @derive(hyper.Api)
-pub service Bench {
+pub shareable service Bench {
     @hyper.get(path: "/plaintext")
     fn plaintext() -> str
 

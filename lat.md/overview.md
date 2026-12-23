@@ -11,6 +11,7 @@ The folder `site` builds the landing page and the docs from `docs`. The other pa
 | `pkg/hyper` | The library. The core at the top level, and one folder for each plugin and output. |
 | `pkg/hyper_otel` | Traces and metrics, in a package of its own so that an app without them does not fetch OpenTelemetry. |
 | `examples` | Small apps that run, with their tests. |
+| `bench` | The benchmark against Hyper. Its numbers are in [[docs/guide/benchmarks.md]]. |
 | `docs` | The documents for users and their agents. |
 | `site` | The site, which publishes `docs` under `/docs`. |
 

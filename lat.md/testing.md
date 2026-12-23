@@ -20,3 +20,11 @@ It makes input from the description, and the server reads it with the codec and 
 ## Assertions return nothing
 
 Each `expect_` returns nothing, so a test with many checks names the reply. A check that lends the reply for the next one cannot be the last line of a `provide` block, because Blood takes that line as the value of the block.
+
+## The benchmark
+
+The script `bench/run.ts` measures over sockets, and `bench/in_memory.blood` measures one request without them. Both are needed, because the kernel hides the cost of `hyper` in a small request.
+
+- The load is the unchanged load process of Hyper, so the numbers compare with the ones that Hyper publishes.
+- The load and the servers share the CPUs. So the CPU time of the servers for one request says more than the requests per second when two rows are close.
+- All servers are modes of one program, because Blood takes only the `entry` of a package as a program root.

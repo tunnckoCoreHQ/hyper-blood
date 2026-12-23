@@ -64,6 +64,7 @@ const ROWS: readonly Row[] = [
   { id: "hyper-safe", name: "Hyper, safe headers", command: () => [join(out, "hyper-default")] },
   { id: "blood", name: "hyper-blood", command: (port) => [join(out, "servers"), "hyper", String(port)] },
   { id: "blood-safe", name: "hyper-blood, safe headers", command: (port) => [join(out, "servers"), "hyper-safe", String(port)] },
+  { id: "run", name: "hyper-blood, hyper.run", command: (port) => [join(out, "servers"), "run", String(port)] },
   { id: "http", name: "pkg/http alone", command: (port) => [join(out, "servers"), "http", String(port)] },
 ]
 const rows = flags.rows ? ROWS.filter((r) => flags.rows.split(",").includes(r.id)) : ROWS

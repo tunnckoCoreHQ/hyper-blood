@@ -10,7 +10,7 @@ This is the benchmark of Hyper itself, run on one laptop against Hyper, `hyper-b
 - **Pipelined plaintext:** `hyper-blood` answers about 8 times as many requests as Hyper.
 - **One request at a time:** the difference to Hyper is small, 2% to 17%. The kernel takes most of the time of such a small request.
 - **Memory:** 7 servers of `hyper-blood` use 25 MB together, and 7 servers of Hyper use 217 MB.
-- **Where `hyper-blood` loses:** `pkg/http` alone is faster on every route.
+- **Where `hyper-blood` loses:** `pkg/http` alone is faster on every route. And `hyper.run`, which hands each operation to another thread, is slower than Hyper for operations this small.
 
 ## Requests per second
 
@@ -82,12 +82,25 @@ One request that is parsed, routed and answered in memory, without a socket. The
 
 The rows do not do the same work. `hyper-blood` also looks for headers that override the method. Hyper does that only with its safe headers. On `POST`, `hyper-blood` checks the media type and the fields of the body, and the route of Hyper takes any JSON.
 
+## hyper.run
+
+`hyper.run` runs the operations on 8 threads, so a slow one does not hold up the others. A fast one pays for that, because each request goes to another thread and back. These numbers come from one short round of 2 seconds:
+
+| Route | `hyper.serve` | `hyper.run` |
+| --- | ---: | ---: |
+| `GET /plaintext`, 16 at once | 3396k | 137k |
+| `GET /json` | 277k | 86k |
+| `GET /users/42?name=ada` | 264k | 96k |
+| `POST /users` | 263k | 96k |
+
+With `workers: 0`, `hyper.run` answers on one thread like `hyper.serve`.
+
 ## How it was measured
 
 - **Machine:** AMD Ryzen 5 5625U, 6 cores and 12 threads, 13 GB of memory, Linux 6.18.33. Servers and load share it.
 - **Versions:** Hyper `dd71a38` compiled by Bun 1.5.0, Blood 0.0.19, `hyper-blood` `e9e78e5`.
 - **Load:** 7 server processes with one thread each, 5 load processes and 255 connections, for 3 seconds after 1 second of warm-up. The load comes from Hyper's own script.
-- **Server:** `hyper.serve`, which answers on one thread. `hyper.run` was not measured.
+- **Server:** `hyper.serve`, which answers on one thread.
 - **Noise:** other programs were also working on the laptop. Each server started only when they used less than 8% of the CPUs, but some rounds still got slower on the way. That is where the low ends of three ranges come from.
 
 Repeat it with a checkout of Hyper and the version of Bun that Hyper wants:
