@@ -129,7 +129,8 @@ pub layer PeerNet: std.sys.Net needs { std.sys.Net, PeerSlot } {
 pub layer PeerApp: App needs { App, PeerSlot, std.os.Libc } {
     fn handle(mut c: Ctx) -> http.Response {
         let raw = PeerSlot.current()
-        if raw >= 0 {
+        // A TLS connection can answer from bytes that it already holds, so the noted socket may be another one.
+        if raw >= 0 && !c.tls {
             let fd = std.os.from_raw(raw)
             if (try std.os.peer_addr(fd)) is .Ok(bits) { c.peer = "${std.sys.Ipv4Addr.from_bits(bits)}" }
             let _ = std.os.into_raw(move fd)
@@ -144,6 +145,6 @@ pub layer PeerApp: App needs { App, PeerSlot, std.os.Libc } {
 ///
 ///     provide { std.sys.Host, std.os.Libc, TodosInMemory, Todos.App, hyper.SocketPeers } { hyper.serve(8080)? }
 ///
-/// It knows IPv4 addresses. A server that speaks TLS itself can answer from bytes that it already
-/// holds, so there it can name the wrong caller: put TLS in a proxy and use [[TrustedProxies]].
+/// It knows IPv4 addresses, and none on a server that speaks TLS itself: put TLS in a proxy and use
+/// [[TrustedProxies]].
 pub bundle SocketPeers = { PeerSlot.Live, PeerNet, PeerApp }

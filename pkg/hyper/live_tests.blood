@@ -1,0 +1,52 @@
+namespace hyper
+
+@derive(Api)
+service News {
+    @hyper.get(path: "/news", stream: true) fn news(mut c: Ctx) -> http.Response
+    @hyper.get(path: "/count", stream: true) fn count(mut c: Ctx, to: u64) -> http.Response
+    @hyper.get(path: "/full", stream: true) fn full(mut c: Ctx) -> http.Response
+}
+layer NewsLive: News {
+    fn news(mut c: Ctx) -> http.Response {
+        let since = c.last_event_id()
+        events(mut c, [Event { data: "a\nb\r\nc\rd", event: "x\ndata: evil", id: "1\n\n2$since" }, Event.json<Vec<u64>>([1, 2])])
+    }
+    fn count(mut c: Ctx, to: u64) -> http.Response { chunks(mut c, to, "text/csv") }
+    fn full(mut c: Ctx) -> http.Response { c.subscribe("a"); events(mut c, []) }
+}
+
+test "an event cannot add a field or an event of its own" {
+    provide { NewsLive, News.App } {
+        let r = call(.Get, "/news", "Last-Event-ID: 7\r\n")
+        assert r.content_type == "text/event-stream" && r.header("Cache-Control") == .Some("no-cache")
+        assert body_of(r) == "id: 127\nevent: xdata: evil\ndata: a\ndata: b\ndata: c\ndata: d\n\ndata: [1,2]\n\n"
+        assert call(.Head, "/news").status == 405
+        assert App.spec().endpoints[0].stream
+    }
+}
+
+/// Counts down from the number it is given.
+layer Countdown: Source {
+    let state: std.sync.Shared<std.sync.Mutex<Map<u64, u64>>> = std.sync.Shared.new_mutex<Map<u64, u64>>(Map.new())
+    fn pull(id: u64, mut out: std.bytes.Bytes) -> http.PullStep {
+        if id == 99 { return .Abort }
+        let at: u64 = std.sync.Shared.with_mutex(state, { mut s =>
+            let n: u64 = (s.lookup(id) ?? 0) + 1
+            s.insert(id, n)
+            n
+        })
+        out.push_str("$at,")
+        if at >= id { .Done } else { .More }
+    }
+    fn closed(id: u64) { let _ = std.sync.Shared.with_mutex(state, { mut s => s.remove(id) }) }
+}
+
+test "a body is made part by part, and a broken one is not whole" {
+    provide { NewsLive, News.App, http.SseHub.None, Countdown, HttpLive } {
+        let r = http.call_exchange(http.TestReq.get("/count?to=5"))
+        assert r.status == 200 && r.body == std.bytes.of_str("1,2,3,4,5,") && r.error.is_none()
+        assert http.call_exchange(http.TestReq.get("/count?to=99")).error.is_some()
+        assert http.call_exchange(http.TestReq.get("/count?to=x")).status == 400
+        assert http.call_exchange(http.TestReq.get("/full")).status == 503
+    }
+}

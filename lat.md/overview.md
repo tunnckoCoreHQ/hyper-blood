@@ -26,18 +26,19 @@ The core is small, and every output and plugin reads it. The decision is in [[00
 - [[pkg/hyper/validate.blood]] checks a JSON value against a description. The codec stops at the first problem, so the answer to a body that does not decode comes from here.
 - [[pkg/hyper/client_ip.blood]] is the address of the caller.
 - [[pkg/hyper/reply.blood]] is what holds for every answer. [[pkg/hyper/server.blood]] listens and stops.
+- [[pkg/hyper/live.blood]] keeps an answer open, for events and for a body in parts.
 
 ### The address of the socket
 
 The server of `pkg/http` does not tell an app who connected. The layer `PeerNet` therefore wraps the network of the server and notes the socket of each read and write.
 
-This is sound because the server is one thread, and it reads or writes the socket of a request right before it answers that request. It is not sound for TLS, where the server can answer from bytes that it already holds.
+This is sound because the server is one thread, and it reads or writes the socket of a request right before it answers that request. It is not sound for TLS, where the server can answer from bytes that it already holds. So the address stays unknown there.
 
 Blood refuses a library that provides `std.os.Libc` by itself, so the app grants it. Without that grant the address is unknown, and never a guess from a header.
 
 ### Two ways to serve
 
-A port goes through `http.serve_with`, which uses `io_uring` on Linux. A Unix socket goes through `http.BoundServer`, because only that one accepts from a Unix socket.
+A port goes through `http.serve_with`, which uses `io_uring` on Linux. A Unix socket and answers that stay open go through `http.BoundServer`, because only that one has them.
 
 The first way was about 1.7 times as fast as the `epoll` way with signal support in a rough measurement. It does not watch signals, so `hyper.run` looks for one every 100 ms.
 

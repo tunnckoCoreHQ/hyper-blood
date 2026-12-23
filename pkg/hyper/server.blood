@@ -8,6 +8,11 @@ pub struct Serve {
     pub public: bool = false,
     /// The path of a Unix socket, used in place of the port.
     pub unix: str = "",
+    /// The files of the certificate chain and its key in PEM. With both, the server speaks TLS 1.3.
+    pub cert: str = "",
+    pub key: str = "",
+    /// Tells browsers for how many seconds to use only HTTPS here, or 0. It needs `cert`.
+    pub hsts_seconds: u64 = 0,
     /// The largest body in bytes. `max_body` on a route replaces it for that route.
     pub max_body: u64 = 1_048_576,
     /// How long a whole request may take to arrive, and how long an idle connection stays open.
@@ -28,15 +33,15 @@ priv fn sv_config(o: Serve) -> http.Config {
     http.Config { max_body: o.max_body, idle_ms: o.request_ms, read_progress_ms: o.progress_ms, write_ms: o.write_ms }
 }
 
-/// Serves the app until `SIGINT` or `SIGTERM`, then closes the port and gives the open requests
+/// Serves the app until `SIGINT` or `SIGTERM`, then takes no new request and gives the open ones
 /// `drain_ms` to finish.
 ///
 ///     hyper.run(hyper.Serve { port: 3000, public: true })?
-pub fn run(options: Serve) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Unix, std.sys.Fs } fails { std.sys.IoError, http.RouteConflict } {
+pub fn run(options: Serve) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs } fails { std.sys.IoError, http.RouteConflict } {
     let signals = std.sys.Signals.open([.Int, .Term])?
     defer signals.close() ?? ()
-    if !options.unix.is_empty() {
-        sv_unix(options, signals)?
+    if !options.unix.is_empty() || !options.cert.is_empty() {
+        sv_plain(options, signals)?
         return
     }
     let serve = http.ServeOptions {
@@ -52,13 +57,67 @@ priv fn sv_stopped(signals: std.sys.SignalWatcher) -> bool needs { std.sys.Signa
     match (try std.sys.Signals.try_recv(signals)) { .Ok(got) => got.is_some(), .Err(_) => false }
 }
 
-priv fn sv_unix(options: Serve, signals: std.sys.SignalWatcher) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Unix, std.sys.Fs } fails { std.sys.IoError, http.RouteConflict } {
-    let (server, handle) = http.BoundServer.bind_unix(options.unix, http.ServerConfig {
-        config: sv_config(options), max_conns: options.max_conns, drain_ms: options.drain_ms,
-    })?
-    handle.release()
-    defer std.sys.Fs.remove(options.unix) ?? ()
-    provide { Http, http.Exchange.FromApp, http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
-        server.run_unix_on_signals(signals)?
+priv fn sv_plain(options: Serve, signals: std.sys.SignalWatcher) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs } fails { std.sys.IoError, http.RouteConflict } {
+    provide { OnWire(!options.cert.is_empty(), options.hsts_seconds), Http, http.Exchange.FromApp, http.SseHub.None } { sv_bound(options, signals)? }
+}
+
+/// [[run]] for an app with answers that stay open: [[events]] and [[chunks]]. It also needs the hub
+/// that passes on the events, and the [[Source]] of the bodies:
+///
+///     provide { std.sys.Host, http.SseHub.Memory(http.SseHubConfig {}), hyper.Source.None, NewsLive, News.App } {
+///         hyper.run_live(hyper.Serve { port: 3000 })?
+///     }
+pub fn run_live(options: Serve) needs { App, Source, http.SseHub, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs } fails { std.sys.IoError, http.RouteConflict } {
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer signals.close() ?? ()
+    provide { OnWire(!options.cert.is_empty(), options.hsts_seconds), HttpLive } { sv_bound(options, signals)? }
+}
+
+priv fn sv_bound(options: Serve, signals: std.sys.SignalWatcher) needs { http.Exchange, http.SseHub, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs } fails { std.sys.IoError, http.RouteConflict } {
+    let config = http.ServerConfig {
+        addr: if options.public { http.ANY_ADDR } else { http.LOOPBACK }, port: options.port,
+        config: sv_config(options), max_conns: options.max_conns, tick_ms: .Some(SV_TICK_MS), drain_ms: options.drain_ms,
+    }
+    provide { http.Ticker.None, http.WorkerLane.None, http.PipeLane.None } {
+        if !options.cert.is_empty() {
+            if !options.unix.is_empty() { fail std.sys.io(.Invalid, "TLS on a Unix socket") }
+            let secure = sv_tls(options)?
+            let (server, handle) = try { http.BoundServer.bind(move config)? } catch {
+                e => { secure.close(); fail e },
+            }
+            handle.release()
+            server.run_tls_on_signals(move secure, signals)?
+        } else if options.unix.is_empty() {
+            let (server, handle) = http.BoundServer.bind(move config)?
+            handle.release()
+            server.run_on_signals(signals)?
+        } else {
+            let (server, handle) = http.BoundServer.bind_unix(options.unix, move config)?
+            handle.release()
+            defer std.sys.Fs.remove(options.unix) ?? ()
+            server.run_unix_on_signals(signals)?
+        }
+    }
+}
+
+/// Tells the plugins whether the caller speaks TLS with this server, before any of them runs.
+priv layer OnWire(secure: bool, seconds: u64): App needs { App } {
+    fn handle(mut c: Ctx) -> http.Response {
+        c.tls = secure
+        if secure && seconds > 0 { c.set_header("Strict-Transport-Security", "max-age=$seconds") }
+        App.handle(mut c)
+    }
+    ..
+}
+
+/// Reads the certificate and the key. The error names the file and what is wrong with it.
+priv fn sv_tls(o: Serve) -> tls.TlsServer needs { std.sys.Fs } fails { std.sys.IoError } {
+    let chain = std.sys.Fs.read(o.cert)?
+    let key = std.sys.Fs.read(o.key)?
+    try {
+        let identity = tls.ServerIdentity.from_pem(chain, key, [])?
+        tls.TlsServer.from_config(tls.ServerConfig { identities: [identity], fallback: .Some(0), alpn: ["http/1.1"] })?
+    } catch {
+        e => fail std.sys.io(.Invalid, "${o.cert} and ${o.key}: $e"),
     }
 }

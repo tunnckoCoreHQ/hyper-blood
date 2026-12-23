@@ -1,0 +1,141 @@
+/// Answers that stay open: server-sent events, and a body that is made while it is sent.
+///
+///     @hyper.get(path: "/news", stream: true)
+///     fn news(mut c: hyper.Ctx) -> http.Response { c.subscribe("news"); hyper.events(mut c, []) }
+///
+/// `hyper.publish("news", hyper.Event { data: "..." })` then reaches every subscriber. Only
+/// [[run_live]] keeps an answer open. `hyper.call` and [[run]] send the first events and end.
+namespace hyper
+
+pub struct Event {
+    pub data: str,
+    /// The name that a browser listens to, or `""` for `message`.
+    pub event: str = "",
+    /// What the caller sends back as `Last-Event-ID` when it connects again.
+    pub id: str = "",
+}
+
+pub fn Event.json<T: std.Json>(value: T, event: str = "", id: str = "") -> Event {
+    Event { data: std.json.encode(value), event: event.clone(), id: id.clone() }
+}
+
+/// What the operation asked for beyond its response. The live server reads it.
+pub enum Live {
+    None,
+    Events { topics: Vec<str>, first: Vec<Event> },
+    Chunks { id: u64 },
+}
+
+/// How often an idle event stream gets a comment, so that no proxy closes it.
+const HEARTBEAT_MS: u64 = 15_000
+
+/// Sends every event of `topic` to this caller, from now until it leaves. Call it before [[events]].
+pub fn Ctx.subscribe(mut c: Ctx, topic: str) { c.topics.push(topic.clone()) }
+
+/// The `id` of the last event that the caller got before it lost the connection, or `""`.
+pub fn Ctx.last_event_id(c: Ctx) -> str { c.header("Last-Event-ID") ?? "" }
+
+/// A stream of events: `first` at once, then what [[Ctx.subscribe]] asked for.
+pub fn events(mut c: Ctx, first: Vec<Event>) -> http.Response {
+    let text: str = ""
+    for e in first { lv_encode(e, mut text) }
+    c.live = .Events { topics: c.topics.clone(), first: first.clone() }
+    http.Response.text(200, move text).with_content_type("text/event-stream").with_header("Cache-Control", "no-cache").with_header("X-Accel-Buffering", "no")
+}
+
+/// Sends `event` to every caller that subscribed to `topic`, and says to how many. A caller that
+/// reads too slowly to take it is left out.
+pub fn publish(topic: str, event: Event) -> u64 needs { http.SseHub } { http.SseHub.publish(topic, lv_frame(event)) }
+
+/// The text of one event. A line break in `event` or `id` would start a field of its own, so it goes away.
+priv fn lv_encode(e: Event, mut out: str) {
+    let one = lv_frame(e)
+    if !one.id.is_empty() { out.push("id: ${one.id}\n") }
+    if !one.event.is_empty() { out.push("event: ${one.event}\n") }
+    for line in one.data.split("\n") { out.push("data: $line\n") }
+    out.push("\n")
+}
+
+priv fn lv_frame(e: Event) -> http.SseFrame {
+    http.SseFrame { event: lv_line(e.event), id: lv_line(e.id), data: e.data.replace("\r\n", "\n").replace("\r", "\n") }
+}
+
+priv fn lv_line(text: str) -> str { text.replace("\r", "").replace("\n", "").replace("\0", "") }
+
+/// Makes the bodies that [[chunks]] promised. `id` is the number that the operation chose.
+pub service Source {
+    /// Writes the next part into `out`. `.More` asks to be called again when the caller took it, and
+    /// `.Wait` when something else happened. `.Done` ends the body, and `.Abort` breaks it off so that
+    /// the caller sees that it is not whole.
+    fn pull(id: u64, mut out: std.bytes.Bytes) -> http.PullStep
+    /// The body `id` ended, or its caller left.
+    fn closed(id: u64)
+}
+
+/// For an app without [[chunks]].
+pub layer Source.None: Source {
+    fn pull(_id: u64, mut _out: std.bytes.Bytes) -> http.PullStep { .Done }
+    fn closed(_id: u64) {}
+}
+
+/// An answer whose body [[Source]] makes part by part, as fast as the caller reads it.
+pub fn chunks(mut c: Ctx, id: u64, content_type: str) -> http.Response {
+    c.live = .Chunks { id }
+    http.Response.empty(200).with_content_type(content_type)
+}
+
+/// Runs an [[App]] on the part of `pkg/http` that keeps answers open.
+pub layer HttpLive: http.Exchange needs { App, Source, http.SseHub } {
+    /// The body of each open answer, by the number of its request.
+    let open: std.sync.Shared<std.sync.Mutex<Map<u64, u64>>> = std.sync.Shared.new_mutex<Map<u64, u64>>(Map.new())
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { App.routes(mut b)? }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let owned = std.mem.replace(mut req, http.Request.from_wire(req.wire(), std.bytes.Bytes.new()))
+        let c = Ctx.new(move owned)
+        let answer = hyper.internal.answer(mut c)
+        let Ctx { req: back, live, .. } = move c
+        req = move back
+        if answer.status != 200 { return .Reply(answer) }
+
+        match live {
+            .None => .Reply(answer),
+            .Events { topics, first } => {
+                if topics.is_empty() { return .Reply(answer) }
+                if !lv_join(meta.conn_id, topics, first) {
+                    http.SseHub.unsubscribe_all(meta.conn_id)
+                    return .Reply(problem(503, "too_many_streams", "This server has no place for one more stream.", "Try again later."))
+                }
+                .Sse { head: lv_head(answer), config: http.SseConfig { heartbeat_ms: HEARTBEAT_MS } }
+            },
+            .Chunks { id } => {
+                std.sync.Shared.with_mutex(open, { mut m => m.insert(meta.request_id, id) })
+                .Pull { head: lv_head(answer), flight: http.FlightId.new(id) }
+            },
+        }
+    }
+
+    fn pull(_meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep { Source.pull(flight.raw(), mut out) }
+
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
+        if std.sync.Shared.with_mutex(open, { mut m => m.remove(meta.request_id) }) is .Some(id) { Source.closed(id) }
+    }
+}
+
+priv fn lv_join(id: http.ConnId, topics: Vec<str>, first: Vec<Event>) -> bool needs { http.SseHub } {
+    for t in topics { if !http.SseHub.subscribe(id, t) { return false } }
+    for e in first { if !http.SseHub.push_to(id, lv_frame(e)) { return false } }
+    true
+}
+
+priv fn lv_head(answer: http.Response) -> http.ResponseHead {
+    let head = http.ResponseHead.new(answer.status)
+    head = head.with_content_type(answer.content_type) ?? http.ResponseHead.new(answer.status)
+    for line in answer.headers.split("\r\n") {
+        let colon: u64 = line.find(":") ?? continue
+        let (name, value): (str, str) = (line[0..colon].clone(), line[colon + 1..].trim().clone())
+        head = head.with_added_header(name, value) ?? http.ResponseHead.new(500)
+    }
+    head
+}
