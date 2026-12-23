@@ -70,3 +70,18 @@ A logout token names the session of the provider, and the app does not know whic
 The script [[pkg/hyper/oauth/testdata/oidc.ts]] runs `examples/oauth` against `oidc-provider`, which is certified by the OpenID Foundation. CI does not run it.
 
 The script [[examples/oauth/run.sh]] with the word `check` runs the same app against our own provider in `examples/id`, over real sockets. It needs Bun, so CI does not run it either.
+
+## The conformance suite
+
+The suite of the OpenID Foundation, version 5.3.6, ran against both sides on one machine, with copies of `examples/oauth` and `examples/id` that have more scopes and claims. CI does not run it.
+
+| Plan | Result |
+| --- | --- |
+| Provider, `config` | Passed |
+| Provider, `basic` | 2 of 35 modules passed and one was skipped. The others send no PKCE, which the provider requires. |
+| Client, `basic` | 13 of 14 modules passed. The suite skipped the one with an unsigned ID token, because the client refuses it. |
+
+To see the rest of the provider, the `basic` plan also ran against a build where PKCE was optional. There 27 modules passed, one was skipped, and none failed.
+
+- Four modules wait for a person who looks at a picture of the page: a new sign-in twice, and a wrong redirect address twice.
+- Three gave a warning: no access token in a form, no `acr` in the ID token for `acr_values`, and no answer to the parameter `claims`.
