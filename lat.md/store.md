@@ -12,7 +12,15 @@ The error has one type. A plugin has one decision to make, open or closed, and t
 
 [[pkg/hyper/store/memory.blood]] is `pkg/cache` behind a lock. Its keys carry a hash with a random key, because the maps of Blood have no seed and a caller could pick keys that collide.
 
-It is bounded, so it drops entries when it is full. An entry that guards something can go that way, and the user page says so.
+It is bounded, so it drops entries when it is full. With one list for all keys, a stranger could sign everybody out with a flood of rate limit keys. So each kind of key has a list, and the one that holds the most bytes gives up its oldest entry.
+
+It compares bytes and not the number of entries. A few kept answers of a megabyte can fill the store, and then the many small sessions would count as the largest kind.
+
+## The meter is in every layer
+
+A rate limit without a burst has to read, drain and fill in one step. `meter` is that step, and a loop of `get` and `swap` would need several calls under load.
+
+It counts in whole numbers, so no request is lost to rounding, and Redis uses its own clock for all machines.
 
 ## The SQLite layer
 
@@ -30,7 +38,7 @@ It never sends a command twice. A lost answer does not say whether the command r
 
 The rate limit and the idempotency each decide what a dead store means. Both close, because one guards the sign-in and the other guards against paying twice.
 
-- [[pkg/hyper/rate_limit/rate_limit.blood]] counts in a fixed window with one `incr`. It has no other algorithm: Hyper has none, and one call is one step in every layer.
+- [[pkg/hyper/rate_limit/rate_limit.blood]] fills a bucket with one `meter`, or counts in a fixed window with one `incr`. The bucket is the default, because it has no burst at the end of a window for the same cost.
 - [[pkg/hyper/idempotency/idempotency.blood]] keeps the lock and the answer in one entry, and `swap` turns the first into the second. With two entries, a retry could arrive between them.
 - An auth plugin on the inside names the caller too late for the key. The idempotency plugin sees that and keeps nothing, so no caller gets the answer of another.
 - [[pkg/hyper/cache/cache.blood]] and [[pkg/hyper/circuit/circuit.blood]] open when the store is down, because they save work and guard nothing.

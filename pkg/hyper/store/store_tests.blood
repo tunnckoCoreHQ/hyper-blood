@@ -45,6 +45,20 @@ fn check_store(ns: str) needs { Store, std.sys.Clock, std.test.Asserts } fails {
     assert Store.add("$ns:short", "again", 60000)?
     assert Store.incr("$ns:window", 1, 60000)?.0 == 1
     assert Store.get("$ns:kept")? == .Some("y") && Store.get("$ns:long")? == .Some("z")
+
+    // Four calls fit in 40 seconds, and then one more every 10 seconds.
+    let m = "$ns:meter"
+    for i in 0..4 {
+        let got = Store.meter(m, 4, 40000)?
+        assert got.ok && got.left == 3 - i && got.reset_ms <= (i + 1) * 10000 && got.reset_ms > i * 10000
+    }
+    let full = Store.meter(m, 4, 40000)?
+    assert !full.ok && full.left == 0 && full.wait_ms > 0 && full.wait_ms <= 10000 && full.reset_ms > 30000
+    assert Store.meter("$ns:drip", 1, 40)?.ok
+    std.sys.Clock.sleep(std.time.millis(60))
+    assert Store.meter("$ns:drip", 1, 40)?.ok
+    assert (try Store.meter(m, 0, 1000)).is_err() && (try Store.meter(m, MAX_COUNT, 2)).is_err() && (try Store.meter(k, 1, 1000)).is_err()
+    assert Store.meter("$ns:large", 9_000_000, 1_000_000_000)?.left == 8_999_999
 }
 
 fn add_many(key: str, times: u64) -> u64 needs { Store } {
@@ -56,6 +70,12 @@ fn add_many(key: str, times: u64) -> u64 needs { Store } {
     won
 }
 
+
+fn meter_many(key: str, times: u64) -> u64 needs { Store } {
+    let ok: u64 = 0
+    for _ in 0..times { if (try Store.meter(key, 50, 3_600_000)) is .Ok(m) && m.ok { ok += 1 } }
+    ok
+}
 /// Eight tasks count to the right sum, and each `add` has one winner.
 fn check_parallel(ns: str, times: u64) needs { Store, std.tasks.Tasks, std.test.Asserts } fails { Unavailable } {
     let key = "$ns:race"
@@ -64,6 +84,9 @@ fn check_parallel(ns: str, times: u64) needs { Store, std.tasks.Tasks, std.test.
     for w in wins { won += w }
     assert won == times
     assert Store.get(key)? == .Some("${times * 8}")
+    let passed: u64 = 0
+    for n in std.tasks.par_map([0u64, 1, 2, 3, 4, 5, 6, 7], { _ => meter_many("$ns:gate", times) }) { passed += n }
+    assert passed == 50
 }
 
 test "the memory store does what every store does" {
@@ -115,8 +138,15 @@ test "the SQLite store counts right from many tasks" {
     }
 }
 
-/// These two need a server: `HYPER_REDIS_URL=redis://127.0.0.1:6379/9 blood test -k "Redis store"`.
-priv fn redis_url() -> str needs { std.sys.Env } { std.sys.Env.var("HYPER_REDIS_URL") ?? "" }
+/// The tests with a server need `HYPER_REDIS_URL=redis://127.0.0.1:6379/9`. Blood cannot skip a native test, so without it they say so and pass. In CI they fail.
+priv fn redis_url() -> str needs { std.sys.Env, std.sys.Stdio, std.test.Asserts } {
+    let url = std.sys.Env.var("HYPER_REDIS_URL") ?? ""
+    if url.is_empty() {
+        assert std.sys.Env.var("CI") is .None
+        std.sys.Stdio.eprintln("skipped: HYPER_REDIS_URL is not set")
+    }
+    url
+}
 
 test "the Redis store does what every store does" {
     provide { std.sys.Host } {
@@ -138,5 +168,42 @@ test "a Redis server that is not there is an error at the start" {
     provide { std.sys.Host } {
         let started = try { provide { Redis("redis://127.0.0.1:1/0") } { true } } catch { Unavailable { .. } => false }
         assert !started
+    }
+}
+
+test "a flood of one kind of key leaves the sessions alone" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, Memory(200_000) } {
+        for i in 0..100 { Store.set("session:$i", "ada", 0)? }
+        for i in 0..20_000 { let _ = Store.meter(key("rate", ["$i"]), 10, 60000)? }
+        // Large entries: few of them hold the most bytes.
+        let answer = std.text.repeat("x", 20_000)
+        for i in 0..200 { Store.set(key("idem", ["$i"]), answer, 0)? }
+        for i in 0..5000 { Store.set("no-word-$i", "x", 0)? }
+        for i in 0..100 { assert Store.get("session:$i")? == .Some("ada") }
+        assert Store.get(key("idem", ["199"]))?.is_some() && Store.get(key("idem", ["0"]))? is .None
+        // A flood of its own kind pushes out the oldest of that kind.
+        for i in 100..5000 { Store.set("session:$i", "bob", 0)? }
+        assert Store.get("session:0")? is .None && Store.get("session:4999")? == .Some("bob")
+    }
+}
+
+test "keys with a word of their own do not make a list without an end" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Memory(100_000) } {
+        for i in 0..2000 { Store.set("$i:x", "$i", 0)? }
+        assert Store.get("1999:x")? == .Some("1999")
+    }
+}
+
+test "no entry traps the meter" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let pieces = ["0", "7", ":", "-", "1000", "9000000000000000", "18446744073709551615", "99999999999999999999", "x", ""]
+    for _ in 0..2000 {
+        let text: str = ""
+        for _ in 0..t.pick(5) { text.push(pieces[t.pick(pieces.len())]) }
+        let limit = t.pick(1_000_000) + 1
+        let window = t.pick(9_000_000_000) + 1
+        if (try meter_step(.Some(text), limit, window, t.pick(std.u64.MAX))) is .Ok(r) {
+            assert r.0.left <= limit && r.0.wait_ms <= window && r.0.reset_ms <= window && r.0.ok == r.1.is_some()
+        }
     }
 }

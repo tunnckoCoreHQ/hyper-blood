@@ -34,3 +34,16 @@ test "an answer comes back byte for byte, without its cookies" {
         assert back.headers == "Link: a\r\nLink: b: c\r\nX-New: 2\r\n"
     }
 }
+
+test "no text traps the reader of times" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let pieces = ["1", "0", "5", "30", "ms", "m", "s", "h", "d", " ", "-", "+", ".", "é", "\0", "18446744073709551615", "99999999999999999999"]
+    for _ in 0..2000 {
+        let text: str = ""
+        for _ in 0..t.pick(6) { text.push(pieces[t.pick(pieces.len())]) }
+        let _ = duration_ms(text)
+        // What a person can write comes back exactly.
+        let n = t.pick(100000)
+        assert duration_ms("${n}ms") == .Some(n) && duration_ms("${n}s") == .Some(n * 1000) && duration_ms("${n}d") == .Some(n * 86_400_000) && duration_ms("$n") == .Some(n * 1000)
+    }
+}

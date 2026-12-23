@@ -22,6 +22,7 @@ The service is `hyper.store.Store`. Every operation is atomic.
 | `add(key, value, ttl_ms)` | Writes only when the key is absent. Says whether it wrote |
 | `swap(key, old, new, ttl_ms)` | Writes only when the entry is still `old`, with `.None` for absent. Says whether it wrote |
 | `incr(key, by, ttl_ms)` | Adds to a counter. Gives the count and the milliseconds that it has left |
+| `meter(key, limit, window_ms)` | Asks for one call of at most `limit` in `window_ms`. Says whether it fits, how many more do, and how long to wait |
 | `delete(key)` | Says whether there was an entry |
 
 - A `ttl_ms` of `0` keeps the entry until it is deleted. The longest time is 100 years.
@@ -38,7 +39,9 @@ Each operation can fail with `hyper.store.Unavailable`. It is a failure, so an o
 
 `hyper.store.Memory(max_bytes)` keeps the entries in the process. They end with the process, and a second process does not see them.
 
-When it is full, it drops the entries that nobody used for the longest time. A caller who can make many new entries can therefore push out the entries of others.
+The word before the first `:` of a key is its kind, such as `session` in `session:42`. When the store is full, the kind that holds the most bytes gives up the entries that nobody used for the longest time.
+
+So a flood of rate limit keys pushes out rate limit keys, and the sessions stay. This holds for a kind that uses less than its share: `max_bytes` divided by the number of kinds. A caller who can make many entries of one kind still pushes out others of that kind. Keys without a `:` are one kind together.
 
 An entry that is larger than the whole store is refused.
 
@@ -57,6 +60,7 @@ An entry that is larger than the whole store is refused.
 - A call waits 2 seconds at most. Set `connect_timeout_ms`, `read_timeout_ms` and `write_timeout_ms` in the URL for another time.
 - A call that gets no answer fails and is not sent again, because it may have run. The next call opens a new connection.
 - The keys go to the server as they are, so give the app a database number of its own.
+- It needs Redis 5 or newer.
 - With a `maxmemory-policy` other than `noeviction`, Redis also drops entries when it is full.
 
 The app does not start when the file or the server cannot be opened.

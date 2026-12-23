@@ -16,10 +16,11 @@ enum SqliteOp {
     Set { value: str, until: i64 },
     Swap { old: Option<str>, new: str, until: i64 },
     Incr { by: u64, until: i64 },
+    Meter { limit: u64, window_ms: u64 },
     Delete,
 }
 
-struct SqliteOut { done: bool = false, text: Option<str> = .None, count: u64 = 0, until: i64 = 0 }
+struct SqliteOut { metered: Metered = Metered { ok: false, left: 0, wait_ms: 0, reset_ms: 0 }, done: bool = false, text: Option<str> = .None, count: u64 = 0, until: i64 = 0 }
 
 priv fn sqlite_now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
 
@@ -102,6 +103,12 @@ priv fn sqlite_step(mut db: bsqlite.Database, key: str, op: SqliteOp, now: i64) 
             sqlite_write(mut db, key, "$next", end)?
             SqliteOut { count: next, until: end }
         },
+        .Meter { limit, window_ms } => {
+            let old: Option<str> = match found { .Some((v, _)) => .Some(v.clone()), .None => .None }
+            let (metered, text) = meter_step(old, limit, window_ms, std.num.max<i64>(0, now).to_u64())?
+            if text is .Some(t) { sqlite_write(mut db, key, t, sqlite_until(now, metered.reset_ms))? }
+            SqliteOut { metered }
+        },
         .Delete => {
             let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(key)]
             let _ = db.exec_params("DELETE FROM hyper_store WHERE key = ?", params.view_of())?
@@ -164,6 +171,10 @@ pub layer Sqlite(path: str): Store needs { std.sys.Fs, std.sys.Clock, std.sys.Ra
         let now = sqlite_now()
         let out = sqlite_run(state, key, .Incr { by, until: sqlite_until(now, ttl_ms) }, now)?
         (out.count, if out.until == NEVER { 0 } else { (out.until - now).to_u64() })
+    }
+    fn meter(key: str, limit: u64, window_ms: u64) -> Metered fails { Unavailable } {
+        meter_check(limit, window_ms)?
+        sqlite_run(state, key, .Meter { limit, window_ms }, sqlite_now())?.metered
     }
     fn delete(key: str) -> bool fails { Unavailable } { sqlite_run(state, key, .Delete, sqlite_now())?.done }
 }

@@ -64,3 +64,7 @@ depot ci secrets set OLSTENLARCK_HQ_PAT hyper-blood --repo tunnckoCoreHQ/hyper-b
 A pull request and the queue read only the caches of their own branch and of `master`, and `master` runs no check.
 
 A cold `blood test` takes seconds, so the jobs keep no cache.
+
+### The Redis of the tests
+
+The job `test` starts a Redis server and gives its address in `HYPER_REDIS_URL`. Blood cannot skip a native test, so without the address those tests print "skipped" and pass. In CI they fail instead.

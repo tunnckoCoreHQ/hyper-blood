@@ -163,3 +163,21 @@ test "a failed refresh leaves the old answer" {
         assert hyper.call(.Get, "/kinds/broken").status == 500
     }
 }
+
+test "no text traps the reader of Vary" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let pieces = ["Accept", "accept", "Origin", ",", ",,", " ", "\t", "*", "é", "\0", "\r\n", "X-", "-", ";q=0"]
+    for _ in 0..2000 {
+        let text: str = ""
+        for _ in 0..t.pick(9) { text.push(pieces[t.pick(pieces.len())]) }
+        match vary_names(text) {
+            .None => { assert text.contains("*") },
+            .Some(names) => {
+                for i in 0..names.len() {
+                    assert !names[i].is_empty() && names[i] != "*" && names[i] == std.text.ascii_lower_str(names[i])
+                    assert i == 0 || names[i - 1] < names[i]
+                }
+            },
+        }
+    }
+}
