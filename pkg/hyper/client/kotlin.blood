@@ -278,20 +278,7 @@ priv fn kt_method(p: Plan, mut c: Code, op: PlanOp) {
             .Header => c.line("call.headers.$put(${dollar_lit(a.wire)}, ${a.id})"),
             .Cookie => c.line("call.cookies.$put(${dollar_lit(a.wire)}, ${a.id})"),
             .Path => (),
-            .Body => {
-                match op.body {
-                    "application/json" => c.line("call.body = json.encodeToString(${a.id}).toByteArray()"),
-                    "application/x-www-form-urlencoded" => {
-                        c.line("val form = mutableListOf<Pair<String, String>>()")
-                        if a.ty is .Ref { name } && p.shape_of(name) is .Some(s) && s is .Object { fields } {
-                            for f in fields { c.line("form.${if f.ty is .List { .. } { "putAll" } else { "put" }}(${dollar_lit(f.wire)}, ${a.id}.${f.id})") }
-                        }
-                        c.line("call.body = pairs(form).toByteArray()")
-                    },
-                    _ => c.line("call.body = ${a.id}"),
-                }
-                c.line("call.media = ${lit(op.body)}")
-            },
+            .Body => kt_body(p, mut c, op, a),
         }
     }
     c.line(match op.reply {
@@ -302,6 +289,19 @@ priv fn kt_method(p: Plan, mut c: Code, op: PlanOp) {
         _ => "return core.read(call)",
     })
     c.close("}")
+}
+
+priv fn kt_body(p: Plan, mut c: Code, op: PlanOp, a: PlanArg) {
+    match op.body {
+        "application/json" => c.line("call.body = json.encodeToString(${a.id}).toByteArray()"),
+        "application/x-www-form-urlencoded" => {
+            c.line("val form = mutableListOf<Pair<String, String>>()")
+            for f in p.fields_of(a.ty) { c.line("form.${if f.ty is .List { .. } { "putAll" } else { "put" }}(${dollar_lit(f.wire)}, ${a.id}.${f.id})") }
+            c.line("call.body = pairs(form).toByteArray()")
+        },
+        _ => c.line("call.body = ${a.id}"),
+    }
+    c.line("call.media = ${lit(op.body)}")
 }
 
 /// One file, `<Package>.kt`.

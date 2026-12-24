@@ -395,59 +395,67 @@ priv fn swift_declare(p: Plan, mut c: Code, t: PlanType) {
                 c.line(if v.fields.len() == 0 { "case ${v.id}" } else { "case ${v.id}(${v.type_id})" })
             }
             c.line("")
-            c.open("public init(from decoder: any Decoder) throws {")
-            if !tag.is_empty() {
-                c.line("let name = try decoder.container(keyedBy: Key.self).decode(String.self, forKey: Key(${swift_lit(tag)}))")
-                c.line("switch name {")
-                for v in variants { c.line("case ${swift_lit(v.wire)}: self = .${v.id}${if v.fields.len() == 0 { "" } else { "(try ${v.type_id}(from: decoder))" }}") }
-                c.line("default: throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: \"${t.id} has no such variant: \\(name)\"))")
-                c.line("}")
-            } else {
-                if variants.any({ v => v.fields.len() == 0 }) {
-                    c.open("if let name = try? decoder.singleValueContainer().decode(String.self) {")
-                    c.line("switch name {")
-                    for v in variants { if v.fields.len() == 0 { c.line("case ${swift_lit(v.wire)}: self = .${v.id}") } }
-                    c.line("default: throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: \"${t.id} has no such variant: \\(name)\"))")
-                    c.line("}")
-                    c.line("return")
-                    c.close("}")
-                }
-                if variants.any({ v => v.fields.len() > 0 }) {
-                    c.line("let object = try decoder.container(keyedBy: Key.self)")
-                    for v in variants {
-                        if v.fields.len() == 0 { continue }
-                        c.open("if object.contains(Key(${swift_lit(v.wire)})) {")
-                        c.line("self = .${v.id}(try object.decode(${v.type_id}.self, forKey: Key(${swift_lit(v.wire)})))")
-                        c.line("return")
-                        c.close("}")
-                    }
-                }
-                c.line("throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: \"${t.id} has no such variant\"))")
-            }
-            c.close("}")
+            swift_decoder(mut c, t.id, tag, variants)
             c.line("")
-            c.open("public func encode(to encoder: any Encoder) throws {")
-            c.line("switch self {")
-            for v in variants {
-                c.line(if v.fields.len() == 0 { "case .${v.id}:" } else { "case .${v.id}(let value):" })
-                c.depth += 1
-                if tag.is_empty() && v.fields.len() == 0 {
-                    c.line("var out = encoder.singleValueContainer()")
-                    c.line("try out.encode(${swift_lit(v.wire)})")
-                } else {
-                    c.line("var out = encoder.container(keyedBy: Key.self)")
-                    if tag.is_empty() { c.line("try out.encode(value, forKey: Key(${swift_lit(v.wire)}))") } else {
-                        c.line("try out.encode(${swift_lit(v.wire)}, forKey: Key(${swift_lit(tag)}))")
-                        if v.fields.len() > 0 { c.line("try value.encode(to: encoder)") }
-                    }
-                }
-                c.depth -= 1
-            }
-            c.line("}")
-            c.close("}")
+            swift_encoder(mut c, tag, variants)
             c.close("}")
         },
     }
+}
+
+priv fn swift_decoder(mut c: Code, id: str, tag: str, variants: Vec<PlanVariant>) {
+    c.open("public init(from decoder: any Decoder) throws {")
+    if !tag.is_empty() {
+        c.line("let name = try decoder.container(keyedBy: Key.self).decode(String.self, forKey: Key(${swift_lit(tag)}))")
+        c.line("switch name {")
+        for v in variants { c.line("case ${swift_lit(v.wire)}: self = .${v.id}${if v.fields.len() == 0 { "" } else { "(try ${v.type_id}(from: decoder))" }}") }
+        c.line("default: throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: \"${id} has no such variant: \\(name)\"))")
+        c.line("}")
+    } else {
+        if variants.any({ v => v.fields.len() == 0 }) {
+            c.open("if let name = try? decoder.singleValueContainer().decode(String.self) {")
+            c.line("switch name {")
+            for v in variants { if v.fields.len() == 0 { c.line("case ${swift_lit(v.wire)}: self = .${v.id}") } }
+            c.line("default: throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: \"${id} has no such variant: \\(name)\"))")
+            c.line("}")
+            c.line("return")
+            c.close("}")
+        }
+        if variants.any({ v => v.fields.len() > 0 }) {
+            c.line("let object = try decoder.container(keyedBy: Key.self)")
+            for v in variants {
+                if v.fields.len() == 0 { continue }
+                c.open("if object.contains(Key(${swift_lit(v.wire)})) {")
+                c.line("self = .${v.id}(try object.decode(${v.type_id}.self, forKey: Key(${swift_lit(v.wire)})))")
+                c.line("return")
+                c.close("}")
+            }
+        }
+        c.line("throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: \"${id} has no such variant\"))")
+    }
+    c.close("}")
+}
+
+priv fn swift_encoder(mut c: Code, tag: str, variants: Vec<PlanVariant>) {
+    c.open("public func encode(to encoder: any Encoder) throws {")
+    c.line("switch self {")
+    for v in variants {
+        c.line(if v.fields.len() == 0 { "case .${v.id}:" } else { "case .${v.id}(let value):" })
+        c.depth += 1
+        if tag.is_empty() && v.fields.len() == 0 {
+            c.line("var out = encoder.singleValueContainer()")
+            c.line("try out.encode(${swift_lit(v.wire)})")
+        } else {
+            c.line("var out = encoder.container(keyedBy: Key.self)")
+            if tag.is_empty() { c.line("try out.encode(value, forKey: Key(${swift_lit(v.wire)}))") } else {
+                c.line("try out.encode(${swift_lit(v.wire)}, forKey: Key(${swift_lit(tag)}))")
+                if v.fields.len() > 0 { c.line("try value.encode(to: encoder)") }
+            }
+        }
+        c.depth -= 1
+    }
+    c.line("}")
+    c.close("}")
 }
 
 priv fn swift_method(p: Plan, mut c: Code, op: PlanOp) {
@@ -475,20 +483,7 @@ priv fn swift_method(p: Plan, mut c: Code, op: PlanOp) {
             .Header => c.line("$add(&call.headers, ${swift_lit(a.wire)}, ${a.id})"),
             .Cookie => c.line("$add(&call.cookies, ${swift_lit(a.wire)}, ${a.id})"),
             .Path => (),
-            .Body => {
-                match op.body {
-                    "application/json" => c.line("call.body = try JSONEncoder().encode(${a.id})"),
-                    "application/x-www-form-urlencoded" => {
-                        c.line("var form: [(String, String)] = []")
-                        if a.ty is .Ref { name } && p.shape_of(name) is .Some(s) && s is .Object { fields } {
-                            for f in fields { c.line("${if f.ty is .List { .. } { "try Core.addAll" } else { "try Core.add" }}(&form, ${swift_lit(f.wire)}, ${a.id}.${f.id})") }
-                        }
-                        c.line("call.body = Data(Core.pairs(form).utf8)")
-                    },
-                    _ => c.line("call.body = ${a.id}"),
-                }
-                c.line("call.media = ${lit(op.body)}")
-            },
+            .Body => swift_body(p, mut c, op, a),
         }
     }
     c.line(match op.reply {
@@ -499,6 +494,19 @@ priv fn swift_method(p: Plan, mut c: Code, op: PlanOp) {
         _ => "return try await core.json(call)",
     })
     c.close("}")
+}
+
+priv fn swift_body(p: Plan, mut c: Code, op: PlanOp, a: PlanArg) {
+    match op.body {
+        "application/json" => c.line("call.body = try JSONEncoder().encode(${a.id})"),
+        "application/x-www-form-urlencoded" => {
+            c.line("var form: [(String, String)] = []")
+            for f in p.fields_of(a.ty) { c.line("${if f.ty is .List { .. } { "try Core.addAll" } else { "try Core.add" }}(&form, ${swift_lit(f.wire)}, ${a.id}.${f.id})") }
+            c.line("call.body = Data(Core.pairs(form).utf8)")
+        },
+        _ => c.line("call.body = ${a.id}"),
+    }
+    c.line("call.media = ${lit(op.body)}")
 }
 
 /// One file, `<Package>.swift`, for Swift 5.10 or later.

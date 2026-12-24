@@ -336,6 +336,12 @@ priv fn py_declare(p: Plan, mut c: Code, t: PlanType) {
 priv fn py_codec(p: Plan, mut c: Code, t: PlanType) {
     if t.shape is .Choice { .. } { return }
     c.block("\n\n")
+    py_reader(p, mut c, t)
+    c.block("\n\n")
+    py_writer(p, mut c, t)
+}
+
+priv fn py_reader(p: Plan, mut c: Code, t: PlanType) {
     c.open("def _read_${t.id}(v: Any) -> ${t.id}:")
     match t.shape {
         .Object { fields } => {
@@ -362,7 +368,19 @@ priv fn py_codec(p: Plan, mut c: Code, t: PlanType) {
         .Choice { .. } => (),
     }
     c.depth -= 1
-    c.block("\n\n")
+}
+
+priv fn py_write_variant(p: Plan, mut c: Code, tag: str, v: PlanVariant) {
+    let name = lit(v.wire)
+    if tag.is_empty() && v.fields.len() == 0 { c.line("return $name") } else {
+        c.open(if tag.is_empty() { "return {$name: _drop({" } else { "return _drop({" })
+        if !tag.is_empty() { c.line("${lit(tag)}: $name,") }
+        py_write_fields(p, mut c, v.fields)
+        c.close(if tag.is_empty() { "}${py_optional(v.fields)})}" } else { "}${py_optional(v.fields)})" })
+    }
+}
+
+priv fn py_writer(p: Plan, mut c: Code, t: PlanType) {
     c.open("def _write_${t.id}(v: ${t.id}) -> Any:")
     match t.shape {
         .Object { fields } => {
@@ -373,15 +391,9 @@ priv fn py_codec(p: Plan, mut c: Code, t: PlanType) {
         .Union { tag, variants } => {
             for i in 0..variants.len() {
                 let v = variants[i]
-                let name = lit(v.wire)
                 // The last one needs no test, and a type checker sees that every variant has an answer.
                 if i + 1 < variants.len() { c.open("if isinstance(v, ${v.type_id}):") }
-                if tag.is_empty() && v.fields.len() == 0 { c.line("return $name") } else {
-                    c.open(if tag.is_empty() { "return {$name: _drop({" } else { "return _drop({" })
-                    if !tag.is_empty() { c.line("${lit(tag)}: $name,") }
-                    py_write_fields(p, mut c, v.fields)
-                    c.close(if tag.is_empty() { "}${py_optional(v.fields)})}" } else { "}${py_optional(v.fields)})" })
-                }
+                py_write_variant(p, mut c, tag, v)
                 if i + 1 < variants.len() { c.depth -= 1 }
             }
         },

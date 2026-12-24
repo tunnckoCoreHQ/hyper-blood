@@ -801,6 +801,12 @@ priv fn c_write_fields(p: Plan, mut c: Code, fields: Vec<PlanField>, from: str) 
 }
 
 priv fn c_codec(p: Plan, mut c: Code, t: PlanType) {
+    c_reader(p, mut c, t)
+    c.line("")
+    c_writer(p, mut c, t)
+}
+
+priv fn c_reader(p: Plan, mut c: Code, t: PlanType) {
     let me = "hyapi_${t.id}"
     c.line("")
     c.open("HYAPI_UNUSED static bool read_${t.id}(hyapi_arena *a, yyjson_val *v, $me *out) {")
@@ -829,8 +835,10 @@ priv fn c_codec(p: Plan, mut c: Code, t: PlanType) {
         },
     }
     c.close("}")
-    c.line("")
-    c.open("HYAPI_UNUSED static yyjson_mut_val *write_${t.id}(yyjson_mut_doc *d, const $me *v) {")
+}
+
+priv fn c_writer(p: Plan, mut c: Code, t: PlanType) {
+    c.open("HYAPI_UNUSED static yyjson_mut_val *write_${t.id}(yyjson_mut_doc *d, const hyapi_${t.id} *v) {")
     match t.shape {
         .Object { fields } => {
             c.line("yyjson_mut_val *o = yyjson_mut_obj(d);")
@@ -986,24 +994,32 @@ priv fn c_method(p: Plan, mut c: Code, op: PlanOp) {
             .Header => c.line("${guard}add(&c, &c.headers, ${lit(a.wire)}, $write, $list);"),
             .Cookie => c.line("${guard}add(&c, &c.cookies, ${lit(a.wire)}, $write, $list);"),
             .Path => (),
-            .Body => match op.body {
-                "application/json" => c.line("json_body(&c, $write);"),
-                "application/x-www-form-urlencoded" => {
-                    if a.ty is .Ref { name: of } && p.shape_of(of) is .Some(s) && s is .Object { fields } {
-                        for f in fields {
-                            c.line("${if f.optional { "if (${a.id}->${f.id}) " } else { "" }}add(&c, &c.form, ${lit(f.wire)}, write_${c_name(p, c_slot(p, f.ty, f.optional))}(c.doc, &${a.id}->${f.id}), ${if f.ty is .List { .. } { "true" } else { "false" }});")
-                        }
-                    }
-                    c.line("form_body(&c);")
-                },
-                _ => {
-                    c.line("c.body = ${a.id}.data ? ${a.id} : (hyapi_bytes){\"\", 0};")
-                    c.line("c.media = ${lit(op.body)};")
-                },
-            },
+            .Body => c_body(p, mut c, op, a, write),
         }
     }
     c.close("}")
+    c_finish(p, mut c, op)
+    c.close("}")
+}
+
+priv fn c_body(p: Plan, mut c: Code, op: PlanOp, a: PlanArg, write: str) {
+    match op.body {
+        "application/json" => c.line("json_body(&c, $write);"),
+        "application/x-www-form-urlencoded" => {
+            for f in p.fields_of(a.ty) {
+                c.line("${if f.optional { "if (${a.id}->${f.id}) " } else { "" }}add(&c, &c.form, ${lit(f.wire)}, write_${c_name(p, c_slot(p, f.ty, f.optional))}(c.doc, &${a.id}->${f.id}), ${if f.ty is .List { .. } { "true" } else { "false" }});")
+            }
+            c.line("form_body(&c);")
+        },
+        _ => {
+            c.line("c.body = ${a.id}.data ? ${a.id} : (hyapi_bytes){\"\", 0};")
+            c.line("c.media = ${lit(op.body)};")
+        },
+    }
+}
+
+/// Sends the call, and puts its answer into `out`.
+priv fn c_finish(p: Plan, mut c: Code, op: PlanOp) {
     match op.reply {
         "text/plain" => c.line("return finish_text(&c, out);"),
         _ => {
@@ -1025,7 +1041,6 @@ priv fn c_method(p: Plan, mut c: Code, op: PlanOp) {
             }
         },
     }
-    c.close("}")
 }
 
 /// Two files, `<package>.h` and `<package>.c`, for C11.
@@ -1037,20 +1052,16 @@ pub fn c(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
     })
     let upper = std.text.ascii_upper_str(p.package)
     let kinds = c_containers(p)
-    let h = Code {}
-    h.doc(std.text.join([x.clone() for x in [p.banner(), p.description.clone()] if !x.is_empty()], "\n\n"))
-    h.line("#ifndef HYAPI_H")
-    h.line("#define HYAPI_H")
-    h.line("")
-    for used in ["stdbool", "stddef", "stdint"] { h.line("#include <$used.h>") }
-    h.line("")
-    h.line("#ifdef __cplusplus")
-    h.line("extern \"C\" {")
-    h.line("#endif")
-    h.line("")
-    h.line("/** The server that the client was made for. */")
-    h.line("#define HYAPI_BASE_URL ${lit(p.base_url)}")
-    h.line("")
+    let h = c_header(p, kinds)
+
+    let s = c_source(p, kinds)
+    [
+        File { path: "${p.package}.h", text: h.text.replace("hyapi_", "${p.package}_").replace("HYAPI_", "${upper}_") },
+        File { path: "${p.package}.c", text: s.text.replace("hyapi_", "${p.package}_").replace("HYAPI_", "${upper}_") },
+    ]
+}
+
+priv fn c_codes(p: Plan, mut h: Code) {
     h.line("/** What a call returns: HYAPI_OK, or why it failed. */")
     h.open("typedef enum {")
     h.line("HYAPI_OK = 0,")
@@ -1063,8 +1074,10 @@ pub fn c(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
         h.line("HYAPI_ERROR_$name,")
     }
     h.close("} hyapi_code;")
-    h.block(C_HEAD)
-    h.line("")
+}
+
+/// The names of all types. They come before the fields, because a type can hold any other.
+priv fn c_names(p: Plan, mut h: Code, kinds: Vec<hyper.Type>) {
     for t in p.types {
         match t.shape {
             .Choice { values } => {
@@ -1100,6 +1113,50 @@ pub fn c(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
             _ => (),
         }
     }
+}
+
+/// The options, the comment and the prototype of one operation.
+priv fn c_prototype(p: Plan, mut h: Code, op: PlanOp) {
+    if op.args.any({ a => a.optional }) {
+        h.line("")
+        h.line("/** What hyapi_${op.id} takes and can be left out, as NULL. */")
+        h.open("typedef struct {")
+        for a in op.args {
+            if !a.optional { continue }
+            h.doc(a.doc)
+            h.line("${c_type(p, c_slot(p, a.ty, true))}${a.field};")
+        }
+        h.close("} hyapi_${op.type_id};")
+    }
+    let docs: Vec<str> = [op.doc.clone()]
+    let args = ["`${a.id}`: ${a.doc.replace("\n", " ")}" for a in op.args if !a.optional && !a.doc.is_empty()]
+    if args.len() > 0 { docs.push(std.text.join(args, "\n")) }
+    if op.failures.len() > 0 { docs.push("Fails with ${std.text.join(["HYAPI_ERROR_${std.text.ascii_upper_str(f.id)}" for f in op.failures], ", ")}.") }
+    if op.deprecated { docs.push("Deprecated.") }
+    h.line("")
+    h.doc(std.text.join(docs, "\n\n"))
+    h.line("${c_signature(p, op)};")
+}
+
+priv fn c_header(p: Plan, kinds: Vec<hyper.Type>) -> Code {
+    let h = Code {}
+    h.doc(std.text.join([x.clone() for x in [p.banner(), p.description.clone()] if !x.is_empty()], "\n\n"))
+    h.line("#ifndef HYAPI_H")
+    h.line("#define HYAPI_H")
+    h.line("")
+    for used in ["stdbool", "stddef", "stdint"] { h.line("#include <$used.h>") }
+    h.line("")
+    h.line("#ifdef __cplusplus")
+    h.line("extern \"C\" {")
+    h.line("#endif")
+    h.line("")
+    h.line("/** The server that the client was made for. */")
+    h.line("#define HYAPI_BASE_URL ${lit(p.base_url)}")
+    h.line("")
+    c_codes(p, mut h)
+    h.block(C_HEAD)
+    h.line("")
+    c_names(p, mut h, kinds)
     for t in p.types { c_declare(p, mut h, t) }
     // An entry holds its value, so it comes after the types.
     for ty in kinds {
@@ -1112,25 +1169,7 @@ pub fn c(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
     }
     for g in p.groups {
         for op in g.ops {
-            if op.args.any({ a => a.optional }) {
-                h.line("")
-                h.line("/** What hyapi_${op.id} takes and can be left out, as NULL. */")
-                h.open("typedef struct {")
-                for a in op.args {
-                    if !a.optional { continue }
-                    h.doc(a.doc)
-                    h.line("${c_type(p, c_slot(p, a.ty, true))}${a.field};")
-                }
-                h.close("} hyapi_${op.type_id};")
-            }
-            let docs: Vec<str> = [op.doc.clone()]
-            let args = ["`${a.id}`: ${a.doc.replace("\n", " ")}" for a in op.args if !a.optional && !a.doc.is_empty()]
-            if args.len() > 0 { docs.push(std.text.join(args, "\n")) }
-            if op.failures.len() > 0 { docs.push("Fails with ${std.text.join(["HYAPI_ERROR_${std.text.ascii_upper_str(f.id)}" for f in op.failures], ", ")}.") }
-            if op.deprecated { docs.push("Deprecated.") }
-            h.line("")
-            h.doc(std.text.join(docs, "\n\n"))
-            h.line("${c_signature(p, op)};")
+            c_prototype(p, mut h, op)
         }
     }
     h.line("")
@@ -1139,7 +1178,10 @@ pub fn c(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
     h.line("#endif")
     h.line("")
     h.line("#endif")
+    h
+}
 
+priv fn c_source(p: Plan, kinds: Vec<hyper.Type>) -> Code {
     let s = Code {}
     s.line("/* ${p.banner()} */")
     s.line("#include \"${p.package}.h\"")
@@ -1162,9 +1204,6 @@ pub fn c(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
     for ty in kinds { c_container(p, mut s, ty) }
     for t in p.types { c_codec(p, mut s, t) }
     for g in p.groups { for op in g.ops { c_method(p, mut s, op) } }
-    [
-        File { path: "${p.package}.h", text: h.text.replace("hyapi_", "${p.package}_").replace("HYAPI_", "${upper}_") },
-        File { path: "${p.package}.c", text: s.text.replace("hyapi_", "${p.package}_").replace("HYAPI_", "${upper}_") },
-    ]
+    s
 }
 

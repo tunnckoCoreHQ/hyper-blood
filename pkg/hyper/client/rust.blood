@@ -396,13 +396,7 @@ priv fn rust_add(mut c: Code, to: str, wire: str, at: str, list: bool) {
 priv fn rust_method(p: Plan, mut c: Code, op: PlanOp) {
     let need = [a.clone() for a in op.args if !a.optional]
     let may = [a.clone() for a in op.args if a.optional]
-    let docs: Vec<str> = [op.doc.clone()]
-    let args = ["- `${a.id}`: ${a.doc.replace("\n", " ")}" for a in need if !a.doc.is_empty()]
-    if args.len() > 0 { docs.push(std.text.join(args, "\n")) }
-    if op.failures.len() > 0 { docs.push("# Errors\n\n${std.text.join(["- [`Code::${f.id}`]: ${f.message.replace("\n", " ")}" for f in op.failures], "\n")}") }
-    c.line("")
-    rust_doc(mut c, std.text.join(docs, "\n\n"))
-    if op.deprecated { c.line("#[deprecated]") }
+    rust_method_doc(mut c, op)
 
     let params: Vec<str> = ["&self"]
     for a in need { params.push("${a.id}: ${rust_arg(p, a.ty)}") }
@@ -420,29 +414,13 @@ priv fn rust_method(p: Plan, mut c: Code, op: PlanOp) {
     }
     for a in op.args {
         let list: bool = a.ty is .List { .. }
-        let at = if a.optional { if list { "options.${a.field}.iter().flatten()" } else { "&options.${a.field}" } } else { rust_ref(p, a) }
+        let at = rust_from(p, a)
         match a.place {
             .Query => rust_add(mut c, "call.query", a.wire, at, list),
             .Header => rust_add(mut c, "call.headers", a.wire, at, list),
             .Cookie => rust_add(mut c, "call.cookies", a.wire, at, list),
             .Path => (),
-            .Body => {
-                match op.body {
-                    "application/json" => c.line("call.body = serde_json::to_vec(${rust_ref(p, a)}).map_err(argument)?;"),
-                    "application/x-www-form-urlencoded" => {
-                        c.line("let mut form = Vec::new();")
-                        if a.ty is .Ref { name } && p.shape_of(name) is .Some(s) && s is .Object { fields } {
-                            for f in fields {
-                                let many: bool = f.ty is .List { .. }
-                                rust_add(mut c, "form", f.wire, if many && f.optional { "${a.id}.${f.id}.iter().flatten()" } else { "&${a.id}.${f.id}" }, many)
-                            }
-                        }
-                        c.line("call.body = pairs(&form).into_bytes();")
-                    },
-                    _ => c.line("call.body = ${a.id}.to_vec();"),
-                }
-                c.line("call.media = Some(${lit(op.body)});")
-            },
+            .Body => rust_body(p, mut c, op, a),
         }
     }
     c.line(match op.reply {
@@ -453,6 +431,38 @@ priv fn rust_method(p: Plan, mut c: Code, op: PlanOp) {
         _ => "self.client.json(call)",
     })
     c.close("}")
+}
+
+/// Where a method reads an argument: from its own parameters, or from the options.
+priv fn rust_from(p: Plan, a: PlanArg) -> str {
+    if !a.optional { return rust_ref(p, a) }
+    if a.ty is .List { .. } { "options.${a.field}.iter().flatten()" } else { "&options.${a.field}" }
+}
+
+priv fn rust_method_doc(mut c: Code, op: PlanOp) {
+    let docs: Vec<str> = [op.doc.clone()]
+    let args = ["- `${a.id}`: ${a.doc.replace("\n", " ")}" for a in op.args if !a.optional && !a.doc.is_empty()]
+    if args.len() > 0 { docs.push(std.text.join(args, "\n")) }
+    if op.failures.len() > 0 { docs.push("# Errors\n\n${std.text.join(["- [`Code::${f.id}`]: ${f.message.replace("\n", " ")}" for f in op.failures], "\n")}") }
+    c.line("")
+    rust_doc(mut c, std.text.join(docs, "\n\n"))
+    if op.deprecated { c.line("#[deprecated]") }
+}
+
+priv fn rust_body(p: Plan, mut c: Code, op: PlanOp, a: PlanArg) {
+    match op.body {
+        "application/json" => c.line("call.body = serde_json::to_vec(${rust_ref(p, a)}).map_err(argument)?;"),
+        "application/x-www-form-urlencoded" => {
+            c.line("let mut form = Vec::new();")
+            for f in p.fields_of(a.ty) {
+                let many: bool = f.ty is .List { .. }
+                rust_add(mut c, "form", f.wire, if many && f.optional { "${a.id}.${f.id}.iter().flatten()" } else { "&${a.id}.${f.id}" }, many)
+            }
+            c.line("call.body = pairs(&form).into_bytes();")
+        },
+        _ => c.line("call.body = ${a.id}.to_vec();"),
+    }
+    c.line("call.media = Some(${lit(op.body)});")
 }
 
 /// A crate: `Cargo.toml` and `src/lib.rs`.

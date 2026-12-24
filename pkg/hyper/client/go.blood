@@ -392,76 +392,84 @@ priv fn go_declare(p: Plan, mut c: Code, t: PlanType) {
             for v in variants { c.line("${v.id} *${v.type_id}") }
             c.close("}")
             c.line("")
-            c.line("// MarshalJSON writes the variant that is set.")
-            c.open("func (v ${t.id}) MarshalJSON() ([]byte, error) {")
-            c.line("switch {")
-            for v in variants {
-                c.line("case v.${v.id} != nil:")
-                c.depth += 1
-                c.line(
-                    if !tag.is_empty() { "return tagged(${lit(tag)}, ${lit(v.wire)}, v.${v.id})" }
-                    else if v.fields.len() == 0 { "return json.Marshal(${lit(v.wire)})" }
-                    else { "return json.Marshal(map[string]any{${lit(v.wire)}: v.${v.id}})" },
-                )
-                c.depth -= 1
-            }
-            c.line("}")
-            c.line("return nil, errVariant")
-            c.close("}")
+            go_marshal(mut c, t.id, tag, variants)
             c.line("")
-            c.line("// UnmarshalJSON reads the variant that the JSON names.")
-            c.open("func (v *${t.id}) UnmarshalJSON(data []byte) error {")
-            c.line("*v = ${t.id}{}")
-            if !tag.is_empty() {
-                c.line("var head map[string]json.RawMessage")
-                c.open("if err := json.Unmarshal(data, &head); err != nil {")
-                c.line("return err")
-                c.close("}")
-                c.line("var name string")
-                c.open("if err := json.Unmarshal(head[${lit(tag)}], &name); err != nil {")
-                c.line("return err")
-                c.close("}")
-                c.line("switch name {")
-                for v in variants {
-                    c.line("case ${lit(v.wire)}:")
-                    c.depth += 1
-                    c.line("v.${v.id} = new(${v.type_id})")
-                    c.line("return decode(data, v.${v.id})")
-                    c.depth -= 1
-                }
-                c.line("}")
-            } else {
-                c.line("var name string")
-                c.open("if json.Unmarshal(data, &name) == nil {")
-                c.line("switch name {")
-                for v in variants {
-                    if v.fields.len() > 0 { continue }
-                    c.line("case ${lit(v.wire)}:")
-                    c.depth += 1
-                    c.line("v.${v.id} = new(${v.type_id})")
-                    c.line("return nil")
-                    c.depth -= 1
-                }
-                c.line("}")
-                c.line("return fmt.Errorf(\"${t.id} has no such variant: %q\", name)")
-                c.close("}")
-                c.line("var body map[string]json.RawMessage")
-                c.open("if err := json.Unmarshal(data, &body); err != nil {")
-                c.line("return err")
-                c.close("}")
-                for v in variants {
-                    if v.fields.len() == 0 { continue }
-                    c.open("if data, ok := body[${lit(v.wire)}]; ok {")
-                    c.line("v.${v.id} = new(${v.type_id})")
-                    c.line("return decode(data, v.${v.id})")
-                    c.close("}")
-                }
-                c.line("name = string(data)")
-            }
-            c.line("return fmt.Errorf(\"${t.id} has no such variant: %q\", name)")
-            c.close("}")
+            go_unmarshal(mut c, t.id, tag, variants)
         },
     }
+}
+
+priv fn go_marshal(mut c: Code, id: str, tag: str, variants: Vec<PlanVariant>) {
+    c.line("// MarshalJSON writes the variant that is set.")
+    c.open("func (v ${id}) MarshalJSON() ([]byte, error) {")
+    c.line("switch {")
+    for v in variants {
+        c.line("case v.${v.id} != nil:")
+        c.depth += 1
+        c.line(
+            if !tag.is_empty() { "return tagged(${lit(tag)}, ${lit(v.wire)}, v.${v.id})" }
+            else if v.fields.len() == 0 { "return json.Marshal(${lit(v.wire)})" }
+            else { "return json.Marshal(map[string]any{${lit(v.wire)}: v.${v.id}})" },
+        )
+        c.depth -= 1
+    }
+    c.line("}")
+    c.line("return nil, errVariant")
+    c.close("}")
+}
+
+priv fn go_unmarshal(mut c: Code, id: str, tag: str, variants: Vec<PlanVariant>) {
+    c.line("// UnmarshalJSON reads the variant that the JSON names.")
+    c.open("func (v *${id}) UnmarshalJSON(data []byte) error {")
+    c.line("*v = ${id}{}")
+    if !tag.is_empty() {
+        c.line("var head map[string]json.RawMessage")
+        c.open("if err := json.Unmarshal(data, &head); err != nil {")
+        c.line("return err")
+        c.close("}")
+        c.line("var name string")
+        c.open("if err := json.Unmarshal(head[${lit(tag)}], &name); err != nil {")
+        c.line("return err")
+        c.close("}")
+        c.line("switch name {")
+        for v in variants {
+            c.line("case ${lit(v.wire)}:")
+            c.depth += 1
+            c.line("v.${v.id} = new(${v.type_id})")
+            c.line("return decode(data, v.${v.id})")
+            c.depth -= 1
+        }
+        c.line("}")
+    } else {
+        c.line("var name string")
+        c.open("if json.Unmarshal(data, &name) == nil {")
+        c.line("switch name {")
+        for v in variants {
+            if v.fields.len() > 0 { continue }
+            c.line("case ${lit(v.wire)}:")
+            c.depth += 1
+            c.line("v.${v.id} = new(${v.type_id})")
+            c.line("return nil")
+            c.depth -= 1
+        }
+        c.line("}")
+        c.line("return fmt.Errorf(\"${id} has no such variant: %q\", name)")
+        c.close("}")
+        c.line("var body map[string]json.RawMessage")
+        c.open("if err := json.Unmarshal(data, &body); err != nil {")
+        c.line("return err")
+        c.close("}")
+        for v in variants {
+            if v.fields.len() == 0 { continue }
+            c.open("if data, ok := body[${lit(v.wire)}]; ok {")
+            c.line("v.${v.id} = new(${v.type_id})")
+            c.line("return decode(data, v.${v.id})")
+            c.close("}")
+        }
+        c.line("name = string(data)")
+    }
+    c.line("return fmt.Errorf(\"${id} has no such variant: %q\", name)")
+    c.close("}")
 }
 
 /// Adds the value `at` with `add`, once for each item of a list.
@@ -487,13 +495,7 @@ priv fn go_method(p: Plan, mut c: Code, g: PlanGroup, op: PlanOp) {
         }
         c.close("}")
     }
-    let docs: Vec<str> = [op.doc.clone()]
-    let args = ["${a.id}: ${a.doc.replace("\n", " ")}" for a in need if !a.doc.is_empty()]
-    if args.len() > 0 { docs.push(std.text.join(args, "\n")) }
-    if op.failures.len() > 0 { docs.push("It fails with ${std.text.join([f.id.clone() for f in op.failures], ", ")}.") }
-    if op.deprecated { docs.push("Deprecated: the API marks this operation as deprecated.") }
-    c.line("")
-    go_doc(mut c, op.id, std.text.join(docs, "\n\n"))
+    go_method_doc(mut c, op)
 
     let params: Vec<str> = ["ctx context.Context"]
     for a in need { params.push("${a.id} ${go_type(p, a.ty)}") }
@@ -517,20 +519,7 @@ priv fn go_method(p: Plan, mut c: Code, g: PlanGroup, op: PlanOp) {
             .Header => go_add(mut c, "in.addHeader(", a, a.id),
             .Cookie => go_add(mut c, "in.addCookie(", a, a.id),
             .Path => (),
-            .Body => match op.body {
-                "application/json" => { go_fill(p, mut c, a.id, a.ty); c.line("in.json(${a.id})") },
-                "application/x-www-form-urlencoded" => {
-                    c.line("form := url.Values{}")
-                    if a.ty is .Ref { name } && p.shape_of(name) is .Some(s) && s is .Object { fields } {
-                        for f in fields {
-                            let field = PlanArg { id: f.id.clone(), field: f.id.clone(), wire: f.wire.clone(), place: .Body, ty: f.ty.clone(), optional: f.optional, doc: "" }
-                            go_add(mut c, "in.addTo(form", field, "${a.id}.${f.id}")
-                        }
-                    }
-                    c.line("in.body, in.media = []byte(form.Encode()), ${lit(op.body)}")
-                },
-                _ => c.line("in.body, in.media = ${a.id}, ${lit(op.body)}"),
-            },
+            .Body => go_body(p, mut c, op, a),
         }
     }
     if may.len() > 0 {
@@ -553,6 +542,31 @@ priv fn go_method(p: Plan, mut c: Code, g: PlanGroup, op: PlanOp) {
         _ => c.line("return read[${if op.reply_ty is .Maybe { inner } { go_optional(p, std.Box.get(inner)) } else { go_type(p, op.reply_ty) }}](ctx, a.client, in)"),
     }
     c.close("}")
+}
+
+priv fn go_method_doc(mut c: Code, op: PlanOp) {
+    let docs: Vec<str> = [op.doc.clone()]
+    let args = ["${a.id}: ${a.doc.replace("\n", " ")}" for a in op.args if !a.optional && !a.doc.is_empty()]
+    if args.len() > 0 { docs.push(std.text.join(args, "\n")) }
+    if op.failures.len() > 0 { docs.push("It fails with ${std.text.join([f.id.clone() for f in op.failures], ", ")}.") }
+    if op.deprecated { docs.push("Deprecated: the API marks this operation as deprecated.") }
+    c.line("")
+    go_doc(mut c, op.id, std.text.join(docs, "\n\n"))
+}
+
+priv fn go_body(p: Plan, mut c: Code, op: PlanOp, a: PlanArg) {
+    match op.body {
+        "application/json" => { go_fill(p, mut c, a.id, a.ty); c.line("in.json(${a.id})") },
+        "application/x-www-form-urlencoded" => {
+            c.line("form := url.Values{}")
+            for f in p.fields_of(a.ty) {
+                let field = PlanArg { id: f.id.clone(), field: f.id.clone(), wire: f.wire.clone(), place: .Body, ty: f.ty.clone(), optional: f.optional, doc: "" }
+                go_add(mut c, "in.addTo(form", field, "${a.id}.${f.id}")
+            }
+            c.line("in.body, in.media = []byte(form.Encode()), ${lit(op.body)}")
+        },
+        _ => c.line("in.body, in.media = ${a.id}, ${lit(op.body)}"),
+    }
 }
 
 /// One file, `<package>.go`, for Go 1.24 or later.

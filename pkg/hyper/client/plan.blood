@@ -156,6 +156,11 @@ pub fn Plan.shape_of(p: Plan, name: str) -> Option<PlanShape> {
     .None
 }
 
+/// The fields of an object, which a form sends one by one. Any other type has none.
+pub fn Plan.fields_of(p: Plan, ty: hyper.Type) -> Vec<PlanField> {
+    if ty is .Ref { name } && p.shape_of(name) is .Some(s) && s is .Object { fields } { fields.clone() } else { [] }
+}
+
 /// Whether a value of `ty` is one string in JSON, so it stands unquoted in a path or a query.
 pub fn Plan.is_text(p: Plan, ty: hyper.Type) -> bool {
     match ty {
@@ -315,10 +320,8 @@ priv fn plan_op(e: hyper.Endpoint, spec: hyper.Spec, style: Style, mut names: Na
     }
 }
 
-priv fn plan(spec: hyper.Spec, options: Options, style: Style) -> Plan {
-    let shown: Vec<hyper.Endpoint> = [e.clone() for e in spec.endpoints if !e.hidden]
-    let names = Names.new(style.types_taken)
-
+/// The types that the shown operations read or write.
+priv fn plan_types(spec: hyper.Spec, shown: Vec<hyper.Endpoint>, style: Style, mut names: Names) -> Vec<PlanType> {
     let written: Vec<str> = []
     let read: Vec<str> = []
     for e in shown {
@@ -351,7 +354,11 @@ priv fn plan(spec: hyper.Spec, options: Options, style: Style) -> Plan {
         }
         types.push(PlanType { id, name: d.name.clone(), doc: d.doc.trim().clone(), shape, read: read.contains(d.name), written: written.contains(d.name) })
     }
+    types
+}
 
+/// The failures of the shown operations, then the ones that every API has. A code counts once.
+priv fn plan_failures(shown: Vec<hyper.Endpoint>, style: Style, mut names: Names) -> Vec<PlanFailure> {
     let failures: Vec<PlanFailure> = []
     let apart: bool = !style.failures_apart.is_empty()
     let codes = Names.new(style.failures_apart)
@@ -365,7 +372,11 @@ priv fn plan(spec: hyper.Spec, options: Options, style: Style) -> Plan {
         if failures.any({ x => x.code == code }) { continue }
         failures.push(PlanFailure { id: if apart { codes.give(code, style.values, style) } else { names.give("${style.failure_first}_${code}_${style.failure}", style.types, style) }, code: code.clone(), message: message.clone(), fix: "" })
     }
+    failures
+}
 
+/// The shown operations, by their API.
+priv fn plan_groups(spec: hyper.Spec, shown: Vec<hyper.Endpoint>, style: Style, mut names: Names, failures: Vec<PlanFailure>) -> Vec<PlanGroup> {
     let groups: Vec<PlanGroup> = []
     let group_ids = Names.new(style.methods_taken)
     let ids = Names.new(style.methods_taken)
@@ -379,7 +390,16 @@ priv fn plan(spec: hyper.Spec, options: Options, style: Style) -> Plan {
         }
         groups.push(PlanGroup { id: group_ids.give(e.api, style.fields, style), type_id, name: e.api.clone(), ops })
     }
+    groups
+}
 
+priv fn plan(spec: hyper.Spec, options: Options, style: Style) -> Plan {
+    let shown: Vec<hyper.Endpoint> = [e.clone() for e in spec.endpoints if !e.hidden]
+    let names = Names.new(style.types_taken)
+
+    let types = plan_types(spec, shown, style, mut names)
+    let failures = plan_failures(shown, style, mut names)
+    let groups = plan_groups(spec, shown, style, mut names, failures)
     let given = if options.package.is_empty() { spec.title.clone() } else { options.package.clone() }
     Plan {
         title: if spec.title.is_empty() { "API" } else { spec.title.clone() }, version: spec.version.clone(), description: spec.description.clone(),
