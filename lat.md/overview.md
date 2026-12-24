@@ -96,6 +96,16 @@ A caller of a slow operation could get `504` after a time while the operation go
 
 So [[pkg/hyper/concurrency/concurrency.blood]] limits how many calls of one operation run at once. It is a plugin and not an option of the workers, because it needs only the route of a request.
 
+### What was measured and left as it is
+
+Each of these looked like a way to a faster library, and the numbers said no. The rows of the benchmark are in [[docs/guide/benchmarks.md]].
+
+- **`io_uring` with workers: no.** It would need a change in `pkg/http`, as [[overview#Overview#The core#Three ways to serve]] says. Without pipelining there is little to win: `hyper.serve` with it answers 5% more JSON requests than a quick route of `hyper.run` without it.
+- **The cost on top of `pkg/http`: no.** A request costs 0.1 to 0.25 µs more in memory, and about 22 µs with its socket. Only pipelining shows it, with 6%. It is time for checks that stay, and only reading parameters makes one more allocation.
+- **The build: no.** In a first release build of `examples/shelf`, Clang took 33 of 44 seconds, and all derivers together 2. After one change, a build took 2.4 seconds with `--dev` and 3.9 with `--release`.
+- **The size: no.** The client generators are a fifth of the code of `examples/shelf`, and the command `clients` needs them. With `--opt s` the benchmark program is 15% smaller, and answers a request 6 to 10% slower in memory.
+- **The memory: no.** One idle server takes 4 to 5 MB, and one under load 6 to 8 MB.
+
 ## GraphQL is not an output
 
 [[examples/graphql/main.blood]] mounts graphql-blood on one route of an app, and both read the same service. No package of this repo depends on it, so only an app that wants GraphQL fetches it.
