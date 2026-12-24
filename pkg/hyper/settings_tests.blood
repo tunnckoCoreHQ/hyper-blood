@@ -1,0 +1,74 @@
+namespace hyper.settings_tests
+
+@derive(hyper.Api)
+shareable service Shop {
+    @hyper.get(path: "/list")
+    fn list() -> str
+    @hyper.post(path: "/pay")
+    @hyper.raw_body(data)
+    fn pay(data: Vec<u8>) -> str
+}
+layer ShopLive: Shop {
+    fn list() -> str { "" }
+    fn pay(data: Vec<u8>) -> str { "" }
+}
+
+/// Every operation says `@hyper.meta(key: value)`, and nothing when `key` is empty.
+layer Says(key: str, value: str): hyper.App needs { hyper.App } {
+    fn spec() -> hyper.Spec {
+        let s = hyper.App.spec()
+        if !key.is_empty() { for e in mut s.endpoints { e.meta.push((key.clone(), value.clone())) } }
+        s
+    }
+    ..
+}
+
+/// Every plugin that reads a setting, around an app that says `key: value`. Gives the reason when the app does not start, and otherwise the ids of the operations that got a failure.
+fn start(plugin: str, key: str, value: str) -> str needs { hyper.App, hyper.store.Store, std.sys.Clock, std.sys.Random } {
+    let github = hyper.webhook.Source { name: "github", scheme: .GitHub, secrets: ["0123456789abcdef"] }
+    try {
+        provide { Says(key, value) } {
+            match plugin {
+                "cache" => provide { hyper.cache.Plugin(hyper.cache.Config {}) } { failing() },
+                "circuit" => provide { hyper.circuit.Plugin(hyper.circuit.Config {}) } { failing() },
+                "compress" => provide { hyper.compress.Plugin(hyper.compress.Config {}) } { failing() },
+                "concurrency" => provide { hyper.concurrency.Plugin(hyper.concurrency.Config {}) } { failing() },
+                "csrf" => provide { hyper.session.Sessions(hyper.session.Config {}) } { failing() },
+                "idempotency" => provide { hyper.idempotency.Plugin(hyper.idempotency.Config {}) } { failing() },
+                "rate_limit" => provide { hyper.rate_limit.Plugin(hyper.rate_limit.Config {}) } { failing() },
+                _ => provide { hyper.webhook.Webhooks([github]) } { failing() },
+            }
+        }
+    } catch { hyper.BadConfig { plugin: who, reason } => "$who, $reason" }
+}
+fn failing() -> str needs { hyper.App } { std.text.join([e.id() for e in hyper.App.spec().endpoints if !e.failures.is_empty()], " ") }
+
+test "a setting that makes no sense stops the start, and the reason names the operation, the key and the text" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), ShopLive, Shop.App } {
+        let cases = [
+            ("cache", "cache", "soon", "a time such as `60s`"), ("cache", "cache_stale", "x", "a time such as `60s`"), ("circuit", "circuit", "", "a name"),
+            ("compress", "compress", "nevr", "`always` or `never`"), ("concurrency", "max_running", "many", "a number above 0"), ("concurrency", "max_running", "0", "a number above 0"),
+            ("csrf", "csrf", "Off", "`off`"), ("idempotency", "idempotency", "yes", "`required` or `off`"), ("rate_limit", "rate_limit", "10 per minute", "a limit such as `10/1m`"),
+            ("rate_limit", "rate_by", "ip", "`address`"), ("webhook", "webhook", "gitlab", "the name of a source"),
+        ]
+        for (plugin, key, text, want) in cases { assert start(plugin, key, text) == "$plugin, shop_list: `$text` in `$key` is not $want" }
+    }
+}
+
+test "a rule between two settings stops the start too" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), ShopLive, Shop.App } {
+        assert start("rate_limit", "rate_by", "address") == "rate_limit, shop_list: `rate_by` needs a `rate_limit` beside it"
+        assert start("cache", "cache", "60s") == "cache, shop_pay: it is no `GET`, so its answer cannot be kept"
+        assert start("webhook", "webhook", "github").starts_with("webhook, shop_list: it takes no body")
+    }
+}
+
+test "the operations with a setting are the ones that say in the description that they can fail" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), ShopLive, Shop.App } {
+        assert start("circuit", "", "") == "" && start("circuit", "circuit", "bank") == "shop_list shop_pay"
+        assert start("concurrency", "", "") == "" && start("concurrency", "max_running", "2") == "shop_list shop_pay"
+        assert start("rate_limit", "", "") == "" && start("rate_limit", "rate_limit", "10/1m") == "shop_list shop_pay"
+        assert start("idempotency", "", "") == "shop_pay" && start("idempotency", "idempotency", "off") == ""
+        assert start("compress", "compress", "never") == ""
+    }
+}

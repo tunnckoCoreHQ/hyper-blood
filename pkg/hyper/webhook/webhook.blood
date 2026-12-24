@@ -203,17 +203,21 @@ pub fn Source.check(s: Source) fails { hyper.BadConfig } {
     }
 }
 
-/// The source of each operation that has one.
-priv fn bind(sources: Vec<Source>) -> Vec<(u32, u64)> needs { hyper.App } fails { hyper.BadConfig } {
+/// The place in `sources` of the source of each operation that has one.
+priv fn bind(sources: Vec<Source>) -> Map<u32, u64> needs { hyper.App } fails { hyper.BadConfig } {
     for s in sources { s.check()? }
-    let out: Vec<(u32, u64)> = []
-    for e in hyper.App.spec().endpoints {
-        let .Some(name) = e.meta_of("webhook") else { continue }
-        let at = sources.find_index({ s => s.name == name }) ?? fail hyper.BadConfig { plugin: "webhook", reason: "$name: the operation ${e.id()} names it, and no source has this name" }
-        if e.body.media.is_empty() { fail hyper.BadConfig { plugin: "webhook", reason: "$name: the operation ${e.id()} takes no body, so there is nothing to check" } }
-        out.push((e.route, at))
-    }
-    out
+    hyper.settings<u64>("webhook", { e => try source_of(e, sources) })?
+}
+
+priv fn source_of(e: hyper.Endpoint, sources: Vec<Source>) -> Option<u64> fails { hyper.BadSetting } {
+    let at = e.setting<u64>("webhook", "the name of a source", { t => place_of(sources, t) })?
+    if at.is_some() && e.body.media.is_empty() { fail hyper.BadSetting { why: "it takes no body, so `webhook` has nothing to check" } }
+    at
+}
+
+priv fn place_of(sources: Vec<Source>, name: str) -> Option<u64> {
+    for i in 0..sources.len() { if sources[i].name == name { return .Some(i) } }
+    .None
 }
 
 /// Checks each operation with `@hyper.meta(webhook: "name")`, and makes its source the caller.
@@ -222,25 +226,19 @@ priv fn bind(sources: Vec<Source>) -> Vec<(u32, u64)> needs { hyper.App } fails 
 /// and `409` while it still runs. After an answer that is not `2xx`, the sender may try again.
 /// The id and the time are in `ctx` as `webhook.id` and `webhook.timestamp`.
 pub layer Webhooks(sources: Vec<Source>): hyper.App needs { hyper.App, hyper.store.Store, std.sys.Clock, std.sys.Random } fails { hyper.BadConfig } {
-    let bound: Vec<(u32, u64)> = bind(sources)?
+    let bound: Map<u32, u64> = bind(sources)?
 
     fn spec() -> hyper.Spec {
         let s = hyper.App.spec()
         hyper.store.note_memory(mut s, "hyper.webhook")
-        for e in mut s.endpoints {
-            if e.meta_of("webhook") is .None { continue }
-            for f in hyper.Failure.all<Refused>() { e.add_failure(f) }
-            e.add_failure(IN_PROGRESS)
-            e.add_failure(hyper.store.DOWN)
-        }
+        let failures = hyper.Failure.all<Refused>()
+        for f in [IN_PROGRESS, hyper.store.DOWN] { failures.push(f.clone()) }
+        s.fails_on(bound, failures)
         s
     }
 
     fn handle(mut c: hyper.Ctx) -> http.Response {
-        for (route, at) in bound {
-            if route == c.route() { return receive(mut c, sources[at]) }
-        }
-        hyper.App.handle(mut c)
+        match bound.lookup(c.route()) { .Some(at) => receive(mut c, sources[at]), .None => hyper.App.handle(mut c) }
     }
     ..
 }

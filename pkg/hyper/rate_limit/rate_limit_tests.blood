@@ -21,14 +21,6 @@ layer ShopLive: Shop {
     fn sign_in() -> str { "in" }
 }
 
-@derive(hyper.Api)
-shareable service Wrong {
-    @hyper.get(path: "/w")
-    @hyper.meta(rate_limit: "10 per minute")
-    fn w() -> str
-}
-layer WrongLive: Wrong { fn w() -> str { "w" } }
-
 /// The visitor behind the socket `peer`, and the caller `user` when there is one.
 fn at(peer: str, user: str = "") -> hyper.testing.Visitor {
     let v = if user.is_empty() { hyper.testing.Visitor {} } else { hyper.testing.known(user) }
@@ -73,22 +65,6 @@ test "a limit by address does not start over with another account" {
     }
 }
 
-@derive(hyper.Api)
-shareable service Vague {
-    @hyper.get(path: "/v")
-    @hyper.meta(rate_limit: "2/1m", rate_by: "ip")
-    fn v() -> str
-}
-layer VagueLive: Vague { fn v() -> str { "v" } }
-
-@derive(hyper.Api)
-shareable service Alone {
-    @hyper.get(path: "/v")
-    @hyper.meta(rate_by: "address")
-    fn v() -> str
-}
-layer AloneLive: Alone { fn v() -> str { "v" } }
-
 test "an operation has a limit of its own, beside the one of the app" {
     provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), ShopLive, Shop.App, Plugin(Config { limit: 5 }) } {
         let first = call(.Post, "/login")
@@ -121,11 +97,6 @@ test "a limit that makes no sense stops the start" {
         let ok = try { provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), ShopLive, Shop.App, Plugin(Config { limit: 5, window: w.clone() }) } { true } } catch { hyper.BadConfig { .. } => false, hyper.store.Unavailable { .. } => true }
         assert !ok
     }
-    let ok = try { provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), WrongLive, Wrong.App, Plugin(Config {}) } { true } } catch { hyper.BadConfig { reason, .. } => reason.contains("wrong_w") == false, hyper.store.Unavailable { .. } => true }
-    assert !ok
-    let vague = try { provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), VagueLive, Vague.App, Plugin(Config {}) } { "" } } catch { hyper.BadConfig { reason, .. } => reason.clone(), hyper.store.Unavailable { why } => why.clone() }
-    let alone = try { provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), AloneLive, Alone.App, Plugin(Config { limit: 5 }) } { "" } } catch { hyper.BadConfig { reason, .. } => reason.clone(), hyper.store.Unavailable { why } => why.clone() }
-    assert vague.contains("`ip`") && vague.contains("vague_v") && alone.contains("alone_v")
 }
 
 test "the description says which operations answer 429" {

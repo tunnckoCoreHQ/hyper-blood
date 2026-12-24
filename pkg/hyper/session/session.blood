@@ -447,7 +447,7 @@ priv fn private_by_default(c: hyper.Ctx, move answer: http.Response) -> http.Res
 /// When the store is down, a request with a session cookie gets `503`, and so does a sign-in.
 pub layer Sessions(config: Config): hyper.App needs { hyper.App, hyper.store.Store, std.sys.Clock, std.sys.Random } fails { hyper.BadConfig } {
     let ready: bool = checked(config)?
-    let open: Vec<u32> = csrf_off()
+    let open: Map<u32, bool> = hyper.internal.csrf_off()?
 
     fn spec() -> hyper.Spec {
         let s = hyper.App.spec()
@@ -457,7 +457,7 @@ pub layer Sessions(config: Config): hyper.App needs { hyper.App, hyper.store.Sto
         for e in mut s.endpoints {
             if e.is_read_only() { continue }
             e.add_failure(hyper.Failure.all<Refused>()[0])
-            if e.meta_of("csrf") == .Some("off") { continue }
+            if open.contains(e.route) { continue }
             for f in hyper.Failure.all<hyper.csrf.Refused>() { e.add_failure(f) }
         }
         s
@@ -502,5 +502,3 @@ pub layer Sessions(config: Config): hyper.App needs { hyper.App, hyper.store.Sto
     }
     ..
 }
-
-priv fn csrf_off() -> Vec<u32> needs { hyper.App } { hyper.internal.csrf_off(hyper.App.spec()) }

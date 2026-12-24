@@ -22,14 +22,18 @@ priv fn time(text: str, field: str) -> u64 fails { hyper.BadConfig } {
     ms
 }
 
-priv fn compile(config: Config) -> Times needs { hyper.App } fails { hyper.BadConfig } {
-    for e in hyper.App.spec().endpoints {
-        if e.meta_of("idempotency") is .Some(v) && v != "required" && v != "off" {
-            fail hyper.BadConfig { plugin: "idempotency", reason: "`$v` on ${e.id()} is neither `required` nor `off`" }
-        }
-    }
-    Times { keep_ms: time(config.keep, "keep")?, lock_ms: time(config.lock, "lock")? }
+/// An operation that keeps its answers, and whether it asks for the header.
+struct Guarded { required: bool, endpoint: hyper.Endpoint }
+
+/// Every operation that changes something, but not one that says `off`.
+priv fn guarded() -> Map<u32, Guarded> needs { hyper.App } fails { hyper.BadConfig } { hyper.settings<Guarded>("idempotency", { e => try guard_of(e) })? }
+
+priv fn guard_of(e: hyper.Endpoint) -> Option<Guarded> fails { hyper.BadSetting } {
+    let mode = e.setting<str>("idempotency", "`required` or `off`", { t => if t == "required" || t == "off" { .Some(t.clone()) } else { .None } })? ?? ""
+    if e.is_read_only() || mode == "off" { .None } else { .Some(Guarded { required: mode == "required", endpoint: e.clone() }) }
 }
+
+priv fn times_of(config: Config) -> Times fails { hyper.BadConfig } { Times { keep_ms: time(config.keep, "keep")?, lock_ms: time(config.lock, "lock")? } }
 
 priv fn valid_key(k: str) -> bool {
     if k.is_empty() || k.len() > 255 { return false }
@@ -47,24 +51,20 @@ priv fn replay(kept: str) -> http.Response {
     a.response().with_header("Idempotent-Replayed", "true")
 }
 
-priv fn read_spec() -> hyper.Spec needs { hyper.App } { hyper.App.spec() }
-
 /// Works for `POST`, `PUT`, `PATCH` and `DELETE`. `@hyper.meta(idempotency: "required")` refuses a request without the header, and `"off"` ignores the header.
 ///
 /// In `provide` it comes before the auth plugin, which then runs first, so that a key belongs to its caller.
 pub layer Plugin(move config: Config): hyper.App needs { hyper.App, hyper.store.Store, std.sys.Random } fails { hyper.BadConfig } {
-    let times: Times = compile(config)?
-    let endpoints: hyper.Spec = read_spec()
+    let times: Times = times_of(config)?
+    let kept: Map<u32, Guarded> = guarded()?
 
     /// An operation that requires the header has it as a parameter, so that every output asks for it.
     fn spec() -> hyper.Spec {
         let s = hyper.App.spec()
         hyper.store.note_memory(mut s, "hyper.idempotency")
+        s.fails_on(kept, [REUSED, IN_FLIGHT, INVALID, hyper.store.DOWN])
         for e in mut s.endpoints {
-            let mode = e.meta_of("idempotency") ?? ""
-            if e.is_read_only() || mode == "off" { continue }
-            for f in [REUSED, IN_FLIGHT, INVALID, hyper.store.DOWN] { e.add_failure(f) }
-            if mode != "required" { continue }
+            if !(kept.get_view(e.route) is .Some(g) && g.required) { continue }
             e.add_failure(MISSING)
             e.params.push(hyper.Param { name: "idempotency_key", wire: "Idempotency-Key", at: .Header, ty: .Text, doc: "A new random value for each new request, and the same one for a retry." })
         }
@@ -72,15 +72,14 @@ pub layer Plugin(move config: Config): hyper.App needs { hyper.App, hyper.store.
     }
 
     fn handle(mut c: hyper.Ctx) -> http.Response {
-        let .Some(e) = endpoints.by_route(c.route()) else { return hyper.App.handle(mut c) }
-        let mode = e.meta_of("idempotency") ?? ""
-        if e.is_read_only() || mode == "off" { return hyper.App.handle(mut c) }
+        let .Some(g) = kept.get_view(c.route()) else { return hyper.App.handle(mut c) }
+        let e = g.endpoint
         // The dispatcher refuses this caller, and must do so for a replay too.
         if e.auth && (try hyper.guard(c, std.text.join(e.scopes, " "))).is_err() { return hyper.App.handle(mut c) }
 
         let given = hyper.internal.header_values(c, "Idempotency-Key")
         if given.is_empty() {
-            if mode != "required" { return hyper.App.handle(mut c) }
+            if !g.required { return hyper.App.handle(mut c) }
             return MISSING.response()
         }
         if given.len() > 1 || !valid_key(given[0]) {

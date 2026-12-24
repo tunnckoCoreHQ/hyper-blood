@@ -11,19 +11,13 @@ pub struct Config {
 @hyper.Failure(status: 503, code: "operation_busy", message: "Too many calls of this operation run at the moment.", fix: "Try again in a moment.")
 struct Busy {}
 
-priv fn limits(config: Config) -> Map<u32, u64> needs { hyper.App } fails { hyper.BadConfig } {
-    let out: Map<u32, u64> = Map.new()
-    for e in hyper.App.spec().endpoints {
-        let own = e.meta_of("max_running")
-        let limit = match own {
-            .Some(text) => std.num.parse_u64(text) ?? 0,
-            .None => config.limit,
-        }
-        if own is .Some(text) && limit == 0 { fail hyper.BadConfig { plugin: "concurrency", reason: "`${e.id()}` has `max_running: \"$text\"`, which is not a number above 0" } }
-        if limit > 0 { out.insert(e.route, limit) }
-    }
-    out
+priv fn above_zero(text: str) -> Option<u64> { match (try std.num.parse_u64(text)).ok() { .Some(n) if n > 0 => .Some(n), _ => .None } }
+
+priv fn limit_of(e: hyper.Endpoint, config: Config) -> Option<u64> fails { hyper.BadSetting } {
+    let own = e.setting<u64>("max_running", "a number above 0", { t => above_zero(t) })?
+    if own is .None && config.limit > 0 { .Some(config.limit) } else { own }
 }
+priv fn limits(config: Config) -> Map<u32, u64> needs { hyper.App } fails { hyper.BadConfig } { hyper.settings<u64>("concurrency", { e => try limit_of(e, config) })? }
 
 priv fn nothing_runs() -> std.sync.Shared<std.sync.Mutex<Map<u32, u64>>> { std.sync.Shared.new_mutex<Map<u32, u64>>(Map.new()) }
 
@@ -36,7 +30,7 @@ pub layer Plugin(config: Config): hyper.App needs { hyper.App } fails { hyper.Ba
 
     fn spec() -> hyper.Spec {
         let s = hyper.App.spec()
-        for e in mut s.endpoints { if rules.contains(e.route) { e.add_failure(hyper.Failure.one(Busy {})) } }
+        s.fails_on(rules, [hyper.Failure.one(Busy {})])
         s
     }
 

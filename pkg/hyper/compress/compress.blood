@@ -30,22 +30,21 @@ priv fn ambient(c: hyper.Ctx) -> bool {
 }
 
 pub layer Plugin(config: Config): hyper.App needs { hyper.App } fails { hyper.BadConfig } {
-    let always: Set<u32> = marked("always")
-    let never: Set<u32> = marked("never")
+    let modes: Map<u32, Mode> = modes_of()?
     let level: u8 = checked_level(config)?
 
     fn handle(mut c: hyper.Ctx) -> http.Response {
         let accept = c.header("Accept-Encoding") ?? ""
         let risky: bool = ambient(c)
-        let route: u32 = c.route()
+        let mode = modes.lookup(c.route()) ?? .Usual
         let answer = hyper.App.handle(mut c)
 
-        if !worth_it(c.reply_header(answer, "Content-Type") ?? "") || never.contains(route) { return answer }
+        if !worth_it(c.reply_header(answer, "Content-Type") ?? "") || mode is .Never { return answer }
         if c.reply_header(answer, "Content-Encoding").is_some() { return answer }
         if std.text.ascii_lower_str(c.reply_header(answer, "Cache-Control") ?? "").contains("no-transform") { return answer }
 
         c.vary(mut answer, "Accept-Encoding")
-        if risky && !always.contains(route) && c.get(PUBLIC) != .Some("yes") { return answer }
+        if risky && !(mode is .Always) && c.get(PUBLIC) != .Some("yes") { return answer }
         if answer.status == 206 || answer.body.len() < config.min_bytes { return answer }
 
         let name: str = if config.zstd && hyper.internal.accepts(accept, "zstd") { "zstd" }
@@ -64,14 +63,13 @@ pub layer Plugin(config: Config): hyper.App needs { hyper.App } fails { hyper.Ba
     ..
 }
 
-/// The routes whose `@hyper.meta(compress: ..)` says `want`.
-priv fn marked(want: str) -> Set<u32> needs { hyper.App } {
-    let out: Set<u32> = Set.new()
-    for e in hyper.App.spec().endpoints {
-        if e.meta_of("compress") == .Some(want.clone()) { let _ = out.insert(e.route) }
-    }
-    out
+@derive(Copy)
+priv enum Mode { Usual, Always, Never }
+
+priv fn mode_of(e: hyper.Endpoint) -> Option<Mode> fails { hyper.BadSetting } {
+    e.setting<Mode>("compress", "`always` or `never`", { t => match t { "always" => .Some(.Always), "never" => .Some(.Never), _ => .None } })?
 }
+priv fn modes_of() -> Map<u32, Mode> needs { hyper.App } fails { hyper.BadConfig } { hyper.settings<Mode>("compress", { e => try mode_of(e) })? }
 
 priv fn checked_level(c: Config) -> u8 fails { hyper.BadConfig } {
     let level: u8 = c.gzip_level

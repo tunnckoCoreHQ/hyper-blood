@@ -143,19 +143,6 @@ test "purge drops the answers with the tag" {
     }
 }
 
-@derive(hyper.Api)
-shareable service Wrong {
-    @hyper.post(path: "/w")
-    @hyper.meta(cache: 60)
-    fn w() -> str
-}
-layer WrongLive: Wrong { fn w() -> str { "w" } }
-
-test "a cache on a POST stops the start" {
-    let ok = try { provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), WrongLive, Wrong.App, Plugin(Config {}) } { true } } catch { hyper.BadConfig { .. } => false, hyper.store.Unavailable { .. } => true }
-    assert !ok
-}
-
 test "a failed refresh leaves the old answer" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, NewsLive, News.App, Plugin(Config {}) } {
         assert body("/kinds/broken") == "- 1"

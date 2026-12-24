@@ -22,21 +22,18 @@ struct Entry {
     answer: Option<hyper.store.Answer> = .None,
 }
 
-priv fn time(e: hyper.Endpoint, name: str) -> u64 fails { hyper.BadConfig } {
-    let text = e.meta_of(name) ?? "0"
-    hyper.store.duration_ms(text) ?? fail hyper.BadConfig { plugin: "cache", reason: "`$text` in `$name` on ${e.id()} is not a time such as `60s`" }
+priv fn time(e: hyper.Endpoint, name: str) -> u64 fails { hyper.BadSetting } { e.setting<u64>(name, "a time such as `60s`", { t => hyper.store.duration_ms(t) })? ?? 0 }
+
+priv fn rule_of(e: hyper.Endpoint) -> Option<Rule> fails { hyper.BadSetting } {
+    let (fresh_ms, stale_ms) = (time(e, "cache")?, time(e, "cache_stale")?)
+    if fresh_ms == 0 { return .None }
+    if !(e.method is .Get) { fail hyper.BadSetting { why: "it is no `GET`, so its answer cannot be kept" } }
+    if fresh_ms > hyper.store.MAX_TTL_MS || stale_ms > hyper.store.MAX_TTL_MS { fail hyper.BadSetting { why: "its time in the cache is too long" } }
+    .Some(Rule { fresh_ms, stale_ms, tags: hyper.internal.words(e.meta_of("cache_tags") ?? "", ","), endpoint: e.clone() })
 }
 
 priv fn compile(config: Config) -> Rules needs { hyper.App } fails { hyper.BadConfig } {
-    let by_route: Map<u32, Rule> = Map.new()
-    for e in hyper.App.spec().endpoints {
-        let fresh_ms = time(e, "cache")?
-        let stale_ms = time(e, "cache_stale")?
-        if fresh_ms == 0 { continue }
-        if !(e.method is .Get) { fail hyper.BadConfig { plugin: "cache", reason: "${e.id()} is no `GET`, so its answer cannot be kept" } }
-        if fresh_ms > hyper.store.MAX_TTL_MS || stale_ms > hyper.store.MAX_TTL_MS { fail hyper.BadConfig { plugin: "cache", reason: "the time on ${e.id()} is too long" } }
-        by_route.insert(e.route, Rule { fresh_ms, stale_ms, tags: hyper.internal.words(e.meta_of("cache_tags") ?? "", ","), endpoint: e.clone() })
-    }
+    let by_route = hyper.settings<Rule>("cache", { e => try rule_of(e) })?
     let refresh_ms = hyper.store.duration_ms(config.refresh) ?? 0
     if refresh_ms == 0 { fail hyper.BadConfig { plugin: "cache", reason: "`${config.refresh}` in `refresh` is not a time such as `30s`" } }
     Rules { by_route, refresh_ms }
