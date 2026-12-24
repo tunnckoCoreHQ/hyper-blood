@@ -42,8 +42,6 @@ priv fn compile(config: Config) -> Rules needs { hyper.App } fails { hyper.BadCo
     Rules { by_route, refresh_ms }
 }
 
-priv fn now_ms() -> u64 needs { std.sys.Clock } { std.num.max<i64>(0, std.sys.Clock.wall().ns / 1_000_000).to_u64() }
-
 priv fn fresh_version() -> str needs { std.sys.Random } fails { hyper.store.Unavailable } {
     try { std.enc.hex_str(std.sys.Random.bytes(16)?) } catch { e => fail hyper.store.Unavailable { why: "no random bytes: $e" } }
 }
@@ -83,7 +81,7 @@ priv fn base_key(c: hyper.Ctx, rule: Rule) -> str {
 
 priv fn vary_key(c: hyper.Ctx, base: str, names: Vec<str>) -> str {
     let parts: Vec<str> = [base.clone()]
-    for n in names { parts.push("$n:${std.text.join(hyper.store.header_values(c, n), "\n")}") }
+    for n in names { parts.push("$n:${std.text.join(hyper.internal.header_values(c, n), "\n")}") }
     hyper.store.key("cache", parts)
 }
 
@@ -160,7 +158,7 @@ pub layer Plugin(move config: Config): hyper.App needs { hyper.App, hyper.store.
         }
 
         let found = try { find(c, rule)? } catch { hyper.store.Unavailable { .. } => return hyper.App.handle(mut c) }
-        let now = now_ms()
+        let now = hyper.internal.now_ms()
         let old: Option<(http.Response, u64)> = match found.entry {
             .Some(x) => match x.answer { .Some(a) => .Some((a.response(), now.saturating_sub(x.at))), .None => .None },
             .None => .None,

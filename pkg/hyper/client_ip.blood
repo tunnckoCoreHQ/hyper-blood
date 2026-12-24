@@ -43,16 +43,9 @@ pub layer TrustedHeader(name: str): App needs { App } {
 /// Every entry of every `X-Forwarded-For` line, from the left to the right. A proxy may add a line
 /// of its own instead of a longer first one, so the first line alone is the one that a caller wrote.
 priv fn ci_forwarded(c: Ctx) -> Vec<str> {
-    let rx: [u8] = c.req.rx.view_of()
-    let span = c.req.head.headers
-    let to: u64 = std.num.min<u64>(span.off.to_u64() + span.len.to_u64(), rx.len())
     let out: Vec<str> = []
-    if span.off.to_u64() >= to { return out }
-    for line in std.text.from_utf8_lossy(rx[span.off.to_u64()..to]).split("\r\n") {
-        let colon: u64 = line.find(":") ?? continue
-        if !line[0..colon].eq_ignore_ascii_case("x-forwarded-for") { continue }
-        let entries: str = line[colon + 1..].clone()
-        for part in entries.split(",") { out.push(part.trim().clone()) }
+    for line in hyper.internal.header_values(c, "X-Forwarded-For") {
+        for part in line.split(",") { out.push(part.trim().clone()) }
     }
     out
 }

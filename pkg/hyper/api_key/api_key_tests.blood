@@ -88,6 +88,6 @@ layer Down: Keys { fn find(_hash: str) -> Option<Key> fails { hyper.store.Unavai
 test "keys that cannot be read let nobody in" {
     provide { VaultLive, Vault.App, Down, Auth(Config {}) } {
         let r = hyper.call(.Get, "/me", "X-API-Key: $CI\r\n")
-        assert r.status == 503 && !text(r).contains("db secret")
+        assert r.status == 503 && r.header("Retry-After") == .Some("1") && !text(r).contains("db secret")
     }
 }

@@ -231,7 +231,7 @@ pub layer Webhooks(sources: Vec<Source>): hyper.App needs { hyper.App, hyper.sto
             if e.meta_of("webhook") is .None { continue }
             for f in hyper.Failure.all<Refused>() { e.add_failure(f) }
             e.add_failure(IN_PROGRESS)
-            e.add_failure(hyper.Failure.all<hyper.store.Unavailable>()[0])
+            e.add_failure(hyper.store.DOWN)
         }
         s
     }
@@ -246,7 +246,7 @@ pub layer Webhooks(sources: Vec<Source>): hyper.App needs { hyper.App, hyper.sto
 }
 
 priv fn receive(mut c: hyper.Ctx, source: Source) -> http.Response needs { hyper.App, hyper.store.Store, std.sys.Clock } {
-    let now_s = hyper.auth.now_ms() / 1000
+    let now_s = hyper.internal.now_ms() / 1000
     let got = try { verify(source, c.req.body_bytes(), now_s, { name => c.header(name) })? } catch { e => return hyper.Failure.one<Refused>(e).response() }
     c.principal = .Some(hyper.Principal { subject: source.name.clone(), scheme: "webhook" })
     c.set("webhook.id", got.id)
@@ -270,5 +270,5 @@ priv fn receive(mut c: hyper.Ctx, source: Source) -> http.Response needs { hyper
             let _ = hyper.store.Store.delete(key)?
         }
         answer
-    } catch { hyper.store.Unavailable { why } => hyper.Failure.one<hyper.store.Unavailable>(hyper.store.Unavailable { why }).response() }
+    } catch { hyper.store.Unavailable { .. } => hyper.store.down() }
 }

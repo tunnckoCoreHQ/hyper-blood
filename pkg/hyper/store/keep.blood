@@ -26,27 +26,12 @@ pub fn duration_ms(text: str) -> Option<u64> {
     match (try std.num.parse_u64(t)).ok() { .Some(v) => (try v.checked_mul(1000)).ok(), .None => .None }
 }
 
-/// Every value of the request header `name`. A caller can send a header twice, and the first line alone would hide the second.
-pub fn header_values(c: hyper.Ctx, name: str) -> Vec<str> {
-    let rx: [u8] = c.req.rx.view_of()
-    let span = c.req.head.headers
-    let from: u64 = span.off.to_u64()
-    let to: u64 = std.num.min<u64>(from + span.len.to_u64(), rx.len())
-    let out: Vec<str> = []
-    if from >= to { return out }
-    for line in std.text.from_utf8_lossy(rx[from..to]).split("\r\n") {
-        let colon: u64 = line.find(":") ?? continue
-        if line[0..colon].eq_ignore_ascii_case(name) { out.push(line[colon + 1..].trim().clone()) }
-    }
-    out
-}
-
 /// Who calls, the same for each request of one caller: the subject, else a hash of the credentials in the request, else `""`.
 pub fn caller(c: hyper.Ctx) -> str {
     if c.principal is .Some(p) { return key("p", [p.scheme.clone(), p.subject.clone()]) }
     let given: Vec<str> = []
     for name in ["authorization", "x-api-key", "cookie"] {
-        for v in header_values(c, name) { given.push("$name:$v") }
+        for v in hyper.internal.header_values(c, name) { given.push("$name:$v") }
     }
     if given.is_empty() { "" } else { key("c", given) }
 }
@@ -55,7 +40,7 @@ pub fn caller(c: hyper.Ctx) -> str {
 pub fn header_params(c: hyper.Ctx, e: hyper.Endpoint) -> Vec<str> {
     let out: Vec<str> = []
     for p in e.params {
-        if p.at is .Header { out.push("${p.wire}:${std.text.join(header_values(c, p.wire), "\n")}") }
+        if p.at is .Header { out.push("${p.wire}:${std.text.join(hyper.internal.header_values(c, p.wire), "\n")}") }
     }
     out
 }

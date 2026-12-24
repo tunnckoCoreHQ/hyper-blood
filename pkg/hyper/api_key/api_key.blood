@@ -78,7 +78,7 @@ pub layer Auth(config: Config): hyper.App needs { hyper.App, Keys } {
         s.add_scheme(hyper.Scheme { name: "api_key", proof: .ApiKey { at: .Header, name: config.header.clone() } })
         if config.bearer { s.add_scheme(hyper.Scheme { name: "api_key_bearer", proof: .Bearer { format: "" } }) }
         s.add_failure(hyper.auth.refusal("API key"))
-        s.add_failure(hyper.Failure.all<hyper.store.Unavailable>()[0])
+        s.add_failure(hyper.store.DOWN)
         s
     }
 
@@ -86,7 +86,7 @@ pub layer Auth(config: Config): hyper.App needs { hyper.App, Keys } {
         let challenge = "Bearer realm=${hyper.auth.quoted(config.realm)}"
         if c.principal is .None {
             if given_key(c, config) is .Some(key) {
-                let found: Option<Key> = try { find_key(key, config.prefix)? } catch { e => return hyper.Failure.one<hyper.store.Unavailable>(e).response() }
+                let found: Option<Key> = try { find_key(key, config.prefix)? } catch { hyper.store.Unavailable { .. } => return hyper.store.down() }
                 let .Some(k) = found else { return hyper.auth.challenged(hyper.auth.refused("API key"), "$challenge, error=\"invalid_token\"") }
                 c.principal = .Some(hyper.Principal { subject: k.id.clone(), scopes: k.scopes.clone(), scheme: "api_key" })
             }

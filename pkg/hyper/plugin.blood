@@ -20,6 +20,27 @@ pub fn Ctx.reply_header(c: Ctx, r: http.Response, name: str) -> Option<str> {
     r.header(name)
 }
 
+/// Every value of the request header `name`. A caller can send a header twice, and the first line alone would hide the second.
+pub fn hyper.internal.header_values(c: Ctx, name: str) -> Vec<str> {
+    let rx: [u8] = c.req.rx.view_of()
+    let span = c.req.head.headers
+    let from: u64 = span.off.to_u64()
+    let to: u64 = std.num.min<u64>(from + span.len.to_u64(), rx.len())
+    let out: Vec<str> = []
+    if from >= to { return out }
+    for line in std.text.from_utf8_lossy(rx[from..to]).split("\r\n") {
+        let colon: u64 = line.find(":") ?? continue
+        if line[0..colon].eq_ignore_ascii_case(name) { out.push(line[colon + 1..].trim().clone()) }
+    }
+    out
+}
+
+/// Milliseconds since 1970.
+pub fn hyper.internal.now_ms() -> u64 needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    if ns <= 0 { 0 } else { ns.to_u64() / 1_000_000 }
+}
+
 /// Whether the comma-separated list `list` holds `item`, in any letter case.
 pub fn hyper.internal.list_has(list: str, item: str) -> bool {
     let want = std.text.ascii_lower_str(item)

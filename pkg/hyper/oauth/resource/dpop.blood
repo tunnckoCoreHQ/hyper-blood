@@ -24,11 +24,11 @@ pub layer Dpop(resource: str): hyper.App needs { hyper.App, Tokens, hyper.store.
                 c.principal = .Some(who)
             } catch {
                 Refused.Invalid { why } => c.set(REFUSED, why),
-                Refused.Unavailable => return unavailable(),
+                Refused.Unavailable => return hyper.auth.down(),
                 hyper.oauth.Error { error, error_description, .. } =>
                     return hyper.problem(401, "invalid_dpop_proof", "The DPoP proof is not valid.", "Send a new proof for this request.")
                         .with_header("WWW-Authenticate", "${proofs()}, error=\"$error\", error_description=\"$error_description\""),
-                hyper.store.Unavailable { why } => return hyper.Failure.one<hyper.store.Unavailable>(hyper.store.Unavailable { why }).response(),
+                hyper.store.Unavailable { .. } => return hyper.store.down(),
             }
         }
         let answer = hyper.App.handle(mut c)

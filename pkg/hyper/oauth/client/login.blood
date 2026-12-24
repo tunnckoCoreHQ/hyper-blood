@@ -184,12 +184,10 @@ priv fn finish(c: Client, m: hyper.oauth.Metadata, keys: std.sync.Shared<std.syn
         who.userinfo = info
     }
 
-    let kept = Kept { client: c.name.clone(), sub: who.subject.clone(), sid, since: now_ms(), id_token: tokens.id_token.clone() }
+    let kept = Kept { client: c.name.clone(), sub: who.subject.clone(), sid, since: hyper.internal.now_ms(), id_token: tokens.id_token.clone() }
     if c.keep_tokens { kept = Kept { access: tokens.access.clone(), refresh: tokens.refresh.clone(), expires: tokens.expires, ..kept } }
     SignedIn { who, kept, return_to: flow.return_to.clone() }
 }
-
-priv fn now_ms() -> u64 needs { std.sys.Clock } { std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / 1_000_000 }
 
 priv fn sign_in(c: Client, m: hyper.oauth.Metadata, keys: std.sync.Shared<std.sync.Mutex<hyper.jose.RemoteState>>, mut ctx: hyper.Ctx) -> http.Response needs { Accounts, hyper.store.Store, http.Client, std.sys.Clock, std.sys.Random } fails { Error } {
     if ctx.get("hyper.session") is .None { fail Error.Misconfigured { why: "put hyper.session.Sessions after Login in provide" } }
@@ -252,8 +250,8 @@ priv fn refreshed(c: Client, m: hyper.oauth.Metadata, keys: std.sync.Shared<std.
 
         let result = try refresh_once(c, m, keys, kept)
         let spent = match result {
-            .Ok(t) => Spent { state: "ok", at: now_ms(), tokens: .Some(t.clone()) },
-            .Err(.Refused { .. }) => Spent { state: "gone", at: now_ms() },
+            .Ok(t) => Spent { state: "ok", at: hyper.internal.now_ms(), tokens: .Some(t.clone()) },
+            .Err(.Refused { .. }) => Spent { state: "gone", at: hyper.internal.now_ms() },
             .Err(.Other(e)) => {
                 let _ = hyper.store.Store.delete(key)?
                 fail e.clone()
@@ -296,7 +294,7 @@ priv fn attach_token(c: Client, found: std.sync.Shared<std.sync.Mutex<Found>>, k
     }
     // The request that sent the token writes the session. Another one writes it only when that request
     // is long over, because two writers at once would answer `409`.
-    if spent.at == 0 || now_ms().saturating_sub(spent.at) > 10_000 { hyper.session.set(mut ctx, SESSION_KEY, std.json.encode(next)) }
+    if spent.at == 0 || hyper.internal.now_ms().saturating_sub(spent.at) > 10_000 { hyper.session.set(mut ctx, SESSION_KEY, std.json.encode(next)) }
     if !next.access.is_empty() { ctx.set(TOKEN_SLOT, next.access) }
 }
 
@@ -340,7 +338,7 @@ priv fn backchannel(c: Client, m: hyper.oauth.Metadata, keys: std.sync.Shared<st
         let used = "oauth-used:logout:${c.name}:${hyper.oauth.digest(claims.jti)}"
         if hyper.store.Store.get(used)?.is_some() { fail bad_token("the logout token was used before") }
         let key = if sid.is_empty() { sub_key(c, claims.sub) } else { sid_key(c, sid) }
-        hyper.store.Store.set(key, "${now_ms()}", ENDED_MS)?
+        hyper.store.Store.set(key, "${hyper.internal.now_ms()}", ENDED_MS)?
         // Last, so that the provider can send the token again when the store failed in between.
         let _ = hyper.store.Store.add(used, "1", 1_800_000)?
     } catch { hyper.store.Unavailable { why } => fail unavailable("the store: $why"), e => fail e }
@@ -420,7 +418,7 @@ pub layer Login(move config: Client): hyper.App needs { hyper.App, Accounts, hyp
         let route = c.route()
         if route < first || route > first + 4 {
             if config.keep_tokens || config.backchannel_logout {
-                follow(config, found, keys, mut c) catch { e => return hyper.Failure.one<hyper.store.Unavailable>(e).response() }
+                follow(config, found, keys, mut c) catch { hyper.store.Unavailable { .. } => return hyper.store.down() }
             }
             return hyper.App.handle(mut c)
         }

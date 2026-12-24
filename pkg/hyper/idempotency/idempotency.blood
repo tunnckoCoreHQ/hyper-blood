@@ -112,7 +112,7 @@ pub layer Plugin(move config: Config): hyper.App needs { hyper.App, hyper.store.
         // The dispatcher refuses this caller, and must do so for a replay too.
         if e.auth && (try hyper.guard(c, std.text.join(e.scopes, " "))).is_err() { return hyper.App.handle(mut c) }
 
-        let given = hyper.store.header_values(c, "Idempotency-Key")
+        let given = hyper.internal.header_values(c, "Idempotency-Key")
         if given.is_empty() {
             if mode != "required" { return hyper.App.handle(mut c) }
             return MISSING.response()

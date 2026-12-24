@@ -1,5 +1,9 @@
 namespace hyper.store
 
+test "a plugin and an operation answer for a dead store with the same failure" {
+    assert hyper.Failure.all<Unavailable>() == [DOWN]
+}
+
 /// What every layer does. `ns` keeps two runs on one server apart.
 fn check_store(ns: str) needs { Store, std.sys.Clock, std.test.Asserts } fails { Unavailable } {
     let k = "$ns:it's; -- a \"key\"\r\n\0 é"
