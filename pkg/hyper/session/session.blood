@@ -51,9 +51,6 @@ pub struct Info {
 
 const MAX_MS: u64 = 34_560_000_000
 const SLOT: str = "hyper.session"
-/// A try fails only because another request wrote, so a loop ends when the others are done. This is far more than that.
-const TRIES: u64 = 10_000
-
 /// What the store holds for a session.
 @derive(std.Json, Eq, Show)
 struct Record {
@@ -226,50 +223,47 @@ priv fn entries(text: Option<str>) -> Vec<Entry> {
     std.json.decode<Vec<Entry>>(t) ?? []
 }
 
-priv fn busy() -> hyper.store.Unavailable { hyper.store.Unavailable { why: "too many requests changed one session at once" } }
+/// Changes the list of the sessions of a subject in one step.
+priv fn relist<T>(subject: str, step: (mut Vec<Entry>) -> T) -> T needs { hyper.store.Store } fails { hyper.store.Unavailable } {
+    hyper.store.change<Vec<Entry>, T>(index_key(subject), MAX_MS, { mut kept =>
+        let list = kept.clone() ?? []
+        let out = step(mut list)
+        if kept.is_some() || !list.is_empty() { kept = .Some(list) }
+        out
+    })?
+}
 
 /// Takes the entries that `ends` picks out of the list, then deletes their sessions. The list comes first: without its entry, a session is over.
 priv fn drop_entries(subject: str, ends: |Entry| -> bool) -> u64 needs { hyper.store.Store } fails { hyper.store.Unavailable } {
-    for _ in 0..TRIES {
-        let was = hyper.store.Store.get(index_key(subject))?
-        let stay: Vec<Entry> = []
-        let gone: Vec<Entry> = []
-        for e in entries(was) { if ends(e) { gone.push(e.clone()) } else { stay.push(e.clone()) } }
-        if gone.is_empty() { return 0 }
-        if hyper.store.Store.swap(index_key(subject), was, std.json.encode(stay), MAX_MS)? {
-            for e in gone { let _ = hyper.store.Store.delete(e.key)? }
-            return gone.len()
-        }
-    }
-    fail busy()
+    let gone = relist(subject, { mut list =>
+        let out = list.filter { e => ends(e) }
+        list.retain { e => !ends(e) }
+        out
+    })?
+    for e in gone { let _ = hyper.store.Store.delete(e.key)? }
+    gone.len()
 }
 
 priv fn add_entry(subject: str, entry: Entry, now: u64, config: Config) needs { hyper.store.Store } fails { hyper.store.Unavailable } {
-    for _ in 0..TRIES {
-        let was = hyper.store.Store.get(index_key(subject))?
-        let live = [e.clone() for e in entries(was) if left(e.created, config.absolute_ms, now) > 0]
+    let gone = relist(subject, { mut list =>
+        let live = [e.clone() for e in list if left(e.created, config.absolute_ms, now) > 0]
         let over = if live.len() >= config.max_per_subject { live.len() - config.max_per_subject + 1 } else { 0 }
-        let stay = live.slice(over, live.len())
-        let gone = live.slice(0, over)
-        stay.push(entry.clone())
-        if hyper.store.Store.swap(index_key(subject), was, std.json.encode(stay), MAX_MS)? {
-            for e in gone { let _ = hyper.store.Store.delete(e.key)? }
-            return
-        }
-    }
-    fail busy()
+        list = live.slice(over, live.len())
+        list.push(entry.clone())
+        live.slice(0, over)
+    })?
+    for e in gone { let _ = hyper.store.Store.delete(e.key)? }
 }
 
 /// Gives a session of the list its new key. False when the session ended in the meantime.
 priv fn move_entry(subject: str, from: str, to: str) -> bool needs { hyper.store.Store } fails { hyper.store.Unavailable } {
-    for _ in 0..TRIES {
-        let was = hyper.store.Store.get(index_key(subject))?
-        let list = entries(was)
-        let at = list.find_index({ e => e.key == from }) ?? return false
-        list[at].key = to.clone()
-        if hyper.store.Store.swap(index_key(subject), was, std.json.encode(list), MAX_MS)? { return true }
-    }
-    fail busy()
+    relist(subject, { mut list =>
+        let found: bool = false
+        for e in mut list {
+            if e.key == from { e.key = to.clone(); found = true }
+        }
+        found
+    })?
 }
 
 /// The milliseconds until `from + span`, or `0`.
@@ -348,13 +342,12 @@ priv fn apply(mut data: Map<str, str>, changes: Vec<Change>) {
 /// Closes the old id, so that no other request can still write under it, and gives its last state.
 priv fn retire(live: Live) -> Option<Record> needs { hyper.store.Store } fails { hyper.store.Unavailable, Refused } {
     if live.id.is_empty() { return .None }
-    for _ in 0..TRIES {
-        let was = hyper.store.Store.get(key_of(live.id))?
-        let .Some(latest) = record_of(was) else { return .None }
-        if !live.fresh { let _ = merged(live, latest)? }
-        if hyper.store.Store.swap(key_of(live.id), was, "", 1000)? { return .Some(latest) }
-    }
-    fail busy()
+    hyper.store.change<Record, Option<Record>>(key_of(live.id), 0, { mut kept =>
+        let latest = kept.clone()
+        if latest is .Some(r) && !live.fresh { let _ = merged(live, r)? }
+        kept = .None
+        latest
+    })?
 }
 
 priv fn commit(c: hyper.Ctx, live: Live, config: Config) -> Outcome needs { hyper.store.Store, std.sys.Clock, std.sys.Random } fails { hyper.store.Unavailable, Refused } {
@@ -409,13 +402,11 @@ priv fn update(live: Live, now: u64, config: Config) -> Outcome needs { hyper.st
     let due = std.num.min(config.idle_ms / 10, 60_000)
     if live.changes.is_empty() && left(mine.seen, due, now) > 0 { return .Keep }
 
-    for _ in 0..TRIES {
-        let was = hyper.store.Store.get(key_of(live.id))?
-        let .Some(latest) = record_of(was) else { return .Keep }
-        let r = Record { data: merged(live, latest)?, seen: std.num.max(now, latest.seen), ..latest.clone() }
-        if hyper.store.Store.swap(key_of(live.id), was, std.json.encode(r), std.num.max(ttl(r, now, config), 1))? { return .Keep }
-    }
-    fail busy()
+    let ms = std.num.max(ttl(Record { seen: now, ..mine.clone() }, now, config), 1)
+    hyper.store.change<Record, ()>(key_of(live.id), ms, { mut kept =>
+        if kept.clone() is .Some(latest) { kept = .Some(Record { data: merged(live, latest)?, seen: std.num.max(now, latest.seen), ..latest.clone() }) }
+    })?
+    .Keep
 }
 
 priv fn agent_of(c: hyper.Ctx) -> str {

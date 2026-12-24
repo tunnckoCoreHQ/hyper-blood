@@ -1,0 +1,36 @@
+/// Read an entry, change it and write it back, without losing what another request wrote in between.
+namespace hyper.store
+
+/// A try fails only because another request wrote, so the loop ends when the others are done. This is far more than that.
+const CHANGE_TRIES: u64 = 10_000
+
+/// Lets `step` change the entry `key`, and gives what `step` gives. `None` is an absent entry, and leaving `None` deletes it.
+///
+///     hyper.store.change<Vec<str>, ()>("tags:$id", 0, { mut tags =>
+///         let all = tags.clone() ?? []
+///         all.push("new")
+///         tags = .Some(all)
+///     })?
+///
+/// When another request wrote first, `step` runs again on what that one wrote. So it only changes its value, and what it does beside that comes after `change`.
+/// Nothing is written when `step` fails or changes nothing. Every write gives the entry `ttl_ms` again. An entry that is not a `V` is [[Unavailable]] and stays as it is.
+pub fn change<V: std.Json, T>(key: str, ttl_ms: u64, step: (mut Option<V>) -> T fails E) -> T needs { Store } fails { E, Unavailable } {
+    for _ in 0..CHANGE_TRIES {
+        let was = Store.get(key)?
+        let value: Option<V> = match was {
+            .Some(text) if !text.is_empty() => .Some(try { std.json.decode<V>(text)? } catch { e => fail Unavailable { why: "the entry is something else: $e" } }),
+            _ => .None,
+        }
+        let out = step(mut value)?
+        let wrote = match value {
+            .Some(v) => {
+                let text = std.json.encode(v)
+                was == .Some(text.clone()) || Store.swap(key, was, text, ttl_ms)?
+            },
+            // A store cannot delete an entry only when it is still the same, so an empty one takes its place for a moment.
+            .None => (was ?? "").is_empty() || Store.swap(key, was, "", 1)?,
+        }
+        if wrote { return out }
+    }
+    fail Unavailable { why: "too many requests changed one entry at once" }
+}

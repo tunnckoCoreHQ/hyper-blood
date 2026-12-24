@@ -80,7 +80,21 @@ fn meter_many(key: str, times: u64) -> u64 needs { Store } {
     for _ in 0..times { if (try Store.meter(key, 50, 3_600_000)) is .Ok(m) && m.ok { ok += 1 } }
     ok
 }
-/// Eight tasks count to the right sum, and each `add` has one winner.
+/// Adds `times` names to one list.
+fn change_many(key: str, task: u64, times: u64) -> u64 needs { Store } {
+    let done: u64 = 0
+    for i in 0..times {
+        let added: Option<()> = try change<Vec<str>, ()>(key, 60000, { mut names =>
+            let all = names.clone() ?? []
+            all.push("$task-$i")
+            names = .Some(all)
+        })
+        if added is .Some(_) { done += 1 }
+    }
+    done
+}
+
+/// Eight tasks count to the right sum, lose no change, and each `add` has one winner.
 fn check_parallel(ns: str, times: u64) needs { Store, std.tasks.Tasks, std.test.Asserts } fails { Unavailable } {
     let key = "$ns:race"
     let wins = std.tasks.par_map([0u64, 1, 2, 3, 4, 5, 6, 7], { _ => add_many(key, times) })
@@ -91,6 +105,11 @@ fn check_parallel(ns: str, times: u64) needs { Store, std.tasks.Tasks, std.test.
     let passed: u64 = 0
     for n in std.tasks.par_map([0u64, 1, 2, 3, 4, 5, 6, 7], { _ => meter_many("$ns:gate", times) }) { passed += n }
     assert passed == 50
+
+    let done: u64 = 0
+    for n in std.tasks.par_map([0u64, 1, 2, 3, 4, 5, 6, 7], { t => change_many("$ns:names", t, 20) }) { done += n }
+    let names = std.json.decode<Vec<str>>(Store.get("$ns:names")? ?? "") ?? []
+    assert done == 160 && names.len() == 160
 }
 
 test "the memory store does what every store does" {
