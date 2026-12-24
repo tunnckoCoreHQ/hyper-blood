@@ -44,7 +44,7 @@ Blood is a pre-alpha language and its cryptography is unaudited, so do not use t
 - [HTTP plugins](guide/http-plugins.md): CORS, security headers, files, a proxy, compression, health probes, logs, traces and metrics
 - [Events and streams](guide/live.md): server-sent events, and a body that is made while it is sent
 - [WebSockets](guide/sockets.md): messages to one caller or to a room
-- [Store](guide/store.md): what plugins keep between requests
+- [Store](guide/store.md): what plugins keep between requests, and [your own data in a file](guide/store.md#keep-your-own-data-in-it)
 - [Rate limit](guide/rate-limit.md): how many requests a caller sends
 - [Idempotency](guide/idempotency.md): a retry that runs once
 - [Cache](guide/cache.md): answers from the store

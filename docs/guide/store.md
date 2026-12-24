@@ -28,6 +28,43 @@ The service is `hyper.store.Store`. Every operation is atomic.
 - Only the `incr` that creates a counter sets its time. The milliseconds left are `0` for a counter that never expires.
 - Put a fixed word in front of each key, such as `cart:$id`. Two plugins with the same key would read each other's entries.
 
+## Keep your own data in it
+
+The bookshelf keeps its books in memory. This layer keeps them in the store. The routes, the commands and the MCP tools stay the same:
+
+```rust
+@derive(hyper.Api)
+pub shareable service Library {
+    /// Adds a book.
+    @hyper.post(path: "/books", status: 201, tool: true)
+    fn add(book: NewBook) -> Book fails { hyper.store.Unavailable }
+}
+
+pub layer LibraryInStore: Library needs { hyper.store.Store } {
+    fn add(book: NewBook) -> Book fails { hyper.store.Unavailable } {
+        let (id, _) = hyper.store.Store.incr("books", 1, 0)?
+        let made = Book { id, title: book.title.clone() }
+        hyper.store.Store.set("book:$id", std.json.encode(made), 0)?
+        made
+    }
+}
+```
+
+- `incr` gives every request its own number. With "read the list, then add one", two requests at once could get the same number.
+- A file or a server can fail, so the operation names `hyper.store.Unavailable`. The OpenAPI document and the typed clients then have a `503` too. When you expect to leave memory later, name it from the start.
+- `hyper_sqlite.Store("shelf.db")` in `provide` makes it a file, and `hyper_redis.Store(url)` a Redis server. A test uses `hyper.store.Memory(1024 * 1024)`.
+
+[`examples/shelf_file`](https://github.com/tunnckoCoreHQ/hyper-blood/blob/master/examples/shelf_file/main.blood) is the whole bookshelf in a SQLite file, with tests:
+
+```sh
+blood run shelf_file.main -- serve
+blood run shelf_file.main -- books add --title Dune
+```
+
+Stop the server and start it again, and the book is still there.
+
+The store finds an entry by its key only. For a search or a sort, use a database such as Blood's `bsqlite` in your layer.
+
 ## When the store is down
 
 Each operation can fail with `hyper.store.Unavailable`. It is a failure, so an operation that names it in `fails` answers `503` with the code `store_unavailable`. The reason in `why` is for your log, and the caller never sees it.

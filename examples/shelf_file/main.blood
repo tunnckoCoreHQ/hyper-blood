@@ -1,0 +1,119 @@
+/// The bookshelf of `examples/shelf` in a file. The layer is another one. In the definition, each operation may now also fail with `hyper.store.Unavailable`, because a file can fail.
+namespace shelf_file
+
+/// A book on the shelf.
+@derive(hyper.Schema, Eq, Show)
+pub struct Book {
+    pub id: u64,
+    pub title: str,
+    pub read: bool = false,
+}
+
+@derive(hyper.Schema)
+pub struct NewBook {
+    /// The title on the cover.
+    @hyper.Schema(min_len: 1, max_len: 200) pub title: str,
+}
+
+@derive(hyper.Failure)
+pub enum BookError {
+    /// There is no book with this id.
+    @hyper.Failure(status: 404) BookMissing,
+}
+
+@derive(hyper.Api)
+@hyper.api(title: "Books", version: "1.0.0")
+pub shareable service Books {
+    /// Every book.
+    @hyper.get(path: "/books", tool: true)
+    fn list(read: Option<bool>) -> Vec<Book> fails { hyper.store.Unavailable }
+
+    /// One book.
+    @hyper.get(path: "/books/{id}", tool: true)
+    @hyper.docs(id: "The id of the book.")
+    fn get(id: u64) -> Book fails { BookError, hyper.store.Unavailable }
+
+    /// Adds a book.
+    @hyper.post(path: "/books", status: 201, tool: true)
+    fn add(book: NewBook) -> Book fails { hyper.store.Unavailable }
+}
+
+/// Each book is JSON under `book:` and its id. The counter `books` holds the last id.
+pub layer BooksInStore: Books needs { hyper.store.Store } {
+    fn list(read: Option<bool>) -> Vec<Book> fails { hyper.store.Unavailable } {
+        let last = std.num.parse_u64(hyper.store.Store.get("books")? ?? "0") ?? 0
+        let all: Vec<Book> = []
+        for id in 1..=last {
+            if load(id)? is .Some(b) && (read is .None || read == .Some(b.read)) { all.push(b.clone()) }
+        }
+        all
+    }
+    fn get(id: u64) -> Book fails { BookError, hyper.store.Unavailable } { load(id)? ?? fail BookError.BookMissing }
+    fn add(book: NewBook) -> Book fails { hyper.store.Unavailable } {
+        // Two requests at once get two numbers, so neither overwrites the book of the other.
+        let (id, _) = hyper.store.Store.incr("books", 1, 0)?
+        let made = Book { id, title: book.title.clone() }
+        hyper.store.Store.set("book:$id", std.json.encode(made), 0)?
+        made
+    }
+}
+
+priv fn load(id: u64) -> Option<Book> needs { hyper.store.Store } fails { hyper.store.Unavailable } {
+    let .Some(text) = hyper.store.Store.get("book:$id")? else { return .None }
+    .Some(std.json.decode<Book>(text) catch { std.json.Bad { .. } => fail hyper.store.Unavailable { why: "the entry book:$id is not a book" } })
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        provide {
+            hyper_sqlite.Store("shelf.db"), BooksInStore, Books.App,
+            hyper.openapi.Serve(hyper.openapi.Options {}),
+            hyper.llms.Serve(hyper.llms.Options {}),
+            hyper.mcp.Mcp(hyper.mcp.Options {}),
+        } { hyper.cli.run("shelf") }
+    } catch {
+        hyper.store.Unavailable { why } => { std.sys.Stdio.eprintln("error: shelf.db could not be opened: $why"); 1 },
+    }
+}
+
+test "a book is still there after the file is opened again" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("shelf-file")?
+        defer std.r#test.TempDir.close(move dir)?
+        let path = dir.join("shelf.db")?
+        provide { hyper_sqlite.Store(path), BooksInStore, Books.App } {
+            hyper.testing.post("/books").json(NewBook { title: "Dune" }).send().expect_status(201)
+        }
+        provide { hyper_sqlite.Store(path), BooksInStore, Books.App } {
+            hyper.testing.get("/books/1").send().expect_json(r#"{"title":"Dune"}"#)
+            hyper.testing.get("/books/2").send().expect_problem(404, "book_missing")
+            hyper.testing.post("/books").json(NewBook { title: "Emma" }).send().expect_json(r#"{"id":2}"#)
+        }
+    }
+}
+
+test "books that arrive at the same time are all kept" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("shelf-file")?
+        defer std.r#test.TempDir.close(move dir)?
+        let path = dir.join("shelf.db")?
+        provide { hyper_sqlite.Store(path), BooksInStore } {
+            let added = std.tasks.par_map(["A", "B", "C", "D", "E", "F", "G", "H"], { title => (try Books.add(NewBook { title: title.clone() })).is_ok() })
+            assert added.all({ ok => ok })
+            assert [b.id for b in Books.list(.None)?] == [1u64, 2, 3, 4, 5, 6, 7, 8]
+        }
+    }
+}
+
+test "an entry that is not a book is a 503" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1024 * 1024), BooksInStore, Books.App } {
+        hyper.store.Store.set("book:1", "Dune", 0)?
+        hyper.testing.get("/books/1").send().expect_problem(503, "store_unavailable")
+    }
+}
+
+test "the API keeps its spec" (seed: u64) {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1024 * 1024), BooksInStore, Books.App } {
+        hyper.testing.fuzz(seed).expect_clean()
+    }
+}

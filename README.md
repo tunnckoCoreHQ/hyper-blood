@@ -55,7 +55,7 @@ You need Blood 0.0.19 and Clang 16 or newer. It is tested on Linux only. On NixO
 4. Put the example above into `main.blood`, below the line `namespace shelf`.
 5. Run `blood run shelf.main -- serve`.
 
-[`examples/shelf`](examples/shelf/main.blood) is a larger version with tests. On a laptop with 12 threads, its first build took 13 seconds with `--dev`, and a build after one change took 2 seconds. The release binary has 4.9 MB and uses 6.5 MB of memory while it serves.
+[`examples/shelf`](examples/shelf/main.blood) is a larger version with tests. On a laptop with 12 threads, its first build took 13 seconds with `--dev`, and a build after one change took 2 seconds. The release binary has 4.9 MB and uses 6.5 MB of memory while it serves. [`examples/shelf_file`](examples/shelf_file/main.blood) keeps the books in a file.
 
 ## What is there
 

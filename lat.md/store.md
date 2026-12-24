@@ -28,6 +28,15 @@ It counts in whole numbers, so no request is lost to rounding, and Redis uses it
 
 Each write is a transaction that takes the write lock before it reads, so two processes never read the same count. A connection that a fault left broken or inside a transaction is closed, and the next call opens another.
 
+### Why the example is not on BloodDB
+
+The example `examples/shelf_file` shows the state of an app in a file. BloodDB, a file with branches and merges, was tried for it at the commit `93e08c5`, with Blood 0.0.19 and 0.0.21 on Linux.
+
+- The program builds, and its own tests pass: 17 in Blood, 73 in Python, and 3 runs of its conformance check. It needs `.Env`, `.Fs`, `.Random` and `.Stdio`.
+- As a dependency it stops `blood check`, because its `main` provides `std.sys.Host` without asking for it. A package that is fetched may not do that.
+- Branches, diff and merge are `priv`, and they print their result to standard output. The public functions are those of its older format, which has a history for each key and no branches.
+- Its file lock does not wait. Of 40 writes from 8 processes at once, 38 failed.
+
 ## The Redis layer
 
 [[pkg/hyper_redis/redis.blood]] does `swap` and `incr` in Lua, because Redis runs a script in one step. The largest count is below 2^53, the last integer that Lua holds exactly, and every layer has the same limit.
