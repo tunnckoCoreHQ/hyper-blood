@@ -4,6 +4,18 @@ description: The address, the limits, a clean stop, and what every answer carrie
 
 # Run a server
 
+Take the first row that fits:
+
+| Your app | Start it with |
+| --- | --- |
+| Is a program with commands | [`hyper.cli.run`](cli.md). Its command `serve` also starts the server again after a trap. |
+| Has WebSockets | [`hyper.run_sockets`](sockets.md). It has events and streams too. |
+| Keeps answers open for events or streams | [`hyper.run_live`](live.md) |
+| Needs options, workers or a clean stop | `hyper.run` |
+| Is an example or a first try | `hyper.serve` |
+
+`hyper.run`, `hyper.run_live` and `hyper.run_sockets` take the same options, and [`hyper.supervise`](#when-an-operation-traps) starts any of them again after a trap.
+
 `hyper.serve(8080)` listens on `127.0.0.1` until the process ends. `hyper.run` has options, and it stops cleanly:
 
 ```rust
