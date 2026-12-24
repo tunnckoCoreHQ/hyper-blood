@@ -46,4 +46,4 @@ pnpm build
 - Never print, log, or save a secret or the environment. No `env`, `printenv`, `export`, `declare -x`, `set`, or `nix print-dev-env` into the terminal, a file, a prompt, or a message, and never open a file that may hold their output. The shell of this machine holds live secrets.
 - A command that needs a secret reads it itself, from the variable or the file, or gets it through a pipe, such as `printf %s "$TOKEN" | tool --from-stdin`. It never goes in an argument, because other programs can see those.
 - To use Blood, prefix the command (`nix develop -c <command>`), or set only `PATH` and `BLOOD_CC`.
-- Never approve, merge, or push to the release pull request from `release/master`, because its merge ships prod. CI approves it, and only the user merges it.
+- Never approve, merge, or push to the release pull request from `release/master`, because its merge ships prod. The workflow `daily` makes it, approves it, and merges it.

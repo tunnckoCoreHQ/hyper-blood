@@ -59,13 +59,14 @@ It takes about a minute for each version, and Nix keeps the result for every che
 
 ## Workflows
 
-Five workflows run on Depot CI. Each lists only its own jobs, and a check is named `<workflow> / <job>`.
+Six workflows run on Depot CI. Each lists only its own jobs, and a check is named `<workflow> / <job>`.
 
 | Workflow | On | Does |
 | --- | --- | --- |
 | [[.depot/workflows/ci.yml]] | A pull request and the queue | The checks |
 | [[.depot/workflows/preview.yml]] | A pull request | Deploys the preview, updates it on each push, and deletes it on close |
 | [[.depot/workflows/release.yml]] | A push to `master` | Ships the nightly or prod |
+| [[.depot/workflows/daily.yml]] | Once a day, and by hand | Releases `master` when it has something new |
 | [[.depot/workflows/blood.yml]] | Every 12 hours, and by hand | Moves the repo to a new release of Blood |
 | [[.depot/workflows/hold.yml]] | A pull request and the queue | Holds a pull request with the label "do not merge" |
 
@@ -97,23 +98,17 @@ The commit on `master` is the commit of the queue, so it lists the jobs of the q
 
 The required job of the workflow `hold` fails while the label "do not merge" is on. A label on a pull request that is already in the queue comes too late.
 
-### The release PR runs no checks
+### The jobs of the checks
 
-The job `scope` of [[.depot/workflows/ci.yml]] finds the release PR, on the pull request and in the queue. The other jobs then skip, and GitHub counts a skipped required job as passed.
+The name of a new job of the checks joins the list `CHECKS` of [[.depot/workflows/preview.yml]]. A required job is not a matrix, because a skipped matrix does not report the names of its parts.
 
-It is the one that the bot `depot-code-access[bot]` opened from the branch `release/master` of this repo. The job asks GitHub for the author, because the event of the queue has only the number of the pull request. A pull request of anybody else with the same title or branch name runs every job. The jobs also run when `scope` fails.
-
-A new job of the checks copies the `needs` and the `if` of `check`, and its name joins the list `CHECKS` of [[.depot/workflows/preview.yml]]. A required job is not a matrix, because a skipped matrix does not report the names of its parts, and then the release PR waits forever.
+The release PR runs every check like any other pull request, because nobody reads it before it merges.
 
 ### The approval of the release PR
 
-The Depot CI secret `OLSTENLARCK_HQ_PAT` is a GitHub token of `olstenlarck`, the other account of the org. The release job approves the release PR with it, and the workflow `blood` its own pull request, because the branch rules want an approval.
+The Depot CI secret `OLSTENLARCK_HQ_PAT` is a GitHub token of `olstenlarck`, the other account of the org. The workflow `daily` approves the release PR with it, and the workflow `blood` its own pull request, because the branch rules want an approval.
 
-Without the secret, both skip the approval with a warning. This command asks for the value. Only the branch `master` gets it:
-
-```sh
-depot ci secrets set OLSTENLARCK_HQ_PAT hyper-blood --repo tunnckoCoreHQ/hyper-blood --branch master
-```
+Without the secret, both skip the approval with a warning. Only the branch `master` gets it.
 
 ### The cache of the checks
 
