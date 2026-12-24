@@ -185,9 +185,9 @@ test "a full server answers 503 at once" {
 }
 
 test "the operations and the paths of plugins go to the workers, and a stream or a quick one does not" {
-    provide { std.sys.Host, hyper.store.Memory(1000), MillLive, Mill.App, hyper.mcp.Mcp(hyper.mcp.Options {}), hyper.dev_mcp.DevMcp(hyper.dev_mcp.Options { enabled: true }) } {
+    provide { std.sys.Host, hyper.store.Memory(1000), MillLive, Mill.App, hyper.mcp.Mcp(hyper.mcp.Options {}) } {
         let router = wk_router()?
-        assert goes_to_worker(router, route_id("hyper.mcp", 0)) && goes_to_worker(router, route_id("hyper.dev_mcp", 0))
+        assert goes_to_worker(router, route_id("hyper.mcp", 0))
         let own = App.spec().endpoints
         assert own.len() == 7
         for e in own { assert goes_to_worker(router, e.route) != (e.path == "/live" || e.path == "/quick") }

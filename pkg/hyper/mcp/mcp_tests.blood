@@ -303,6 +303,74 @@ test "standard input holds one message in each line" {
     }
 }
 
+const DEV_TOOLS: [str; 3] = ["list_routes", "get_route", "audit_tools"]
+
+fn rpc_line(method: str, params: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":$params}\n" }
+fn dev_call(name: str, args: str = "{}") -> str needs { hyper.App } {
+    answer_stdio(rpc_line("tools/call", "{\"name\":\"$name\",\"arguments\":$args}"), StdioOptions { dev: true })
+}
+
+test "with dev, standard input has the tools of the app and the ones for its developer" {
+    provide { OrdersLive, Orders.App } {
+        let list = rpc_line("tools/list", "{}")
+        let hello = rpc_line("initialize", "{}")
+        let all = answer_stdio(list, StdioOptions { dev: true })
+        let plain = answer_stdio(list, StdioOptions {})
+        assert all.contains(r#""name":"orders_get""#) && !plain.is_empty()
+        for name in DEV_TOOLS {
+            assert all.contains("\"name\":\"$name\"") && !plain.contains(name)
+            assert answer_stdio(rpc_line("tools/call", "{\"name\":\"$name\"}"), StdioOptions {}).contains("-32602")
+            assert answer_stdio(hello, StdioOptions { dev: true }).contains(name)
+        }
+        assert answer_stdio(hello, StdioOptions { dev: true }).contains(r#""instructions":"Orders of a shop.\n\nThis server runs with --dev"#)
+        assert answer_stdio(hello, StdioOptions {}).contains(r#""instructions":"Orders of a shop.""#)
+        assert dev_call("orders_get", r#"{"id":"a"}"#).contains(r#""item":"a""#)
+        assert dev_call("nope").contains("-32602")
+    }
+}
+
+test "the developer tools show the routes, one route and the audit" {
+    provide { OrdersLive, Orders.App } {
+        let routes = dev_call("list_routes")
+        assert routes.contains(r#""id":"orders_get","method":"GET","path":"/v1/orders/{id}","summary":"One order.""#)
+        assert routes.contains("orders_secret") && !routes.contains("orders_hidden")
+        let one = dev_call("get_route", r#"{"method":"get","path":"/v1/orders/{id}"}"#)
+        assert one.contains(r#""input":{"type":"object","properties":{"id":{"type":"string""#) && one.contains(r#""code":"order_missing""#)
+        let missing = dev_call("get_route", r#"{"method":"GET","path":"/v1/hidden"}"#)
+        assert missing.contains("route_not_found") && missing.contains(r#""isError":true"#)
+        assert dev_call("audit_tools").contains(r#""open_writes":["orders_add","orders_blob"]"#)
+    }
+}
+
+test "HTTP never offers the developer tools" {
+    provide { OrdersLive, Orders.App, Mcp(Options {}) } {
+        let said = text_in(rpc("initialize", "{}")).concat(text_in(rpc("tools/list", "{}")))
+        for name in DEV_TOOLS {
+            assert !said.contains(name)
+            assert tool(name, "{}").contains("Unknown tool: $name")
+        }
+        // The process that offers them over standard input still serves HTTP without them.
+        assert dev_call("list_routes").contains("orders_get")
+        assert tool("list_routes", "{}").contains("Unknown tool")
+        for path in ["/.hyper/mcp", "/mcp?dev=true", "/mcp?dev"] {
+            let r = hyper.call(.Post, path, JSON, rpc_line("tools/list", r#"{"dev":true}"#))
+            assert r.status == 404 || !text_in(r).contains("list_routes")
+        }
+    }
+}
+
+@derive(hyper.Api)
+shareable service List { @hyper.get(path: "/routes", tool: true) fn routes() -> str }
+layer ListLive: List { fn routes() -> str { "mine" } }
+
+test "a tool of the app with the name of a developer tool stops the start with dev only" {
+    provide { ListLive, List.App, std.sys.Stdio.Capture } {
+        let why = try { serve_stdio(StdioOptions { dev: true })?; "" } catch { std.sys.IoError { path, .. } => path, _ => ? }
+        assert why.contains("the operation `List.routes` and the developer tool `list_routes` have the same name")
+        assert answer_stdio(rpc_line("tools/call", r#"{"name":"list_routes"}"#), StdioOptions {}).contains("mine")
+    }
+}
+
 test "no bytes break the server" (seed: u64) {
     let rng = std.rand.seeded(seed)
     let parts: Vec<str> = [

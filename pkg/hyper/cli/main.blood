@@ -27,6 +27,7 @@ pub fn run(name: str, port: u16 = 8080) -> u8 needs { hyper.App, std.sys.Clock, 
     let tools = cli.sub(mut tree, cli.ROOT_CMD, "mcp", "Serve the MCP tools over standard input and output")
     let _ = cli.arg(mut tree, tools, "token", .Maybe, cli.Attrs { role: option("token", "", "TOKEN"), help: "A bearer token for each call. ${env_name(name)}_TOKEN keeps it out of the list of processes.", complete: "none" })
     let _ = cli.arg(mut tree, tools, "header", .Many, cli.Attrs { role: option("header", "H", "NAME: VALUE"), help: "A header for each call, many times if needed.", complete: "none" })
+    let _ = cli.arg(mut tree, tools, "dev", .Flag, cli.Attrs { role: .Flag { long: "dev" }, help: "Add list_routes, get_route and audit_tools, which show the API to the coding agent of its developer" })
     let routes = cli.sub(mut tree, cli.ROOT_CMD, "routes", "List every operation, also the hidden ones")
     json_flag(mut tree, routes)
     let openapi = cli.sub(mut tree, cli.ROOT_CMD, "openapi", "Print the OpenAPI document")
@@ -42,7 +43,7 @@ pub fn run(name: str, port: u16 = 8080) -> u8 needs { hyper.App, std.sys.Clock, 
 
     let m = try { cli.matches(move tree, std.os.args())? } catch { u => return cli.report(two_groups(move u)) }
     let chosen = cli.chosen(m, cli.ROOT_CMD)
-    if chosen == tools { return serve_tools(cli.texts(m, tools, "header"), one(m, tools, "token", "${env_name(name)}_TOKEN", "")) }
+    if chosen == tools { return serve_tools(cli.texts(m, tools, "header"), one(m, tools, "token", "${env_name(name)}_TOKEN", ""), cli.count_hits(m, tools, "dev") > 0) }
     if chosen == routes { return list_routes(spec, cli.count_hits(m, routes, "json") > 0) }
     if chosen == openapi { return print_openapi(spec, cli.texts(m, openapi, "server")) }
     if chosen == source {
@@ -107,11 +108,11 @@ priv fn serve_on(text: str, children: str) -> u8 needs { hyper.App, std.sys.Cloc
 }
 
 /// Standard output belongs to the protocol here, so every other word goes to the error stream.
-priv fn serve_tools(given: Vec<str>, token: str) -> u8 needs { hyper.App, std.sys.Stdio } {
+priv fn serve_tools(given: Vec<str>, token: str, dev: bool) -> u8 needs { hyper.App, std.sys.Stdio } {
     let headers = given.clone()
     if !token.is_empty() { headers.push("Authorization: Bearer $token") }
-    try { hyper.mcp.serve_stdio(hyper.mcp.StdioOptions { headers: std.text.join(headers, "\n") })?; EXIT_OK } catch {
-        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("error: the standard input or output broke"); EXIT_FAILED },
+    try { hyper.mcp.serve_stdio(hyper.mcp.StdioOptions { headers: std.text.join(headers, "\n"), dev })?; EXIT_OK } catch {
+        std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln(if kind is .Invalid && !path.is_empty() { "error: $path" } else { "error: the standard input or output broke" }); EXIT_FAILED },
         conflict => { std.sys.Stdio.eprintln("error: two operations clash: $conflict"); EXIT_FAILED },
     }
 }
