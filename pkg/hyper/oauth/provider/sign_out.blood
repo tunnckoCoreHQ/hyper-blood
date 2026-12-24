@@ -5,7 +5,7 @@ namespace hyper.oauth.provider
 @derive(std.Json)
 priv struct Leaving { subject: str, to: str = "" }
 
-priv fn leaving_key(ticket: str) -> str { "oauth-open:leaving:${hyper.oauth.digest(ticket)}" }
+priv const LEAVING: str = "oauth-open:leaving"
 
 /// Signs out at once when the ID token shows that the client knows who is signed in. Else the
 /// person is asked, because any site can send a browser here.
@@ -44,8 +44,7 @@ fn sign_out(s: Site, mut c: hyper.Ctx) -> http.Response needs { Parts } fails { 
         }
     }
 
-    let ticket = hyper.oauth.random_text()?
-    hyper.store.Store.set(leaving_key(ticket), std.json.encode(Leaving { subject: login.subject.clone(), to }), 1_800_000)?
+    let ticket = hyper.store.issue(LEAVING, Leaving { subject: login.subject.clone(), to }, 1_800_000)?
     Accounts.page(mut c, Page.SignOut { subject: login.subject.clone(), action: s.path("sign-out/confirm"), ticket })
 }
 
@@ -58,13 +57,10 @@ fn confirm_sign_out(s: Site, mut c: hyper.Ctx) -> http.Response needs { Parts } 
     same_site(s, c)?
     let ticket = form(c)?.need("ticket")?
     let old = hyper.oauth.invalid_request("This page took too long or was answered.")
-    let .Some(kept) = hyper.store.Store.get(leaving_key(ticket))? else { fail old }
-    let read = try std.json.decode<Leaving>(kept)
-    let .Ok(x) = read else { fail old }
-    if Accounts.signed_in(mut c) is .Some(login) {
-        if login.subject != x.subject { fail old }
-        Accounts.sign_out(mut c)
-    }
-    let _ = hyper.store.Store.delete(leaving_key(ticket))?
+    let login = Accounts.signed_in(mut c)
+    // Somebody who is signed out already may still go on to the app.
+    let taken = hyper.store.take<Leaving>(LEAVING, ticket, { x => match login { .Some(l) => l.subject == x.subject, .None => true } })?
+    let x = taken ?? fail old
+    if login is .Some(_) { Accounts.sign_out(mut c) }
     left(mut c, x.to)
 }

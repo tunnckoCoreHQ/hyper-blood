@@ -87,6 +87,23 @@ fn tag(id: u64, name: str) -> Vec<str> needs { hyper.store.Store } fails { hyper
 - The second argument is the time to live, which every write starts again.
 - An entry that is something else is `Unavailable`, and stays as it is.
 
+## A secret that works once
+
+An invitation, a reset link and a sign-in on its way have the same rules: nobody can guess the secret, the store does not know it, and it works once.
+
+```rust
+fn join(code: str, email: str) -> str needs { hyper.store.Store } fails { hyper.store.Unavailable } {
+    let invited = hyper.store.take<str>("invite", code, { to => to == email })?
+    if invited is .Some(_) { "Welcome" } else { "This invitation is over." }
+}
+```
+
+- `hyper.store.issue("invite", email, 86_400_000)` keeps a value for a day and gives the secret for it, 43 characters that fit in a URL.
+- `take` runs your check, and then takes the value. Of many requests at once, one gets it. When the check refuses, the ticket stays for its owner.
+- `look` reads the value and leaves it.
+- `take` and `look` give `.None` for a ticket that is unknown, over or taken. Do not tell the caller which one it was.
+- The first argument is the word that starts the key. See [Memory](#memory) for what it does when the store is full.
+
 ## Work that runs once
 
 A user clicks twice, or two processes start the same report. `hyper.store.lock(key, hold_ms)` gives the lock to one of them:

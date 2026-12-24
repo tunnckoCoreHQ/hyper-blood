@@ -1,0 +1,42 @@
+namespace hyper.store
+
+@derive(std.Json, Eq, Show)
+struct Invite { email: str }
+
+fn all(_: Invite) -> bool { true }
+
+test "a ticket works once, for the one that it fits" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, Memory(1_000_000) } {
+        let code = issue("invite", Invite { email: "ada@example" }, 1000)?
+        assert code.len() == 43 && look<Invite>("invite", code)? == .Some(Invite { email: "ada@example" })
+        // The store never sees the secret.
+        assert Store.get("invite:$code")? is .None && Store.get(ticket_key("invite", code))?.is_some()
+
+        assert take<Invite>("invite", code, { i => i.email == "eve@example" })? is .None
+        assert take<Invite>("other", code, { i => all(i) })? is .None
+        assert take<Invite>("invite", "x$code", { i => all(i) })? is .None
+        assert take<Invite>("invite", code, { i => i.email == "ada@example" })? == .Some(Invite { email: "ada@example" })
+        assert take<Invite>("invite", code, { i => all(i) })? is .None && look<Invite>("invite", code)? is .None
+    }
+}
+
+test "a ticket ends with its time, and one that is something else is none" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, Memory(1_000_000) } {
+        let code = issue("invite", Invite { email: "ada" }, 1000)?
+        std.sys.Clock.TestControl.advance(std.time.millis(1001))
+        assert take<Invite>("invite", code, { i => all(i) })? is .None
+        let other = issue("invite", "just text", 1000)?
+        assert look<Invite>("invite", other)? is .None && take<Invite>("invite", other, { i => all(i) })? is .None
+    }
+}
+
+test "a ticket stays when the check fails or the store dies" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, Memory(1_000_000), hyper.testing.StoreSwitch } {
+        let code = issue("invite", Invite { email: "ada" }, 0)?
+        let refused = try { take<Invite>("invite", code, { _ => fail std.NotFound {} })?; false } catch { std.NotFound { .. } => true, Unavailable { .. } => false }
+        assert refused
+        assert (try take<Invite>("invite", code, { _ => hyper.testing.store_down()?; true })).is_err()
+        hyper.testing.store_up()?
+        assert take<Invite>("invite", code, { i => all(i) })?.is_some()
+    }
+}

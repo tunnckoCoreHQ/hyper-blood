@@ -149,7 +149,7 @@ A client that registered itself gets the browser back only after the person has 
 | `registration` | `false` | Lets clients register themselves |
 | `registered_seconds` | 365 days | How long such a client lives |
 | `require_pushed` | `false` | Refuses a request that the client did not push |
-| `tries` | `20` | The failed client authentications in a minute, for each address and client |
+| `tries` | `20` | The failed client authentications in a minute, for each address and client. Also the codes of a device that one person may enter in a minute |
 | `starts` | `60` | The authorization requests in a minute from one address |
 
 The limits need [the address of the caller](api.md#the-address-of-the-caller). Without it, all callers share the count of failures of a client, and `starts` does nothing.
