@@ -8,7 +8,8 @@ name: auto-release
 # and the merge queue run as for any other pull request. The merge changes the
 # version, so release.yml then makes the tag, the GitHub release, and the
 # deploy, and the job waits for them too. Without such a commit it does nothing,
-# and says why.
+# and says why. The same is true while an issue with the label "hold release" is
+# open.
 #
 # A failure opens or updates one issue, which the next good run closes.
 
