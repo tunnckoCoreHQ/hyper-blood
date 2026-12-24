@@ -255,13 +255,7 @@ priv fn blood_method(p: Plan, mut c: Code, op: PlanOp) {
         }
         c.close("}")
     }
-    let docs: Vec<str> = [op.doc.clone()]
-    let args = ["`${a.id}`: ${a.doc.replace("\n", " ")}" for a in need if !a.doc.is_empty()]
-    if args.len() > 0 { docs.push(std.text.join(args, "\n")) }
-    if op.failures.len() > 0 { docs.push("Fails with ${std.text.join(["`Error.${f.id}`" for f in op.failures], ", ")}.") }
-    if op.deprecated { docs.push("Deprecated.") }
-    c.line("")
-    blood_doc(mut c, std.text.join(docs, "\n\n"))
+    blood_method_doc(mut c, op)
 
     let params: Vec<str> = ["c: Client"]
     for a in need { params.push("${a.id}: ${blood_type(p, a.ty)}") }
@@ -282,23 +276,7 @@ priv fn blood_method(p: Plan, mut c: Code, op: PlanOp) {
             .Header => blood_add(mut c, "call.headers", a, at),
             .Cookie => blood_add(mut c, "call.cookies", a, at),
             .Path => (),
-            .Body => {
-                match op.body {
-                    "application/json" => c.line("call.body = std.bytes.of_str(std.json.encode(${a.id}))"),
-                    "application/x-www-form-urlencoded" => {
-                        c.line("let form: Vec<(str, str)> = []")
-                        if a.ty is .Ref { name } && p.shape_of(name) is .Some(s) && s is .Object { fields } {
-                            for f in fields {
-                                let field = PlanArg { id: f.id.clone(), field: f.id.clone(), wire: f.wire.clone(), place: .Body, ty: f.ty.clone(), optional: f.optional, doc: "" }
-                                blood_add(mut c, "form", field, "${a.id}.${f.id}")
-                            }
-                        }
-                        c.line("call.body = std.bytes.of_str(pairs(form))")
-                    },
-                    _ => c.line("call.body = ${a.id}.clone()"),
-                }
-                c.line("call.media = ${blood_lit(op.body)}")
-            },
+            .Body => blood_body(p, mut c, op, a),
         }
     }
     c.line(match op.reply {
@@ -309,6 +287,32 @@ priv fn blood_method(p: Plan, mut c: Code, op: PlanOp) {
         _ => "read<${blood_type(p, op.reply_ty)}>(send(c, move call)?)?",
     })
     c.close("}")
+}
+
+priv fn blood_method_doc(mut c: Code, op: PlanOp) {
+    let docs: Vec<str> = [op.doc.clone()]
+    let args = ["`${a.id}`: ${a.doc.replace("\n", " ")}" for a in op.args if !a.optional && !a.doc.is_empty()]
+    if args.len() > 0 { docs.push(std.text.join(args, "\n")) }
+    if op.failures.len() > 0 { docs.push("Fails with ${std.text.join(["`Error.${f.id}`" for f in op.failures], ", ")}.") }
+    if op.deprecated { docs.push("Deprecated.") }
+    c.line("")
+    blood_doc(mut c, std.text.join(docs, "\n\n"))
+}
+
+priv fn blood_body(p: Plan, mut c: Code, op: PlanOp, a: PlanArg) {
+    match op.body {
+        "application/json" => c.line("call.body = std.bytes.of_str(std.json.encode(${a.id}))"),
+        "application/x-www-form-urlencoded" => {
+            c.line("let form: Vec<(str, str)> = []")
+            for f in p.fields_of(a.ty) {
+                let field = PlanArg { id: f.id.clone(), field: f.id.clone(), wire: f.wire.clone(), place: .Body, ty: f.ty.clone(), optional: f.optional, doc: "" }
+                blood_add(mut c, "form", field, "${a.id}.${f.id}")
+            }
+            c.line("call.body = std.bytes.of_str(pairs(form))")
+        },
+        _ => c.line("call.body = ${a.id}.clone()"),
+    }
+    c.line("call.media = ${blood_lit(op.body)}")
 }
 
 /// One file, `<package>.blood`. The package that holds it needs `http` from Blood.

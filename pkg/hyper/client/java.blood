@@ -338,43 +338,51 @@ priv fn java_declare(p: Plan, mut c: Code, t: PlanType) {
                 c.line("@JsonDeserialize(using = ${t.id}Reader.class)")
                 c.line("public sealed interface ${t.id} permits $names {}")
                 c.line("")
-                c.open("static final class ${t.id}Writer extends JsonSerializer<${t.id}> {")
-                c.line("@Override")
-                c.open("public void serialize(${t.id} value, JsonGenerator out, SerializerProvider provider) throws IOException {")
-                for v in variants {
-                    c.open("if (value instanceof ${v.type_id}${if v.fields.len() == 0 { "" } else { " it" }}) {")
-                    if v.fields.len() == 0 { c.line("out.writeString(${lit(v.wire)});") } else {
-                        c.line("out.writeStartObject();")
-                        c.line("out.writeObjectFieldStart(${lit(v.wire)});")
-                        for f in v.fields {
-                            if f.optional { c.open("if (it.${f.id}() != null) {") }
-                            c.line("provider.defaultSerializeField(${lit(f.wire)}, it.${f.id}(), out);")
-                            if f.optional { c.close("}") }
-                        }
-                        c.line("out.writeEndObject();")
-                        c.line("out.writeEndObject();")
-                    }
-                    c.close("}")
-                }
-                c.close("}")
-                c.close("}")
+                java_writer(mut c, t.id, variants)
                 c.line("")
-                c.open("static final class ${t.id}Reader extends JsonDeserializer<${t.id}> {")
-                c.line("@Override")
-                c.open("public ${t.id} deserialize(JsonParser in, DeserializationContext context) throws IOException {")
-                c.line("JsonNode node = in.readValueAsTree();")
-                for v in variants {
-                    c.open(if v.fields.len() == 0 { "if (node.isTextual() && node.textValue().equals(${lit(v.wire)})) {" } else { "if (node.isObject() && node.has(${lit(v.wire)})) {" })
-                    c.line(if v.fields.len() == 0 { "return new ${v.type_id}();" } else { "return in.getCodec().treeToValue(node.get(${lit(v.wire)}), ${v.type_id}.class);" })
-                    c.close("}")
-                }
-                c.line("throw JsonMappingException.from(in, ${lit("${t.id} has no such variant")});")
-                c.close("}")
-                c.close("}")
+                java_reader(mut c, t.id, variants)
             }
             for v in variants { java_record(p, mut c, v.type_id, t.id, v.doc, v.fields, tag) }
         },
     }
+}
+
+priv fn java_writer(mut c: Code, id: str, variants: Vec<PlanVariant>) {
+    c.open("static final class ${id}Writer extends JsonSerializer<${id}> {")
+    c.line("@Override")
+    c.open("public void serialize(${id} value, JsonGenerator out, SerializerProvider provider) throws IOException {")
+    for v in variants {
+        c.open("if (value instanceof ${v.type_id}${if v.fields.len() == 0 { "" } else { " it" }}) {")
+        if v.fields.len() == 0 { c.line("out.writeString(${lit(v.wire)});") } else {
+            c.line("out.writeStartObject();")
+            c.line("out.writeObjectFieldStart(${lit(v.wire)});")
+            for f in v.fields {
+                if f.optional { c.open("if (it.${f.id}() != null) {") }
+                c.line("provider.defaultSerializeField(${lit(f.wire)}, it.${f.id}(), out);")
+                if f.optional { c.close("}") }
+            }
+            c.line("out.writeEndObject();")
+            c.line("out.writeEndObject();")
+        }
+        c.close("}")
+    }
+    c.close("}")
+    c.close("}")
+}
+
+priv fn java_reader(mut c: Code, id: str, variants: Vec<PlanVariant>) {
+    c.open("static final class ${id}Reader extends JsonDeserializer<${id}> {")
+    c.line("@Override")
+    c.open("public ${id} deserialize(JsonParser in, DeserializationContext context) throws IOException {")
+    c.line("JsonNode node = in.readValueAsTree();")
+    for v in variants {
+        c.open(if v.fields.len() == 0 { "if (node.isTextual() && node.textValue().equals(${lit(v.wire)})) {" } else { "if (node.isObject() && node.has(${lit(v.wire)})) {" })
+        c.line(if v.fields.len() == 0 { "return new ${v.type_id}();" } else { "return in.getCodec().treeToValue(node.get(${lit(v.wire)}), ${v.type_id}.class);" })
+        c.close("}")
+    }
+    c.line("throw JsonMappingException.from(in, ${lit("${id} has no such variant")});")
+    c.close("}")
+    c.close("}")
 }
 
 priv fn java_options(p: Plan, mut c: Code, op: PlanOp) {
@@ -435,20 +443,7 @@ priv fn java_method(p: Plan, mut c: Code, op: PlanOp, main: str) {
             .Header => c.line("$main.add(call.headers, ${lit(a.wire)}, $at);"),
             .Cookie => c.line("$main.add(call.cookies, ${lit(a.wire)}, $at);"),
             .Path => (),
-            .Body => {
-                match op.body {
-                    "application/json" => c.line("call.json($at, new TypeReference<${java_type(p, a.ty, true)}>() {});"),
-                    "application/x-www-form-urlencoded" => {
-                        c.line("var form = new ArrayList<String[]>();")
-                        if a.ty is .Ref { name } && p.shape_of(name) is .Some(s) && s is .Object { fields } {
-                            for f in fields { c.line("$main.add(form, ${lit(f.wire)}, $at.${f.id}());") }
-                        }
-                        c.line("call.body = $main.pairs(form).getBytes(StandardCharsets.UTF_8);")
-                    },
-                    _ => c.line("call.body = $at;"),
-                }
-                c.line("call.media = ${lit(op.body)};")
-            },
+            .Body => java_body(p, mut c, op, a, main),
         }
     }
     c.line(match op.reply {
@@ -459,6 +454,19 @@ priv fn java_method(p: Plan, mut c: Code, op: PlanOp, main: str) {
         _ => "return $main.this.read(call, new TypeReference<$result>() {});",
     })
     c.close("}")
+}
+
+priv fn java_body(p: Plan, mut c: Code, op: PlanOp, a: PlanArg, main: str) {
+    match op.body {
+        "application/json" => c.line("call.json(${a.id}, new TypeReference<${java_type(p, a.ty, true)}>() {});"),
+        "application/x-www-form-urlencoded" => {
+            c.line("var form = new ArrayList<String[]>();")
+            for f in p.fields_of(a.ty) { c.line("$main.add(form, ${lit(f.wire)}, ${a.id}.${f.id}());") }
+            c.line("call.body = $main.pairs(form).getBytes(StandardCharsets.UTF_8);")
+        },
+        _ => c.line("call.body = ${a.id};"),
+    }
+    c.line("call.media = ${lit(op.body)};")
 }
 
 /// One file, `<Package>.java`, for Java 21 or later.

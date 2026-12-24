@@ -317,13 +317,7 @@ priv fn ex_declare(p: Plan, mut c: Code, t: PlanType) {
 
 priv fn ex_method(p: Plan, mut c: Code, op: PlanOp) {
     let may = [a.clone() for a in op.args if a.optional]
-    let docs: Vec<str> = [op.doc.clone()]
-    let args = ["- `${if a.optional { ":" } else { "" }}${a.id}`: ${if a.doc.is_empty() { "`${ex_type(p, a.ty)}`" } else { a.doc.replace("\n", " ") }}" for a in op.args if a.optional || !a.doc.is_empty()]
-    if args.len() > 0 { docs.push(std.text.join(args, "\n")) }
-    if op.failures.len() > 0 { docs.push("Fails with ${std.text.join(["`:${f.id}`" for f in op.failures], ", ")}.") }
-    c.line("")
-    ex_doc(mut c, "@doc", std.text.join(docs, "\n\n"))
-    if op.deprecated { c.line("@doc deprecated: \"The API marks this operation as deprecated.\"") }
+    ex_method_doc(p, mut c, op)
     let types: Vec<str> = ["Client.t()"]
     let params: Vec<str> = ["client"]
     for a in op.args { if !a.optional { types.push(ex_type(p, a.ty)); params.push(a.id.clone()) } }
@@ -367,6 +361,16 @@ priv fn ex_method(p: Plan, mut c: Code, op: PlanOp) {
         _ => c.line("Core.json($sent, fn x -> ${ex_turn(p, op.reply_ty, "x", "read")} end)"),
     }
     c.close("end")
+}
+
+priv fn ex_method_doc(p: Plan, mut c: Code, op: PlanOp) {
+    let docs: Vec<str> = [op.doc.clone()]
+    let args = ["- `${if a.optional { ":" } else { "" }}${a.id}`: ${if a.doc.is_empty() { "`${ex_type(p, a.ty)}`" } else { a.doc.replace("\n", " ") }}" for a in op.args if a.optional || !a.doc.is_empty()]
+    if args.len() > 0 { docs.push(std.text.join(args, "\n")) }
+    if op.failures.len() > 0 { docs.push("Fails with ${std.text.join(["`:${f.id}`" for f in op.failures], ", ")}.") }
+    c.line("")
+    ex_doc(mut c, "@doc", std.text.join(docs, "\n\n"))
+    if op.deprecated { c.line("@doc deprecated: \"The API marks this operation as deprecated.\"") }
 }
 
 /// One file, `<package>.ex`, for Elixir 1.18 or later.

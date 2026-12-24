@@ -305,48 +305,53 @@ priv fn cs_declare(p: Plan, mut c: Code, t: PlanType) {
             } else {
                 c.line("[JsonConverter(typeof(${t.id}Json))]")
                 c.line("public abstract record ${t.id};")
-                c.line("")
-                c.line("internal sealed class ${t.id}Json : JsonConverter<${t.id}>")
-                c.open("{")
-                c.line("public override ${t.id} Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)")
-                c.open("{")
-                c.line("using var document = JsonDocument.ParseValue(ref reader);")
-                c.line("var root = document.RootElement;")
-                for v in variants {
-                    let name = lit(v.wire)
-                    c.line(if v.fields.len() == 0 { "if (root.ValueKind == JsonValueKind.String && root.ValueEquals($name))" } else { "if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty($name, out var in${v.id}))" })
-                    c.open("{")
-                    c.line(if v.fields.len() == 0 { "return new ${v.type_id}();" } else { "return in${v.id}.Deserialize<${v.type_id}>(options) ?? throw new JsonException();" })
-                    c.close("}")
-                }
-                c.line("throw new JsonException(${lit("${t.id} has no such variant")});")
-                c.close("}")
-                c.line("")
-                c.line("public override void Write(Utf8JsonWriter writer, ${t.id} value, JsonSerializerOptions options)")
-                c.open("{")
-                c.line("switch (value)")
-                c.open("{")
-                for v in variants {
-                    c.open("case ${v.type_id}${if v.fields.len() == 0 { "" } else { " it" }}:")
-                    if v.fields.len() == 0 { c.line("writer.WriteStringValue(${lit(v.wire)});") } else {
-                        c.line("writer.WriteStartObject();")
-                        c.line("writer.WritePropertyName(${lit(v.wire)});")
-                        c.line("JsonSerializer.Serialize(writer, it, options);")
-                        c.line("writer.WriteEndObject();")
-                    }
-                    c.line("break;")
-                    c.depth -= 1
-                }
-                c.open("default:")
-                c.line("throw new JsonException(${lit("${t.id} has no such variant")});")
-                c.depth -= 1
-                c.close("}")
-                c.close("}")
-                c.close("}")
+                cs_converter(mut c, t.id, variants)
             }
             for v in variants { cs_record(p, mut c, v.type_id, t.id, v.doc, v.fields) }
         },
     }
+}
+
+/// Reads and writes a union without a tag.
+priv fn cs_converter(mut c: Code, id: str, variants: Vec<PlanVariant>) {
+    c.line("")
+    c.line("internal sealed class ${id}Json : JsonConverter<${id}>")
+    c.open("{")
+    c.line("public override ${id} Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)")
+    c.open("{")
+    c.line("using var document = JsonDocument.ParseValue(ref reader);")
+    c.line("var root = document.RootElement;")
+    for v in variants {
+        let name = lit(v.wire)
+        c.line(if v.fields.len() == 0 { "if (root.ValueKind == JsonValueKind.String && root.ValueEquals($name))" } else { "if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty($name, out var in${v.id}))" })
+        c.open("{")
+        c.line(if v.fields.len() == 0 { "return new ${v.type_id}();" } else { "return in${v.id}.Deserialize<${v.type_id}>(options) ?? throw new JsonException();" })
+        c.close("}")
+    }
+    c.line("throw new JsonException(${lit("${id} has no such variant")});")
+    c.close("}")
+    c.line("")
+    c.line("public override void Write(Utf8JsonWriter writer, ${id} value, JsonSerializerOptions options)")
+    c.open("{")
+    c.line("switch (value)")
+    c.open("{")
+    for v in variants {
+        c.open("case ${v.type_id}${if v.fields.len() == 0 { "" } else { " it" }}:")
+        if v.fields.len() == 0 { c.line("writer.WriteStringValue(${lit(v.wire)});") } else {
+            c.line("writer.WriteStartObject();")
+            c.line("writer.WritePropertyName(${lit(v.wire)});")
+            c.line("JsonSerializer.Serialize(writer, it, options);")
+            c.line("writer.WriteEndObject();")
+        }
+        c.line("break;")
+        c.depth -= 1
+    }
+    c.open("default:")
+    c.line("throw new JsonException(${lit("${id} has no such variant")});")
+    c.depth -= 1
+    c.close("}")
+    c.close("}")
+    c.close("}")
 }
 
 priv fn cs_method(p: Plan, mut c: Code, op: PlanOp) {
@@ -380,9 +385,7 @@ priv fn cs_method(p: Plan, mut c: Code, op: PlanOp) {
                     "application/json" => c.line("call.Body = JsonSerializer.SerializeToUtf8Bytes<${cs_type(p, a.ty)}>(${a.id}, Core.Json);"),
                     "application/x-www-form-urlencoded" => {
                         c.line("var form = new List<KeyValuePair<string, string>>();")
-                        if a.ty is .Ref { name } && p.shape_of(name) is .Some(s) && s is .Object { fields } {
-                            for f in fields { c.line("${if f.ty is .List { .. } { "Core.AddAll" } else { "Core.Add" }}(form, ${lit(f.wire)}, ${a.id}.${if f.id == p.type_id(name) { "${f.id}Value" } else { f.id.clone() }});") }
-                        }
+                        if a.ty is .Ref { name } { for f in p.fields_of(a.ty) { c.line("${if f.ty is .List { .. } { "Core.AddAll" } else { "Core.Add" }}(form, ${lit(f.wire)}, ${a.id}.${if f.id == p.type_id(name) { "${f.id}Value" } else { f.id.clone() }});") } }
                         c.line("call.Body = Encoding.UTF8.GetBytes(Core.Pairs(form));")
                     },
                     _ => c.line("call.Body = ${a.id};"),
