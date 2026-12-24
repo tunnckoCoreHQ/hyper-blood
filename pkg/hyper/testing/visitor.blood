@@ -36,7 +36,7 @@ pub fn Visitor.send(mut v: Visitor, move r: Request) -> Reply needs { hyper.App 
     if !jar.is_empty() { lines.push("Cookie: $jar\r\n") }
 
     let unsafe_one = !(r.method is .Get | .Head | .Options | .Query)
-    if unsafe_one && values(lines, "X-CSRF-Token").is_empty() && v.cookies.lookup(v.csrf) is .Some(token) { lines.push("X-CSRF-Token: $token\r\n") }
+    if unsafe_one && hyper.internal.header_lines(lines, "X-CSRF-Token").is_empty() && v.cookies.lookup(v.csrf) is .Some(token) { lines.push("X-CSRF-Token: $token\r\n") }
     if !r.fields.is_empty() { lines.push("Content-Type: application/x-www-form-urlencoded\r\n") }
 
     let reply = Reply { response: ask(if r.caller.is_some() { r.caller } else { v.caller }, v.peer, r.method, r.target, lines, if r.fields.is_empty() { r.payload } else { r.fields }), asked: "${http.method_name(r.method)} ${r.target}" }
@@ -60,9 +60,4 @@ priv layer Planted(caller: Option<hyper.Principal>, peer: str): hyper.App needs 
 
 priv fn ask(caller: Option<hyper.Principal>, peer: str, method: http.Method, target: str, lines: str, body: str) -> http.Response needs { hyper.App } {
     provide { Planted(caller, peer) } { hyper.call(method, target, lines, body) }
-}
-
-/// Every value of `name` in header lines.
-priv fn values(lines: str, name: str) -> Vec<str> {
-    [l[name.len() + 1..].trim().clone() for l in lines.split("\r\n") if l.len() > name.len() && l.byte(name.len()) == ':' && l[0..name.len()].eq_ignore_ascii_case(name)]
 }

@@ -67,7 +67,7 @@ pub layer Plugin(move config: Config): hyper.App needs { hyper.App, std.sys.Cloc
 
         let line: str = c.get(VAR) ?? ""
         if !line.is_empty() { answer = answer.with_added_header("Server-Timing", line) }
-        if !config.allow_origin.is_empty() && answer.header("Timing-Allow-Origin") is .None { answer = answer.with_header("Timing-Allow-Origin", config.allow_origin) }
+        if !config.allow_origin.is_empty() && c.reply_header(answer, "Timing-Allow-Origin") is .None { answer = answer.with_header("Timing-Allow-Origin", config.allow_origin) }
         answer
     }
     ..

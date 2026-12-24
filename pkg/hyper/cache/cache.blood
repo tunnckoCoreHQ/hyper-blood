@@ -102,10 +102,10 @@ priv fn vary_names(text: str) -> Option<Vec<str>> {
 }
 
 /// Whether the answer may be given again to the same caller.
-priv fn may_keep(c: hyper.Ctx, r: http.Response, from: u64, max_bytes: u64) -> bool {
+priv fn may_keep(c: hyper.Ctx, r: http.Response, from: hyper.Mark, max_bytes: u64) -> bool {
     if r.status < 200 || r.status > 299 || r.status == 206 || r.body.len() > max_bytes { return false }
     if r.header("Set-Cookie").is_some() || r.content_type.starts_with("text/event-stream") { return false }
-    for i in from..c.reply_headers.len() { if c.reply_headers[i].0.eq_ignore_ascii_case("set-cookie") { return false } }
+    if c.set_since(from).any({ h => h.0.eq_ignore_ascii_case("Set-Cookie") }) { return false }
     let control = std.text.ascii_lower_str(c.reply_header(r, "Cache-Control") ?? "")
     !(control.contains("no-store") || control.contains("no-cache") || control.contains("private"))
 }
@@ -133,7 +133,7 @@ priv fn find(c: hyper.Ctx, rule: Rule) -> Found needs { hyper.store.Store, std.s
     Found { entry: if live { entry } else { .None }, base, key, tags }
 }
 
-priv fn keep(c: hyper.Ctx, rule: Rule, f: Found, r: http.Response, from: u64, at: u64) needs { hyper.store.Store } fails { hyper.store.Unavailable } {
+priv fn keep(c: hyper.Ctx, rule: Rule, f: Found, r: http.Response, from: hyper.Mark, at: u64) needs { hyper.store.Store } fails { hyper.store.Unavailable } {
     let names = vary_names(c.reply_header(r, "Vary") ?? "") ?? return
     let ttl = rule.fresh_ms + rule.stale_ms
     let key = f.base.clone()
@@ -146,7 +146,7 @@ priv fn keep(c: hyper.Ctx, rule: Rule, f: Found, r: http.Response, from: u64, at
 
 /// Runs the operation, and keeps its answer when it may.
 priv fn make(mut c: hyper.Ctx, rule: Rule, found: Found, now: u64, max_bytes: u64) -> http.Response needs { hyper.App, hyper.store.Store } {
-    let before = c.reply_headers.len()
+    let before = c.mark()
     let stranger = c.principal is .None
     let answer = hyper.App.handle(mut c)
     // An auth plugin on the inside: the key did not hold who calls.
@@ -181,12 +181,12 @@ pub layer Plugin(move config: Config): hyper.App needs { hyper.App, hyper.store.
 
         // One request makes the new answer. The others do not wait for it.
         let held = hyper.store.lock("${found.key}:refresh", rules.refresh_ms) catch { hyper.store.Taken { .. } | hyper.store.Unavailable { .. } => return marked(kept, rule, "stale", age) }
-        let before = c.reply_headers.len()
+        let before = c.mark()
         let answer = make(mut c, rule, found, now, config.max_bytes)
         if answer.status >= 500 {
             // The next try comes after `refresh`.
             held.leave()
-            c.reply_headers.truncate(before)
+            c.rewind(before)
             return marked(kept, rule, "stale", age)
         }
         held.release()

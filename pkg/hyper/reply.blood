@@ -17,7 +17,9 @@ pub fn hyper.internal.answer(mut c: Ctx) -> http.Response needs { App } {
         .Some(name) => problem(400, "method_override_rejected", "$name does not change the method of a request.", "Send the request with the method itself."),
         .None => App.handle(mut c),
     }
-    for (name, value) in c.reply_headers { answer = answer.with_added_header(name, value) }
+    for (name, value) in c.reply_headers {
+        if !name.is_empty() { answer = answer.with_added_header(name, value) }
+    }
     if c.safe_headers { rp_safe(mut answer) }
     answer
 }
@@ -33,17 +35,10 @@ priv fn rp_safe(mut answer: http.Response) {
     while start < SAFE_HEADERS.len() {
         let end: u64 = (SAFE_HEADERS.find_from("\n", start) ?? (SAFE_HEADERS.len() - 1)) + 1
         let line: view str = SAFE_HEADERS[start..end]
-        if !rp_has(own, line[0..line.find(":") ?? 0]) { out.push(line) }
+        if !hyper.internal.has_header(own, line[0..line.find(":") ?? 0]) { out.push(line) }
         start = end
     }
     answer.headers = move out
-}
-
-priv fn rp_has(lines: str, name: str) -> bool {
-    for line in lines.split("\r\n") {
-        if line.len() > name.len() && line.byte(name.len()) == ':' && line[0..name.len()].eq_ignore_ascii_case(name) { return true }
-    }
-    false
 }
 
 /// The name of a header or a query key that asks for another method. This server never obeys one,

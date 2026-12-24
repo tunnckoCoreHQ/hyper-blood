@@ -17,12 +17,14 @@ layer Round: hyper.App {
     fn spec() -> hyper.Spec { hyper.Spec {} }
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {}
     fn handle(mut c: hyper.Ctx) -> http.Response {
+        let start = c.mark()
         c.set_header("X-Old", "1")
+        let inner = c.mark()
         c.set_header("X-New", "2")
         c.set_header("set-cookie", "a=1")
         let r = http.Response.bytes(201, [0, 255, 13, 10]).with_added_header("Set-Cookie", "b=2").with_added_header("Link", "a").with_added_header("Link", "b: c")
-        let text = std.json.encode(Answer.of(c, r, 1))
-        c.reply_headers.clear()
+        let text = std.json.encode(Answer.of(c, r, inner))
+        c.rewind(start)
         try { std.json.decode<Answer>(text)?.response() } catch { std.json.Bad { .. } => http.Response.empty(500) }
     }
 }

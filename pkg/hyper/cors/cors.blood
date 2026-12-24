@@ -59,7 +59,9 @@ pub layer Plugin(move config: Config): hyper.App needs { hyper.App } fails { hyp
         let preflight: bool = c.method() is .Options && c.header("Access-Control-Request-Method").is_some()
         if preflight {
             let answer = c.req.cors_preflight(cors) ?? http.Response.no_content()
-            return hyper.internal.vary(hyper.internal.vary(answer, "Origin"), "Access-Control-Request-Headers")
+            c.vary(mut answer, "Origin")
+            c.vary(mut answer, "Access-Control-Request-Headers")
+            return answer
         }
 
         let answer = hyper.App.handle(mut c)

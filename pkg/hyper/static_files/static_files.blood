@@ -187,7 +187,7 @@ priv fn send(c: hyper.Ctx, m: Mount, config: Config, rel: str, move plain: Open)
         .with_header("Last-Modified", changed)
         .with_header("Accept-Ranges", "bytes")
     if !config.cache_control.is_empty() { base = base.with_header("Cache-Control", config.cache_control) }
-    if config.precompressed { base = hyper.internal.vary(base, "Accept-Encoding") }
+    if config.precompressed { base = base.with_header("Vary", "Accept-Encoding") }
     if !coding.is_empty() { base = base.with_header("Content-Encoding", coding) }
 
     let known: bool = match c.header("If-None-Match") {

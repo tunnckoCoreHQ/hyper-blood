@@ -57,14 +57,11 @@ pub struct Answer {
     pub binary: bool = false,
 }
 
-/// `r` with the headers that the operation set on `c`: those after the first `from`. Without its cookies, because a cookie is a credential.
-pub fn Answer.of(c: hyper.Ctx, r: http.Response, from: u64) -> Answer {
+/// `r` with the headers that the operation set on `c`: those since `from`. Without its cookies, because a cookie is a credential.
+pub fn Answer.of(c: hyper.Ctx, r: http.Response, from: hyper.Mark) -> Answer {
     let headers: Vec<str> = []
     for line in r.headers.split("\r\n") { if !line.is_empty() { headers.push(line.clone()) } }
-    for i in from..c.reply_headers.len() {
-        let (name, value) = c.reply_headers[i]
-        headers.push("$name: $value")
-    }
+    for (name, value) in c.set_since(from) { headers.push("$name: $value") }
     headers.retain { h => !std.text.ascii_lower_str(h).starts_with("set-cookie:") }
 
     let bytes: [u8] = r.body.as_bytes()

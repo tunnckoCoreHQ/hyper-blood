@@ -129,6 +129,29 @@ layer Timing: hyper.App needs { hyper.App } {
 }
 ```
 
+### The headers of an answer
+
+An operation can put a header on its response, or give it to `c.set_header`. A plugin finds both with one call, and changes both with another:
+
+```rust
+layer Languages: hyper.App needs { hyper.App } {
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        let answer = hyper.App.handle(mut c)
+        c.vary(mut answer, "Accept-Language")
+        if c.reply_header(answer, "Cache-Control") is .None { c.set_reply(mut answer, "Cache-Control", .Some("no-cache")) }
+        answer
+    }
+    ..
+}
+```
+
+- `c.reply_header(answer, name)` gives the header as the caller will get it. Several lines come as one, with commas.
+- `c.set_reply(mut answer, name, value)` replaces every line of it, and `.None` takes it away.
+- `c.vary(mut answer, name)` adds a name to `Vary`.
+- `c.mark()` before the inner app, and `c.set_since(mark)` after it, tell the headers of the inner app from those of the plugins outside. `c.rewind(mark)` forgets them, for a plugin that sends another answer.
+
+### Paths, settings and failures of a plugin
+
 A plugin with a path of its own adds it in `routes` with the policy `hyper.worker_route()`. Without that policy the path would run on the thread of the sockets, where a slow answer [holds up everybody](server.md#slow-operations). So a server with workers answers `500` with the code `route_not_on_worker` there.
 
 A plugin reads free keys of an operation, such as `@hyper.meta(cache: 60)`, with `Endpoint.meta_of`.

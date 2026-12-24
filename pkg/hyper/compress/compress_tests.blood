@@ -68,8 +68,18 @@ test "a request with ambient credentials is not compressed, unless the operation
     }
 }
 
+/// Sets the header `X-Late` as an operation does with `set_header`.
+priv layer Late: hyper.App needs { hyper.App } {
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        if c.header("X-Late") is .Some(tag) { c.set_header("ETag", tag) }
+        hyper.App.handle(mut c)
+    }
+    ..
+}
+
 test "a strong tag becomes weak" {
-    provide { TextLive, Text.App, Plugin(Config {}) } {
+    provide { TextLive, Text.App, Late, Plugin(Config {}) } {
+        assert hyper.call(.Get, "/text", "Accept-Encoding: gzip\r\nX-Late: \"v1\"\r\n").header("ETag") == .Some("W/\"v1\"")
         assert hyper.call(.Get, "/text", "Accept-Encoding: gzip\r\nX-Set: ETag=\"v1\"\r\n").header("ETag") == .Some("W/\"v1\"")
     }
 }
