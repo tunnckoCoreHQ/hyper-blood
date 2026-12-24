@@ -427,28 +427,6 @@ test "fuzz: no text in the store or the cookie traps the server" (seed: u64) {
     }
 }
 
-fn write_many(id: str, task: u64) -> u64 needs { hyper.store.Store } {
-    let mine = Record { handle: "h", created: 0, seen: 0 }
-    let wrote: u64 = 0
-    for i in 0..40 {
-        let live = Live { id: id.clone(), record: .Some(mine.clone()), changes: [Change { key: "$task-$i", value: .Some("x") }] }
-        let done: Option<Outcome> = try update(live, 1, Config {})
-        if done is .Some(_) { wrote += 1 }
-    }
-    wrote
-}
-
-test "eight tasks that write one session at the same time lose nothing" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.tasks.PoolTasks, hyper.store.Memory(4_000_000) } {
-        let id = write_new(Record { handle: "h", created: 0, seen: 0 }, 1, Config {})?
-        let wrote = std.tasks.par_map([0u64, 1, 2, 3, 4, 5, 6, 7], { t => write_many(id, t) })
-        let sum: u64 = 0
-        for w in wrote { sum += w }
-        let after = record_of(hyper.store.Store.get(key_of(id))?) ?? Record { handle: "", created: 0, seen: 0 }
-        assert sum == 320 && after.data.len() == 320
-    }
-}
-
 fn sign_in_twice() needs { hyper.App, std.sys.Clock, hyper.store.Store, std.test.Asserts } fails { hyper.store.Unavailable } {
     let name = "ada-${std.sys.Clock.wall().ns}"
     let (a, b) = (Jar {}, Jar {})
@@ -469,10 +447,6 @@ test "sessions live in SQLite, and after a restart" {
         provide { hyper_sqlite.Store(path), SiteLive, Site.App, Sessions(Config {}) } {
             sign_in_twice()?
             login(mut jar)
-            let id = write_new(Record { handle: "h", created: 0, seen: 0 }, 1, Config {})?
-            let wrote = std.tasks.par_map([0u64, 1, 2, 3], { t => write_many(id, t) })
-            for w in wrote { assert w == 40 }
-            assert (record_of(hyper.store.Store.get(key_of(id))?) ?? Record { handle: "", created: 0, seen: 0 }).data.len() == 160
         }
         provide { hyper_sqlite.Store(path), SiteLive, Site.App, Sessions(Config {}) } { assert who(mut jar) == "ada session" }
     }

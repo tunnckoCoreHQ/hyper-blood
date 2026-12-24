@@ -207,7 +207,7 @@ priv fn resume(s: Site, mut c: hyper.Ctx) -> http.Response needs { Parts } fails
 
 // ── Consent ─────────────────────────────────────────────────────────────────────────────────
 
-priv fn consent_key(client: str, subject: str) -> str { "oauth:consent:${hyper.oauth.digest("$client\0$subject")}" }
+priv fn consent_key(client: str, subject: str) -> str { "oauth:agreed:${hyper.oauth.digest("$client\0$subject")}" }
 
 /// What the person agrees to, in words that a later request can be compared with.
 priv fn agreed(w: Wish) -> Vec<str> {
@@ -222,7 +222,7 @@ priv fn has_consent(client: Client, w: Wish, subject: str) -> bool needs { hyper
     if client.trusted && !client.open { return true }
     if client.auth is .None && !w.redirect_uri.starts_with("https://") { return false }
     let .Some(kept) = hyper.store.Store.get(consent_key(client.id, subject))? else { return false }
-    let before = words(kept)
+    let before = std.json.decode<Vec<str>>(kept) ?? []
     !agreed(w).any({ x => !before.contains(x) })
 }
 
@@ -269,12 +269,13 @@ priv fn consent(s: Site, mut c: hyper.Ctx) -> http.Response needs { Parts } fail
 
 priv fn remember(s: Site, client: Client, w: Wish, subject: str) needs { hyper.store.Store } fails { hyper.store.Unavailable } {
     if s.config.consent_seconds == 0 { return }
-    let key = consent_key(client.id, subject)
-    let all = words(hyper.store.Store.get(key)? ?? "")
-    for x in agreed(w) {
-        if !all.contains(x) { all.push(x.clone()) }
-    }
-    hyper.store.Store.set(key, std.text.join(all, " "), s.config.consent_seconds.to_u64() * 1000)?
+    hyper.store.change<Vec<str>, ()>(consent_key(client.id, subject), s.config.consent_seconds.to_u64() * 1000, { mut before =>
+        let all = before.clone() ?? []
+        for x in agreed(w) {
+            if !all.contains(x) { all.push(x.clone()) }
+        }
+        before = .Some(all)
+    })?
 }
 
 /// Refuses a form that another site sent.

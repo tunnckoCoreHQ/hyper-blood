@@ -66,6 +66,27 @@ Stop the server and start it again, and the book is still there.
 
 The store finds an entry by its key only. For a search or a sort, use a database such as Blood's `bsqlite` in your layer.
 
+## Change an entry
+
+Two requests that both read a list, add to it and write it back lose one of the two. `hyper.store.change` does all three in one step:
+
+```rust
+fn tag(id: u64, name: str) -> Vec<str> needs { hyper.store.Store } fails { hyper.store.Unavailable } {
+    hyper.store.change<Vec<str>, Vec<str>>("tags:$id", 0, { mut tags =>
+        let all = tags.clone() ?? []
+        all.push(name.clone())
+        tags = .Some(all.clone())
+        all
+    })?
+}
+```
+
+- The value is any type with a JSON codec. `.None` is an absent entry, and leaving `.None` deletes it.
+- When another request wrote first, the step runs again on what that one wrote. So it only changes its value. Send the mail after `change`, not in it.
+- A step that fails writes nothing, and its failure comes out of `change`.
+- The second argument is the time to live, which every write starts again.
+- An entry that is something else is `Unavailable`, and stays as it is.
+
 ## Work that runs once
 
 A user clicks twice, or two processes start the same report. `hyper.store.lock(key, hold_ms)` gives the lock to one of them:

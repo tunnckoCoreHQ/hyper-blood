@@ -1,0 +1,69 @@
+namespace hyper.store
+
+@derive(hyper.Failure, Eq, Show)
+@hyper.Failure(status: 409)
+struct Full { size: u64 }
+
+/// Adds `name` to a list that holds two at most.
+fn join(key: str, name: str) -> u64 needs { Store } fails { Full, Unavailable } {
+    change<Vec<str>, u64>(key, 1000, { mut names =>
+        let all = names.clone() ?? []
+        if all.len() == 2 { fail Full { size: 2 } }
+        all.push(name.clone())
+        let size = all.len()
+        names = .Some(all)
+        size
+    })?
+}
+
+test "a step sees what is there, and what it leaves is written" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Memory(1_000_000) } {
+        assert join("a", "ada")? == 1 && join("a", "bob")? == 2
+        let refused = try { join("a", "eve")?; false } catch { Full { size } => size == 2, Unavailable { .. } => false }
+        assert refused
+        assert Store.get("a")? == .Some("[\"ada\",\"bob\"]")
+        change<Vec<str>, ()>("a", 1000, { mut names => names = .None })?
+        // The entry of a moment that takes the place of a deleted one is no value.
+        assert join("a", "eve")? == 1
+        change<Vec<str>, ()>("a", 1000, { mut names => names = .None })?
+        std.sys.Clock.TestControl.advance(std.time.millis(5))
+        assert Store.get("a")? is .None
+    }
+}
+
+test "a write starts the time again, and a step that changes nothing writes nothing" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Memory(1_000_000) } {
+        let _ = join("a", "ada")?
+        std.sys.Clock.TestControl.advance(std.time.millis(600))
+        let _ = join("a", "bob")?
+        std.sys.Clock.TestControl.advance(std.time.millis(600))
+        change<Vec<str>, ()>("a", 1000, { mut names => names = names.clone() })?
+        assert Store.get("a")?.is_some()
+        std.sys.Clock.TestControl.advance(std.time.millis(600))
+        assert Store.get("a")? is .None
+        change<Vec<str>, ()>("b", 1000, { mut _names => () })?
+        assert Store.get("b")? is .None
+    }
+}
+
+test "a step runs again on what another request wrote" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Memory(1_000_000) } {
+        let runs: u64 = 0
+        change<Vec<str>, ()>("a", 0, { mut names =>
+            runs += 1
+            if runs == 1 { Store.set("a", "[\"first\"]", 0)? }
+            let all = names.clone() ?? []
+            all.push("second")
+            names = .Some(all)
+        })?
+        assert runs == 2 && Store.get("a")? == .Some("[\"first\",\"second\"]")
+    }
+}
+
+test "an entry that is something else stays as it is" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Memory(1_000_000) } {
+        Store.set("a", "ada bob", 0)?
+        assert (try change<Vec<str>, ()>("a", 0, { mut names => names = .Some([]) })).is_err()
+        assert Store.get("a")? == .Some("ada bob")
+    }
+}

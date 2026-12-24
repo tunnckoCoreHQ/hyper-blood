@@ -100,21 +100,22 @@ struct Shelf {
     last_id: u64 = 0,
 }
 
-priv fn parse(text: Option<str>) -> Shelf fails { hyper.store.Unavailable } {
-    std.json.decode<Shelf>(text ?? "{}") catch { std.json.Bad { .. } => fail hyper.store.Unavailable { why: "the entry `shelf` is not a shelf" } }
-}
+const SHELF: str = "shelf"
 
-priv fn load() -> Shelf needs { hyper.store.Store } fails { hyper.store.Unavailable } { parse(hyper.store.Store.get("shelf")?)? }
+priv fn load() -> Shelf needs { hyper.store.Store } fails { hyper.store.Unavailable } {
+    let text = hyper.store.Store.get(SHELF)? ?? "{}"
+    std.json.decode<Shelf>(text) catch { std.json.Bad { .. } => fail hyper.store.Unavailable { why: "the entry is not a shelf" } }
+}
 
 /// Applies `step` to the shelf and saves it. When another request saved first, it starts again from what that one wrote.
 priv fn update<T>(step: (mut Shelf) -> T fails E) -> T needs { hyper.store.Store } fails { E, hyper.store.Unavailable } {
-    loop {
-        let old = hyper.store.Store.get("shelf")?
-        let shelf = parse(old)?
+    hyper.store.change<Shelf, T>(SHELF, 0, { mut kept =>
+        let shelf = kept.clone() ?? Shelf {}
         let out = step(mut shelf)?
         shelf.version += 1
-        if hyper.store.Store.swap("shelf", old, std.json.encode(shelf), 0)? { return out }
-    }
+        kept = .Some(shelf)
+        out
+    })?
 }
 
 priv fn place(books: Vec<Book>, id: u64) -> u64 fails { BookError } {

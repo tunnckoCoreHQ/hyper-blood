@@ -6,6 +6,8 @@ One service holds what plugins keep between requests. It is in [[pkg/hyper/store
 
 A plugin that reads and then writes loses updates when two requests run at the same time. So the store has `add`, `swap` and `incr`, which each layer does in one step.
 
+[[pkg/hyper/store/change.blood]] is the loop around `swap`: it reads, changes and writes back, until nobody was in between. The sessions and the consents use it. A code or a refresh token of a grant does not, because there a second writer is a thief, and a new try would hide that.
+
 The error has one type. A plugin has one decision to make, open or closed, and the reason does not change it.
 
 ## The lock
