@@ -49,6 +49,7 @@ Blood is a pre-alpha language and its cryptography is unaudited, so do not use t
 - [Idempotency](guide/idempotency.md): a retry that runs once
 - [Cache](guide/cache.md): answers from the store
 - [Circuit breaker](guide/circuit.md): stop calling a service that fails
+- [Limit for each operation](guide/server.md#one-slow-kind-of-request): a slow one that cannot take every worker
 - [Cron](guide/cron.md): jobs that run at a time, in one of many processes
 
 ## Terms

@@ -19,7 +19,7 @@ Blood may get its own way, so the supervisor is one file, [[pkg/hyper/supervisor
 - **A trap that ends only its request.** The runtime can stop a trap inside, but what `defer` would free stays, and a lock stays locked. [Issue 960 of Blood](https://github.com/anomalyco/blood/issues/960) has the measurements.
 - **One socket for all children.** The parent would hold it, and connections would wait during a restart. Blood closes each socket when a program starts, and passing one on needs the C library. [Issue 3767](https://github.com/anomalyco/blood/issues/3767) asks for it. Until then each child opens the port, with `SO_REUSEPORT` when there are several.
 - **systemd or a container alone.** Both start a server again, but only when somebody sets them up, and they wait longer.
-- **An end for an operation that takes too long.** See [[overview#Limits of Blood]].
+- **An end for an operation that takes too long.** See [[overview#The core#No deadline for an operation]].
 
 ## How a child knows that it is alone
 

@@ -73,6 +73,17 @@ Blood lets only a `shareable service` cross to a thread, and every layer of it m
 - A path without a route also goes to a worker, because a plugin such as the proxy can answer it slowly. `WkFront` adds a route for every path, and the worker then finds out again whether it is `404` or `405`.
 - An app provides `std.tasks.PoolTasks` itself, because Blood refuses a library that starts threads on its own. `hyper.serve` stays without it, for the shortest start.
 
+### No deadline for an operation
+
+A caller of a slow operation could get `504` after a time while the operation goes on. The server leaves that out, because it would free the caller and not the worker: 8 operations that hang would still stop everything.
+
+- A caller or a proxy that sets its own timeout gets the same result.
+- The caller could not know whether the operation still changes something after the `504`.
+- The worker pool of `pkg/http` has no early answer. The late answer of the operation would have to be told apart from the answer to the next request of that connection, and a mistake there gives one caller the data of another.
+- The supervisor could end a child that hangs, but then every other request of that child is lost too.
+
+So [[pkg/hyper/concurrency/concurrency.blood]] limits how many calls of one operation run at once. It is a plugin and not an option of the workers, because it needs only the route of a request.
+
 ## GraphQL is not an output
 
 [[examples/graphql/main.blood]] mounts graphql-blood on one route of an app, and both read the same service. No package of this repo depends on it, so only an app that wants GraphQL fetches it.

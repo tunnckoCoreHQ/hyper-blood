@@ -1,0 +1,58 @@
+/// A limit for how many calls of one operation run at the same time, so that a slow one cannot take every worker.
+namespace hyper.concurrency
+
+pub struct Config {
+    /// How many calls of each operation may run at once, when it says nothing itself. With 0 there is no limit.
+    pub limit: u64 = 0,
+}
+
+/// Too many calls of this operation run.
+@derive(hyper.Failure)
+@hyper.Failure(status: 503, code: "operation_busy", message: "Too many calls of this operation run at the moment.", fix: "Try again in a moment.")
+struct Busy {}
+
+priv fn limits(config: Config) -> Map<u32, u64> needs { hyper.App } fails { hyper.BadConfig } {
+    let out: Map<u32, u64> = Map.new()
+    for e in hyper.App.spec().endpoints {
+        let own = e.meta_of("max_running")
+        let limit = match own {
+            .Some(text) => std.num.parse_u64(text) ?? 0,
+            .None => config.limit,
+        }
+        if own is .Some(text) && limit == 0 { fail hyper.BadConfig { plugin: "concurrency", reason: "`${e.id()}` has `max_running: \"$text\"`, which is not a number above 0" } }
+        if limit > 0 { out.insert(e.route, limit) }
+    }
+    out
+}
+
+priv fn nothing_runs() -> std.sync.Shared<std.sync.Mutex<Map<u32, u64>>> { std.sync.Shared.new_mutex<Map<u32, u64>>(Map.new()) }
+
+/// Refuses a call of an operation of which `max_running` calls already run. The count is for one process.
+///
+/// Put it right after the API in `provide`, so that an answer from a cache or a refusal of another plugin does not count.
+pub layer Plugin(config: Config): hyper.App needs { hyper.App } fails { hyper.BadConfig } {
+    let rules: Map<u32, u64> = limits(config)?
+    let running: std.sync.Shared<std.sync.Mutex<Map<u32, u64>>> = nothing_runs()
+
+    fn spec() -> hyper.Spec {
+        let s = hyper.App.spec()
+        for e in mut s.endpoints { if rules.contains(e.route) { e.add_failure(hyper.Failure.one(Busy {})) } }
+        s
+    }
+
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        let route = c.route()
+        let .Some(limit) = rules.lookup(route) else { return hyper.App.handle(mut c) }
+
+        let free: bool = std.sync.Shared.with_mutex(running, { mut all =>
+            let now = all.lookup(route) ?? 0
+            if now < limit { all.insert(route, now + 1) }
+            now < limit
+        })
+        if !free { return hyper.Failure.one(Busy {}).response().with_header("Retry-After", "1") }
+
+        defer std.sync.Shared.with_mutex(running, { mut all => all.insert(route, (all.lookup(route) ?? 1).saturating_sub(1)) })
+        hyper.App.handle(mut c)
+    }
+    ..
+}
