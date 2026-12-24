@@ -174,16 +174,14 @@ priv fn place(mut d: Draft, p: hyper.Param, value: str) {
 /// A form body for the fields of a struct. A field that is a list goes out many times.
 priv fn form(mut m: Maker, ty: hyper.Type, defs: hyper.Defs) -> str {
     let out = ""
-    if ty is .Ref { name } && defs.find(name) is .Some(def) && def.shape is .Object { fields, .. } {
-        for f in fields {
-            if !f.required && m.tape.bool() { continue }
-            let p = hyper.Param { name: f.name.clone(), wire: f.name.clone(), at: .Query, ty: f.ty.clone(), rules: f.rules.clone() }
-            for x in texts(mut m, p, defs) {
-                if !out.is_empty() { out.push("&") }
-                std.url.encode_form(mut out, f.name)
-                out.push("=")
-                std.url.encode_form(mut out, x)
-            }
+    for f in defs.fields(ty) {
+        if !f.required && m.tape.bool() { continue }
+        let p = hyper.Param { name: f.name.clone(), wire: f.name.clone(), at: .Query, ty: f.ty.clone(), rules: f.rules.clone() }
+        for x in texts(mut m, p, defs) {
+            if !out.is_empty() { out.push("&") }
+            std.url.encode_form(mut out, f.name)
+            out.push("=")
+            std.url.encode_form(mut out, x)
         }
     }
     out

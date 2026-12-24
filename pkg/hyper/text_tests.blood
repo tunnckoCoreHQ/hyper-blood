@@ -1,0 +1,148 @@
+/// The same value through every place that has only text.
+namespace hyper.text_tests
+
+@derive(hyper.Schema, Eq, Show)
+enum Pick { Nobody, Person { name: str }, Code(u32) }
+
+@derive(hyper.Schema, Eq, Show)
+@hyper.Schema(rename_all: "lowercase")
+enum Color { Red, Blue }
+
+@derive(hyper.Schema, Eq, Show)
+struct Line {
+    name: str,
+    count: Option<u8>,
+    price: Option<f64>,
+    on: Option<bool>,
+    color: Option<Color>,
+    pick: Option<Pick>,
+    tags: Vec<str> = [],
+    sizes: Vec<u8> = [],
+}
+
+@derive(hyper.Schema)
+@hyper.Schema(deny_unknown_fields: true)
+struct Strict { name: str, @hyper.Schema(alias: "colour") color: str = "-" }
+
+@derive(hyper.Api)
+shareable service Lines {
+    @hyper.post(path: "/json")
+    fn json(line: Line) -> Line
+    @hyper.post(path: "/form")
+    @hyper.form(line)
+    fn form(line: Line) -> Line
+    @hyper.get(path: "/query")
+    @hyper.query_struct(line)
+    fn query(line: Line) -> Line
+    @hyper.get(path: "/params")
+    fn params(name: str, count: Option<u8>, price: Option<f64>, on: Option<bool>, color: Option<Color>, pick: Option<Pick>, tags: Vec<str>, sizes: Vec<u8>) -> Line
+    @hyper.post(path: "/strict")
+    @hyper.form(line)
+    fn strict(line: Strict) -> str
+    @hyper.get(path: "/strict")
+    @hyper.query_struct(line)
+    fn strict_query(line: Strict) -> str
+}
+layer LinesLive: Lines {
+    fn json(line: Line) -> Line { line.clone() }
+    fn form(line: Line) -> Line { line.clone() }
+    fn query(line: Line) -> Line { line.clone() }
+    fn params(name: str, count: Option<u8>, price: Option<f64>, on: Option<bool>, color: Option<Color>, pick: Option<Pick>, tags: Vec<str>, sizes: Vec<u8>) -> Line {
+        Line { name: name.clone(), count, price, on, color: color.clone(), pick: pick.clone(), tags: tags.clone(), sizes: sizes.clone() }
+    }
+    fn strict(line: Strict) -> str { "${line.name} ${line.color}" }
+    fn strict_query(line: Strict) -> str { "${line.name} ${line.color}" }
+}
+
+fn encoded(pairs: Vec<(str, str)>) -> str {
+    let out: str = ""
+    for (k, v) in pairs {
+        if !out.is_empty() { out.push("&") }
+        std.url.push_query(mut out, k, v)
+    }
+    out
+}
+
+/// What the app reads from `pairs`: as JSON when it takes them, or its status.
+fn read(path: str, pairs: Vec<(str, str)>) -> str needs { hyper.App } {
+    let r = if path == "/form" { hyper.testing.post(path).text("application/x-www-form-urlencoded", encoded(pairs)) } else { hyper.testing.get("$path?${encoded(pairs)}") }
+    let reply = r.send()
+    if reply.status() == 200 { reply.text() } else { "${reply.status()}" }
+}
+
+test "a query, a form, a struct in the query and the environment read a text the same way" {
+    let code = std.json.encode(Pick.Code(4))
+    let cases: Vec<(str, str, str)> = [
+        ("count", "7", r#""count":7"#), ("count", "x", "400"), ("count", "300", "400"), ("count", "\"7\"", "400"),
+        ("price", "1.5", r#""price":1.5"#), ("on", "true", r#""on":true"#), ("on", "yes", "400"),
+        ("name", "7", r#""name":"7""#), ("name", "true", r#""name":"true""#), ("name", "\"q\"", r#""name":"\"q\"""#),
+        ("color", "red", r#""color":"red""#), ("color", "Red", "400"),
+        ("pick", "Nobody", r#""pick":"Nobody""#), ("pick", r#"{"Person":{"name":"a"}}"#, r#""pick":{"Person":{"name":"a"}}"#), ("pick", code.clone(), "\"pick\":$code"), ("pick", "Somebody", "400"),
+        ("tags", "7", r#""tags":["7"]"#), ("sizes", "7", r#""sizes":[7]"#), ("sizes", "x", "400"),
+    ]
+    provide { LinesLive, Lines.App } {
+        for (name, text, want) in cases {
+            let pairs: Vec<(str, str)> = if name == "name" { [(name.clone(), text.clone())] } else { [("name", "n"), (name.clone(), text.clone())] }
+            for path in ["/form", "/query", "/params"] { let got = read(path, pairs); assert got.contains(want) || "$path $name=$text" == got }
+
+            let vars: Vec<(str, str)> = [(std.text.ascii_upper_str(k), v.clone()) for (k, v) in pairs]
+            provide { std.sys.Env.Fixed(std.sys.EnvMap.from(vars)?) } {
+                let got = match (try hyper.env<Line>()) { .Ok(line) => std.json.encode(line), .Err(_) => "400" }
+                assert "env $name ${got.contains(want)}" == "env $name true"
+            }
+        }
+        assert read("/form", [("name", "a"), ("sizes", "1"), ("sizes", "2")]).contains(r#""sizes":[1,2]"#)
+        assert read("/form", [("name", "a"), ("name", "b")]) == "400" && read("/query", [("name", "a"), ("name", "b")]) == "400"
+    }
+}
+
+test "an environment variable holds an empty list, and one with commas in its items" {
+    for (text, want) in [("[]", 0u64), ("a,b", 2), ("[\"a,b\",\"c\"]", 2)] {
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("NAME", "n"), ("TAGS", text.clone())])?) } { assert hyper.env<Line>()?.tags.len() == want }
+    }
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("NAME", "n"), ("TAGS", "[a")])?) } { assert (try hyper.env<Line>()).is_err() }
+}
+
+test "a form takes the other name of a field and refuses a field that it does not know, as a body does" {
+    provide { LinesLive, Lines.App } {
+        let form = hyper.testing.post("/strict")
+        form.clone().form("name", "a").form("colour", "red").send().expect_text("a red")
+        form.clone().form("name", "a").form("color", "red").send().expect_text("a red")
+        form.clone().form("name", "a").form("color", "red").form("colour", "blue").send().expect_issue("body.color", "invalid")
+        form.clone().form("name", "a").form("size", "1").send().expect_issue("body.size", "unknown")
+        // A query is not only for the struct.
+        hyper.testing.get("/strict?name=a&page=2").send().expect_text("a -")
+    }
+}
+
+test "the token of a page in its form is no unknown field" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), LinesLive, Lines.App, hyper.session.Sessions(hyper.session.Config {}) } {
+        hyper.testing.post("/strict").form("name", "a").form("csrf_token", "t").send().expect_text("a -")
+        hyper.testing.post("/strict").form("name", "a").form("other", "t").send().expect_issue("body.other", "unknown")
+    }
+}
+
+/// Another type with the short name of [[hyper.refusals_tests.Box]].
+@derive(hyper.Schema)
+struct Box { label: str }
+
+@derive(hyper.Schema)
+struct Search { box: Option<Box>, page: u32 = 1 }
+
+@derive(hyper.Api)
+shareable service Boxes {
+    @hyper.post(path: "/boxes")
+    fn add(box: hyper.refusals_tests.Box) -> str
+    @hyper.get(path: "/boxes")
+    @hyper.query_struct(search)
+    fn find(search: Search) -> str
+}
+
+test "two types with one short name keep apart, also when one stands in the struct of a query" {
+    let s = Boxes.spec()
+    let of_body = s.defs.fields(s.endpoints[0].body.ty)
+    let of_query = s.defs.fields(s.endpoints[1].params[0].ty)
+    assert [f.name.clone() for f in of_body] == ["size"] && [f.name.clone() for f in of_query] == ["label"]
+    // The struct only groups the parameters, so no output names it.
+    assert s.defs.items.len() == 2
+}

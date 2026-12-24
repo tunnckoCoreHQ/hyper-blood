@@ -105,16 +105,15 @@ pub fn hyper.internal.add_param<T: Schema>(mut s: Spec, mut e: Endpoint, name: s
 
 /// Each field of `T` as a query parameter.
 pub fn hyper.internal.add_struct_params<T: Schema>(mut s: Spec, mut e: Endpoint) {
-    let defs = Defs {}
-    let ty = T.describe(mut defs)
-    let .Ref { name } = ty else { return }
-    let .Some(def) = defs.find(name) else { return }
-    let .Object { fields, .. } = def.shape else { return }
-    // A second pass registers the types of the fields, but not the struct that only groups them.
+    let before = s.defs.items.len()
+    let ty = T.describe(mut s.defs)
+    let fields = s.defs.fields(ty)
+    // The struct only groups the parameters. A type that something else uses was there before.
+    if s.defs.plain(ty) is .Ref { name } {
+        let at = s.defs.items.find_index({ d => d.name == name }) ?? before
+        if at >= before { s.defs.items = [s.defs.items[i].clone() for i in 0..s.defs.items.len() if i != at] }
+    }
     for f in fields {
-        for d in defs.items {
-            if d.name != name && !s.defs.items.any({ x => x.path == d.path }) { s.defs.items.push(d.clone()) }
-        }
         e.params.push(Param {
             name: f.name.clone(), wire: f.name.clone(), at: .Query, ty: f.ty.clone(), required: f.required, doc: f.doc.clone(),
             rules: f.rules.clone(), default_json: f.default_json.clone(),
@@ -181,11 +180,7 @@ pub fn hyper.internal.failed<E: Failure>(e: E) -> http.Response { E.one(e).respo
 
 /// Reads one text value: as it is for a string or a plain enum, and as JSON for a number or a `bool`.
 priv fn read_text<T: Schema + std.Json>(text: str, place: str, name: str, rules: Rules) -> T fails { http.Answered } {
-    let value: T = try {
-        match move Schema.from_text<T>(text) {
-            .Some(plain) => plain,
-            .None => if Schema.is_text<T>() { std.json.decode<T>(std.json.encode(text))? } else { std.json.decode<T>(text)? },
-        }
+    let value: T = try { hyper.internal.from_text<T>(text)?
     } catch {
         e => fail http.Answered { answer: invalid_one("$place.$name", "invalid_type", "expected ${e.expected}") },
     }
@@ -251,43 +246,16 @@ pub fn hyper.internal.many<T: Schema + std.Json>(c: Ctx, at: Where, wire: str, r
     [read_text<T>(v, at.name(), wire, rules)? for v in vs]
 }
 
-/// `pairs` as the JSON object that `T` describes, so defaults, renames and rules work as in a body.
-priv fn read_pairs<T: Schema + std.Json>(pairs: Vec<(str, str)>, place: str) -> T fails { http.Answered } {
+priv fn read_pairs<T: Schema + std.Json>(pairs: Vec<(str, str)>, place: str, whole: bool, ignored: Vec<str>) -> T fails { http.Answered } {
     let (ty, defs) = describe<T>()
-    let fields: Vec<Field> = []
-    if ty is .Ref { name } {
-        if defs.find(name) is .Some(d) {
-            if d.shape is .Object { fields: fs, .. } { fields = fs.clone() }
-        }
+    let object = try { hyper.internal.pairs_as_json(pairs, ty, defs, whole, ignored)? } catch {
+        Issue { path, code, message } => fail http.Answered { answer: invalid_one("$place.$path", code, message) },
     }
-    let out: str = "{"
-    for f in fields {
-        let vs: Vec<str> = [v.clone() for (k, v) in pairs if k == f.name]
-        if vs.len() == 0 { continue }
-        if out.len() > 1 { out.push(",") }
-        out.push(std.json.encode(f.name))
-        out.push(":")
-        let (item, list) = match hyper.internal.unwrap_maybe(f.ty) { .List { item } => (std.Box.get(item).clone(), true), other => (other, false) }
-        if !list && vs.len() > 1 { fail http.Answered { answer: invalid_one("$place.${f.name}", "invalid", "must be given once") } }
-        if list { out.push("[") }
-        for i in 0..vs.len() {
-            if i > 0 { out.push(",") }
-            out.push(hyper.internal.text_as_json(vs[i], item, defs))
-        }
-        if list { out.push("]") }
-    }
-    out.push("}")
-    hyper.internal.read_json<T>(out, place)?
+    hyper.internal.read_json<T>(object, place)?
 }
 
 pub fn hyper.internal.unwrap_maybe(ty: Type) -> Type {
     match ty { .Maybe { inner } => std.Box.get(inner).clone(), other => other.clone() }
-}
-
-/// `text` as a JSON value of `ty`: quoted, unless the type is a number or a `bool` and it parses.
-pub fn hyper.internal.text_as_json(text: str, ty: Type, defs: Defs) -> str {
-    let bare: bool = match ty { .Int { .. } | .Float { .. } | .Bool | .Any | .List { .. } | .Dict { .. } => true, .Ref { name } => !(defs.find(name) is .Some(d) && d.shape is .Choice { .. }), _ => false }
-    if bare && (try std.json.decode<std.json.Value>(text)).is_ok() { text.clone() } else { std.json.encode(text) }
 }
 
 /// The answer to JSON that the codec of `T` refused, or `None` when only the codec knows why.
@@ -332,7 +300,8 @@ pub fn hyper.internal.object<T: Schema + std.Json>(c: Ctx) -> T from {} fails { 
     let pairs: Vec<(str, str)> = try { http.parse_query_pairs(raw)? } catch {
         _ => fail http.Answered { answer: invalid_one("query", "invalid", "is not a valid query string") },
     }
-    read_pairs<T>(pairs, "query")?
+    // The other names in a query can belong to a plugin or to a parameter beside the struct.
+    read_pairs<T>(pairs, "query", false, [])?
 }
 
 priv fn media_is(c: Ctx, want: str) -> bool {
@@ -354,13 +323,19 @@ priv fn need_media(c: Ctx, want: str) fails { http.Answered } {
     }
 }
 
+const CLAIMED: str = "hyper.form.fields"
+
+/// Says that the plugin reads the field `name` of a form itself, so a type that refuses unknown fields does not refuse this one.
+pub fn Ctx.claim_field(mut c: Ctx, name: str) { c.set(CLAIMED, "${c.get(CLAIMED) ?? ""}\n$name") }
+priv fn claimed_fields(c: Ctx) -> Vec<str> { (c.get(CLAIMED) ?? "").split("\n") }
+
 pub fn hyper.internal.form_body<T: Schema + std.Json>(c: Ctx) -> T from {} fails { http.Answered } {
     need_media(c, "application/x-www-form-urlencoded")?
     let raw: str = std.bytes.to_str(c.req.body_bytes()) ?? "%"
     let pairs: Vec<(str, str)> = try { http.parse_query_pairs(raw)? } catch {
         _ => fail http.Answered { answer: invalid_one("body", "invalid", "is not a valid form") },
     }
-    read_pairs<T>(pairs, "body")?
+    read_pairs<T>(pairs, "body", true, claimed_fields(c))?
 }
 
 pub fn hyper.internal.json_body<T: Schema + std.Json>(c: Ctx) -> T from {} fails { http.Answered } {

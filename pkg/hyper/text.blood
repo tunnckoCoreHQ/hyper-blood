@@ -1,0 +1,67 @@
+/// From text to a typed value, for every place that has only text: a path, a query, a form, a header, the environment and the flags of the command line.
+///
+/// One rule holds for all of them. A text is JSON when its type takes that JSON, and otherwise it is a string.
+namespace hyper
+
+/// `text` as the JSON of a value of `ty`. It is always valid JSON, and the codec or [[validate]] then says whether it fits.
+pub fn hyper.internal.text_as_json(text: str, ty: Type, defs: Defs) -> str {
+    let bare: bool = match defs.plain(ty) {
+        .Int { .. } | .Float { .. } | .Bool | .Any | .List { .. } | .Dict { .. } => true,
+        .Ref { name } => !(defs.find(name) is .Some(d) && d.shape is .Choice { .. }),
+        _ => false,
+    }
+    if bare && (try std.json.decode<std.json.Value>(text)).is_ok() { text.clone() } else { std.json.encode(text) }
+}
+
+/// The texts that came for one value: all of them for a list, and else the first.
+pub fn hyper.internal.texts_as_json(texts: Vec<str>, ty: Type, defs: Defs) -> str {
+    let .List { item } = defs.plain(ty) else { return hyper.internal.text_as_json(texts.get_cloned(0) ?? "", ty, defs) }
+    let items: Vec<str> = [hyper.internal.text_as_json(t, std.Box.view(item), defs) for t in texts]
+    "[${std.text.join(items, ",")}]"
+}
+
+/// `pairs` as the JSON object of the type `ty`, so that defaults, other names and rules work as in a body.
+///
+/// A name that no field has stays in the object, unless `ignored` holds it, and a type that refuses unknown fields then refuses it. Without `whole`, the other names belong to somebody else and are left out.
+/// It fails when a value that is no list comes more than once.
+pub fn hyper.internal.pairs_as_json(pairs: Vec<(str, str)>, ty: Type, defs: Defs, whole: bool = false, ignored: Vec<str> = []) -> str fails { Issue } {
+    let out: str = "{"
+    let known: Vec<str> = ignored.clone()
+    for f in defs.fields(ty) {
+        known.push(f.name.clone())
+        if !f.alias.is_empty() { known.push(f.alias.clone()) }
+        let texts: Vec<str> = [v.clone() for (k, v) in pairs if k == f.name || (!f.alias.is_empty() && k == f.alias)]
+        if texts.is_empty() { continue }
+        if texts.len() > 1 && !(defs.plain(f.ty) is .List { .. }) { fail Issue { path: f.name.clone(), code: "invalid", message: "must be given once" } }
+        tx_put(mut out, f.name, hyper.internal.texts_as_json(texts, f.ty, defs))
+    }
+    if whole {
+        for (k, v) in pairs {
+            if known.contains(k) { continue }
+            known.push(k.clone())
+            tx_put(mut out, k, std.json.encode(v))
+        }
+    }
+    out.push("}")
+    out
+}
+
+priv fn tx_put(mut out: str, name: str, json: str) {
+    if out.len() > 1 { out.push(",") }
+    out.push("${std.json.encode(name)}:$json")
+}
+
+/// Reads one text as a `T`. The usual types need no description, so only a text that they refuse costs more.
+pub fn hyper.internal.from_text<T: Schema + std.Json>(text: str) -> T from {} fails { std.json.Bad } {
+    if Schema.from_text<T>(text) is .Some(plain) { return plain }
+    if Schema.is_text<T>() { return std.json.decode<T>(std.json.encode(text))? }
+    match move (try std.json.decode<T>(text)) {
+        .Ok(value) => value,
+        .Err(first) => {
+            // A type that is a string for one of its variants, and something else for another.
+            let (ty, defs) = describe<T>()
+            let other: Option<T> = try std.json.decode<T>(hyper.internal.text_as_json(text, ty, defs))
+            other ?? fail first
+        },
+    }
+}

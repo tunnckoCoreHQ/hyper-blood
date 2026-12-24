@@ -116,6 +116,27 @@ pub fn Defs.find(d: Defs, name: str) -> Option<Def> {
     .None
 }
 
+/// `ty` without the `null` and without the other names around it.
+pub fn Defs.plain(d: Defs, ty: Type) -> Type {
+    let out = hyper.internal.unwrap_maybe(ty)
+    for _ in 0..16 {
+        if out is .Ref { name } && d.find(name) is .Some(def) && def.shape is .Alias { ty: inner } { out = hyper.internal.unwrap_maybe(inner) } else { break }
+    }
+    out
+}
+
+/// The definition of the struct that `ty` names, or `None` for every other type.
+pub fn Defs.object(d: Defs, ty: Type) -> Option<Def> {
+    let .Ref { name } = d.plain(ty) else { return .None }
+    let .Some(def) = d.find(name) else { return .None }
+    if def.shape is .Object { .. } { .Some(def) } else { .None }
+}
+
+/// The fields of the struct that `ty` names, and none for every other type.
+pub fn Defs.fields(d: Defs, ty: Type) -> Vec<Field> {
+    if d.object(ty) is .Some(def) && def.shape is .Object { fields, .. } { fields.clone() } else { [] }
+}
+
 /// The name for `path`, and whether it is new. Two types with one short name get different
 /// names: `app.Book` then `admin.Book` are `Book` and `admin_Book`.
 pub fn Defs.open(mut d: Defs, path: str, short: str, doc: str) -> (str, bool) {

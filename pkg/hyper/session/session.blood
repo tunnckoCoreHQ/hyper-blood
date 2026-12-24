@@ -464,6 +464,7 @@ pub layer Sessions(config: Config): hyper.App needs { hyper.App, hyper.store.Sto
     }
 
     fn handle(mut c: hyper.Ctx) -> http.Response {
+        c.claim_field(config.csrf.field)
         let live = try { load(c, config)? } catch { hyper.store.Unavailable { .. } => return hyper.store.down() }
         keep(mut c, live)
         let exempt = open.contains(c.route())
