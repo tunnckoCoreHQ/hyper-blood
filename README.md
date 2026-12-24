@@ -4,6 +4,10 @@
 
 **A web framework for [Blood](https://blood-lang.org).** Write your API once. Get the rest: the server, OpenAPI, MCP tools, a CLI and typed clients. It follows [Hyper](https://hyperjs.ai) for Bun.
 
+**Thank you, [Depot CI](https://depot.dev/products/ci), for powering our builds and publishing.**
+
+[Site](https://hyper-blood.wgw.lol) - [Docs](https://hyper-blood.wgw.lol/docs) - [Glossary](docs/reference/glossary.md) - [Knowledge base](lat.md/lat.md)
+
 > [!WARNING]
 > **Do not use this in production.** Blood is a pre-alpha language, and its cryptography and TLS are unaudited. The sign-in parts of this library build on them. A runtime trap in a handler ends the whole server process.
 
@@ -75,10 +79,6 @@ You need Blood 0.0.21 and Clang 16 or newer. It is tested on Linux only. On NixO
 ## Credit
 
 [Hyper](https://github.com/pontusab/hyper) by Pontus Abrahamsson and Midday Labs is the framework that this one follows: its features, its safe defaults and the behavior in its tests. This is an independent rebuild for another language, and it shares no code with it.
-
-**Thank you, [Depot CI](https://depot.dev/products/ci), for powering our builds and publishing.**
-
-[Site](https://hyper-blood.wgw.lol) - [Docs](https://hyper-blood.wgw.lol/docs) - [Glossary](docs/reference/glossary.md) - [Knowledge base](lat.md/lat.md)
 
 ## License
 
