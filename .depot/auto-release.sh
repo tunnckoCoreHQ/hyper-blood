@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# The parts of daily.yml, which releases `master` when a person starts it.
+# The parts of auto-release.yml, which releases `master` every 6 hours.
 #
-#   plan        Prints the outputs `old` and `version` when master has commits since the last release.
-#               A `feat` or a breaking change raises the minor version, anything else the patch.
+#   plan        Prints the outputs `old` and `version` when a commit since the last release changed
+#               something that a user gets. Only those commits decide the version: a `feat` or a
+#               breaking change raises the minor version, anything else the patch.
 #   open        OLD, VERSION. Writes the version into the packages and the docs, and opens the
 #               pull request.
 #   published   VERSION. Waits for the GitHub release that release.yml makes after the merge.
@@ -11,8 +12,11 @@ set -euo pipefail
 
 body=$RUNNER_TEMP/body.md
 
+# What a user gets, next to the version of Blood in workspace.blood.
+shipped=(pkg examples docs site README.md ':!*_tests.blood' ':!*/testdata/*')
+
 plan() {
-  local old current commits minor patch
+  local old current commits subjects bodies minor patch
   old=$(git tag --list 'v[0-9]*' --sort=-v:refname | head -n 1)
   old=${old#v}
   current=$(sed -n 's/^ *version: "\(.*\)".*/\1/p' pkg/hyper/package.blood)
@@ -21,14 +25,21 @@ plan() {
     exit 1
   fi
 
-  commits=$(git log --format=%s "v$old..HEAD")
-  if [ -z "$commits" ]; then
-    echo "No commit since v$old."
+  commits=$(git log --format=%H "v$old..HEAD" -- "${shipped[@]}")
+  commits+=" $(git log --format=%H -G'^ *toolchain:' "v$old..HEAD" -- workspace.blood)"
+  if [ "$commits" = " " ]; then
+    echo "No release. Nothing that a user gets changed since v$old. New commits: $(git rev-list --count "v$old..HEAD")."
     return
   fi
 
+  # shellcheck disable=SC2086
+  subjects=$(git log --no-walk --format=%s $commits)
+  # shellcheck disable=SC2086
+  bodies=$(git log --no-walk --format=%b $commits)
+  printf 'Changes since v%s that a user gets:\n%s\n' "$old" "$subjects"
+
   IFS=. read -r _ minor patch <<< "$old"
-  if grep -qE '^feat[(:!]|^[a-z]+(\([^)]*\))?!:' <<< "$commits" || git log --format=%b "v$old..HEAD" | grep -qE '^BREAKING[ -]CHANGE:'; then
+  if grep -qE '^feat[(:!]|^[a-z]+(\([^)]*\))?!:' <<< "$subjects" || grep -qE '^BREAKING[ -]CHANGE:' <<< "$bodies"; then
     version=${old%%.*}.$((minor + 1)).0
   else
     version=${old%%.*}.$minor.$((patch + 1))
@@ -43,7 +54,7 @@ open() {
   mapfile -t files < <(git diff --name-only)
 
   cat > "$body" << BODY
-The merge of this pull request releases hyper-blood $VERSION. The workflow \`daily\` made it, because \`master\` has changes since $OLD.
+The merge of this pull request releases hyper-blood $VERSION. The workflow \`auto-release\` made it, because \`master\` has changes since $OLD.
 
 It writes the version into the packages and into the install steps. [These changes](https://github.com/$GITHUB_REPOSITORY/compare/v$OLD...master) go out with it.
 
@@ -77,7 +88,7 @@ report() {
   errors=$(tail -n +2 <<< "$failure")
 
   cat > "$body" << BODY
-The workflow \`daily\` could not release \`master\`.
+The workflow \`auto-release\` could not release \`master\`.
 
 - **Failed step:** \`${step:-the setup}\`
 - **Run:** $DEPOT_JOB_URL
@@ -86,9 +97,9 @@ The workflow \`daily\` could not release \`master\`.
 ${errors:-See the log of the run.}
 \`\`\`\`
 
-Fix the cause, then start the workflow \`daily\` again. It updates this issue, and closes it when a run passes.
+Fix the cause. The workflow tries again every 6 hours. It updates this issue, and closes it when a run passes.
 BODY
-  bash .depot/land.sh issue hyper-blood-release "The release failed" "$body"
+  bash .depot/land.sh issue hyper-blood-release "The automatic release failed" "$body"
 }
 
 case "$1" in

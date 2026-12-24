@@ -68,7 +68,7 @@ Six workflows run on Depot CI. Each lists only its own jobs, and a check is name
 | [[.depot/workflows/ci.yml]] | A pull request and the queue | The checks |
 | [[.depot/workflows/preview.yml]] | A pull request | Deploys the preview, updates it on each push, and deletes it on close |
 | [[.depot/workflows/release.yml]] | A push to `master` | Ships the nightly or prod |
-| [[.depot/workflows/daily.yml]] | By hand | Releases `master` at the end of a wave |
+| [[.depot/workflows/auto-release.yml]] | Every 6 hours, and by hand | Releases `master` when a user gets something new |
 | [[.depot/workflows/blood.yml]] | Every 12 hours, and by hand | Moves the repo to a new release of Blood |
 | [[.depot/workflows/hold.yml]] | A pull request and the queue | Holds a pull request with the label "do not merge" |
 
@@ -110,7 +110,7 @@ The release PR runs every check like any other pull request, because nobody read
 
 ### The approval of the release PR
 
-The Depot CI secret `OLSTENLARCK_HQ_PAT` is a GitHub token of `olstenlarck`, the other account of the org. The workflow `daily` approves the release PR with it, and the workflow `blood` its own pull request, because the branch rules want an approval.
+The Depot CI secret `OLSTENLARCK_HQ_PAT` is a GitHub token of `olstenlarck`, the other account of the org. The workflow `auto-release` approves the release PR with it, and `blood` its own pull request, because the branch rules want an approval.
 
 Without the secret, both skip the approval with a warning. Only the branch `master` gets it.
 
