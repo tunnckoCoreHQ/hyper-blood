@@ -1,0 +1,90 @@
+/// What the description says about an operation, against what the dispatcher and the outputs do.
+namespace hyper.refusals_tests
+
+@derive(hyper.Schema)
+struct Box { @hyper.Schema(min: 1) size: u32 }
+
+@derive(hyper.Api)
+shareable service Doors {
+    @hyper.get(path: "/open")
+    fn open() -> str
+    @hyper.get(path: "/find")
+    fn find(size: u32) -> str
+    @hyper.post(path: "/json")
+    fn json(box: Box) -> str
+    @hyper.post(path: "/json/scoped", scopes: "a b")
+    fn scoped(box: Box) -> str
+    @hyper.post(path: "/form", auth: true)
+    @hyper.form(box)
+    fn form(box: Box) -> str
+    @hyper.put(path: "/raw", scopes: "a")
+    @hyper.raw_body(data)
+    fn raw(data: Vec<u8>) -> str
+    /// The type of `who` asks for a caller, without `auth: true`.
+    @hyper.get(path: "/who")
+    fn who(who: hyper.Principal) -> str
+    @hyper.get(path: "/maybe")
+    fn maybe(who: Option<hyper.Principal>) -> str
+}
+layer DoorsLive: Doors {
+    fn open() -> str { "" }
+    fn find(size: u32) -> str { "" }
+    fn json(box: Box) -> str { "" }
+    fn scoped(box: Box) -> str { "" }
+    fn form(box: Box) -> str { "" }
+    fn raw(data: Vec<u8>) -> str { "" }
+    fn who(who: hyper.Principal) -> str { "" }
+    fn maybe(who: Option<hyper.Principal>) -> str { "" }
+}
+
+/// Tries everything that the dispatcher can refuse, and gives what it said: `400 invalid_json`.
+fn refused(e: hyper.Endpoint) -> Vec<str> needs { hyper.App } {
+    let out: Vec<str> = []
+    let deep: str = "{\"size\":".concat(std.text.repeat("[", 200)).concat(std.text.repeat("]", 200)).concat("}")
+    let whole = std.text.join(e.scopes, " ")
+    for (known, scopes) in [(false, ""), (true, ""), (true, whole)] {
+        for media in [e.body.media.clone(), "image/png"] {
+            for body in ["{\"size\":0}", "size=0", "{", deep.clone()] {
+                let r = hyper.testing.request(e.method, e.path).text(media, body)
+                if known { r = r.as_caller("ada", scopes) }
+                let reply = r.send()
+                if reply.status() < 400 { continue }
+                let one = "${reply.status()} ${(reply.json<hyper.Problem>() ?? hyper.Problem {}).code}"
+                if !out.contains(one) { out.push(one) }
+            }
+        }
+    }
+    out.sort()
+    out
+}
+
+test "the description names what the dispatcher refuses, and nothing else" {
+    provide { DoorsLive, Doors.App } {
+        for e in hyper.App.spec().endpoints {
+            let named: Vec<str> = ["${f.status} ${f.code}" for f in e.refusals()]
+            named.sort()
+            assert ("${e.name}: ${std.text.join(refused(e), ", ")}") == "${e.name}: ${std.text.join(named, ", ")}"
+        }
+        let who = hyper.App.spec().find("doors_who") ?? fail std.NotFound {}
+        assert who.auth && !(hyper.App.spec().find("doors_maybe") ?? who).auth
+    }
+}
+
+fn op(name: str, tool: bool = false, hidden: bool = false, stream: bool = false) -> hyper.Endpoint {
+    hyper.Endpoint { route: 1, api: "Shop", name: name.clone(), method: .Get, path: "/$name", tool, hidden, stream, reply: hyper.Payload { media: "text/plain", ty: .Text } }
+}
+
+test "every output has the same tools and hides the same operations" {
+    let s = hyper.Spec { endpoints: [op("list", true), op("plain"), op("watch", true, false, true), op("secret", true, true), op("list", true)] }
+    assert [e.id() for e in s.tools()] == ["shop_list"]
+    assert [e.name.clone() for e in s.shown()] == ["list", "plain", "watch", "list"]
+    assert [t.name.clone() for t in hyper.mcp.audit(s).tools] == ["shop_list"]
+    let text = hyper.llms.full(s, hyper.llms.Options {})
+    assert text.contains("MCP tool: `shop_list`") && !text.contains("MCP tool: `shop_watch`") && !text.contains("secret")
+}
+
+test "HEAD promises no body, whatever the operation returns" {
+    let s = hyper.Spec { endpoints: [hyper.Endpoint { method: .Head, ..op("probe") }] }
+    assert !s.endpoints[0].sends_body() && op("probe").sends_body()
+    assert hyper.llms.full(s, hyper.llms.Options {}).contains("- 200: no body")
+}

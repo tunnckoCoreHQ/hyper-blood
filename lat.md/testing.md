@@ -7,7 +7,7 @@ The test kit in `pkg/hyper/testing` sends requests in memory and reads the spec.
 One function, `breaches`, says whether a reply is one that the spec promises. The layer `SpecCheck` and the fuzzer both use it, so they cannot disagree.
 
 - `hyper.App.spec` describes the API and not its plugins. So `SpecCheck` belongs right after the API, and the fuzzer has the option `allow` for the statuses of plugins.
-- The refusals of the core, such as `401 unauthorized`, are in no operation. [[pkg/hyper/testing/spec_check.blood]] lists them, and a new one in the core needs its line there.
+- The refusals of the core, such as `401 unauthorized`, are in no operation. The check asks `Endpoint.all_failures`, as every output does.
 
 ## The visitor
 

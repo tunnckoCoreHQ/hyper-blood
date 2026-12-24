@@ -25,7 +25,7 @@ pub fn audit() -> Vec<Finding> needs { hyper.App } {
         bad("sec-headers", .Warn, "Responses carry no X-Content-Type-Options: nosniff.", "Send the security headers, unless a proxy in front of the app adds them.")
     })
 
-    let tools = [e.clone() for e in s.endpoints if e.tool]
+    let tools = s.tools()
     if tools.len() > 0 {
         let open = [line(e) for e in tools if !e.is_read_only() && !e.auth]
         out.push(if open.is_empty() { good("sec-mcp-auth", "Every MCP tool that changes data needs a caller.") } else {

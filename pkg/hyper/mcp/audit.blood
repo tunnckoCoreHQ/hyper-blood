@@ -22,9 +22,9 @@ pub struct Audit {
 }
 
 pub fn audit(s: hyper.Spec) -> Audit {
-    let tools = tools_of(s)
+    let tools = s.tools()
     Audit {
-        operations: s.endpoints.filter({ e => !e.hidden }).len(),
+        operations: s.shown().len(),
         tools: [AuditedTool {
             name: e.id(), description: description_of(e), method: http.method_name(e.method), path: e.path.clone(), auth: e.auth, scopes: e.scopes.clone(),
         } for e in tools],

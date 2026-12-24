@@ -38,7 +38,7 @@ priv fn schemes_of(spec: hyper.Spec, options: Options) -> Vec<hyper.Scheme> {
 /// The OpenAPI document of `spec` as JSON. A hidden operation, and a type that only a hidden
 /// operation uses, are not in it.
 pub fn document(spec: hyper.Spec, options: Options) -> str {
-    let shown: Vec<hyper.Endpoint> = [e.clone() for e in spec.endpoints if !e.hidden]
+    let shown: Vec<hyper.Endpoint> = spec.shown()
     let problem = problem_name(spec.defs)
     let defs = with_problem(spec.defs, problem)
     let schemes = schemes_of(spec, options)
@@ -201,34 +201,14 @@ priv fn content_of(p: hyper.Payload, defs: hyper.Defs) -> std.json.Value {
     m.finish()
 }
 
-/// The failures of the operation, then the ones that the dispatcher answers with by itself.
-pub fn failures_of(e: hyper.Endpoint) -> Vec<hyper.FailureSpec> {
-    let out: Vec<hyper.FailureSpec> = []
-    for f in e.failures {
-        if !out.any({ x => x.status == f.status && x.code == f.code }) { out.push(f.clone()) }
-    }
-    let body = e.body.media == "application/json" || e.body.media == "application/x-www-form-urlencoded"
-    if body || !e.params.is_empty() {
-        out.push(hyper.FailureSpec { status: 400, code: "validation_failed", message: "The request does not match the schema.", fix: "Correct the fields in `issues`." })
-    }
-    if e.body.media == "application/json" {
-        out.push(hyper.FailureSpec { status: 400, code: "invalid_json", message: "The body is not valid JSON.", fix: "Send one JSON value." })
-        out.push(hyper.FailureSpec { status: 400, code: "json_too_deep", message: "The JSON nests deeper than ${std.json.MAX_DEPTH} levels.", fix: "Flatten it." })
-    }
-    if e.auth { out.push(hyper.FailureSpec { status: 401, code: "unauthorized", message: "This needs a known caller.", fix: "Send valid credentials." }) }
-    if !e.scopes.is_empty() { out.push(hyper.FailureSpec { status: 403, code: "forbidden", message: "The caller needs the scopes: ${std.text.join(e.scopes, ", ")}." }) }
-    if body { out.push(hyper.FailureSpec { status: 415, code: "unsupported_media_type", message: "The body must be ${e.body.media}." }) }
-    out
-}
-
 priv fn responses_of(e: hyper.Endpoint, problem: str, defs: hyper.Defs) -> std.json.Value {
     let success = Members.new()
     success.text("description", http.reason(e.status))
-    if !e.reply.media.is_empty() && !(e.method is .Head) { success.put("content", content_of(e.reply, defs)) }
+    if e.sends_body() { success.put("content", content_of(e.reply, defs)) }
     let out = Members.new()
     out.put("${e.status}", success.finish())
 
-    let failures = failures_of(e)
+    let failures = e.all_failures()
     let statuses: Vec<u16> = []
     for f in failures { if !statuses.contains(f.status) { statuses.push(f.status) } }
     statuses.sort()
@@ -281,7 +261,7 @@ priv fn components_of(shown: Vec<hyper.Endpoint>, defs: hyper.Defs, problem: str
         for p in e.params { types.push(p.ty.clone()) }
         types.push(e.body.ty.clone())
         types.push(e.reply.ty.clone())
-        if !failures_of(e).is_empty() { types.push(.Ref { name: problem.clone() }) }
+        if !e.all_failures().is_empty() { types.push(.Ref { name: problem.clone() }) }
     }
     let schemas = Members.new()
     for d in reached(types, defs) { schemas.put(d.name, def_schema(d, defs, REFS)) }

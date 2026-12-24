@@ -59,13 +59,13 @@ priv fn dev_tool(name: str, description: str, takes_route: bool) -> std.json.Val
 
 priv fn call_dev(spec: hyper.Spec, params: std.json.Value) -> std.json.Value {
     match text_of(params, "name") {
-        "list_routes" => dev_result(listed("routes", [route(e) for e in spec.endpoints if !e.hidden]), false),
+        "list_routes" => dev_result(listed("routes", [route(e) for e in spec.shown()]), false),
         "get_route" => {
             let args: std.json.Value = if params.get_first_view("arguments") is .Some(a) { a.to_owned() } else { .Null }
             let method = std.text.ascii_upper_str(text_of(args, "method"))
             let path = text_of(args, "path")
-            for e in spec.endpoints {
-                if !e.hidden && e.path == path && http.method_name(e.method) == method { return dev_result(whole_route(e, spec.defs), false) }
+            for e in spec.shown() {
+                if e.path == path && http.method_name(e.method) == method { return dev_result(whole_route(e, spec.defs), false) }
             }
             let m = hyper.openapi.Members.new()
             m.text("code", "route_not_found")
@@ -90,7 +90,7 @@ priv fn put_route(mut m: hyper.openapi.Members, e: hyper.Endpoint) {
     m.text_if("summary", e.summary)
     m.put("tags", hyper.openapi.texts(e.tags))
     m.flag("deprecated", e.deprecated)
-    m.flag("tool", e.tool)
+    m.flag("tool", e.is_tool())
     m.flag("auth", e.auth)
 }
 
@@ -110,7 +110,7 @@ priv fn whole_route(e: hyper.Endpoint, defs: hyper.Defs) -> std.json.Value {
     if output_schema(e, defs) is .Some(out) { m.put("output", out) }
 
     let failures: Vec<std.json.Value> = []
-    for f in e.failures {
+    for f in e.all_failures() {
         let one = hyper.openapi.Members.new()
         one.put("status", .from_u64(f.status.to_u64()))
         one.text("code", f.code)

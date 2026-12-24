@@ -98,3 +98,11 @@ test "text of the definition can't end a comment" {
 test "a language without a client is a failure" {
     assert (try generate(Orders.spec(), "cobol")).is_err()
 }
+
+test "a client knows every failure that the dispatcher answers with by itself" {
+    let e = hyper.Endpoint { route: 1, api: "Shop", name: "add", method: .Post, path: "/", auth: true, scopes: ["a"], body: hyper.Payload { media: "application/json", ty: .Text } }
+    for f in e.refusals() {
+        // A client writes its JSON itself, so it never sends a broken one.
+        assert COMMON.any({ c => c.0 == f.code }) || f.code == "invalid_json" || f.code == "json_too_deep"
+    }
+}

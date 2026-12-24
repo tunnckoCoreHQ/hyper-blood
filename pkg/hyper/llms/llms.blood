@@ -86,7 +86,7 @@ priv fn put_operation(mut out: str, e: hyper.Endpoint) {
     let notes: Vec<str> = []
     if e.deprecated { notes.push("Deprecated.") }
     if !e.scopes.is_empty() { notes.push("Needs a caller with the scopes: ${std.text.join(e.scopes, ", ")}.") } else if e.auth { notes.push("Needs a known caller.") }
-    if e.tool { notes.push("MCP tool: `${e.id()}`.") }
+    if e.is_tool() { notes.push("MCP tool: `${e.id()}`.") }
     if !notes.is_empty() { out.push("\n${std.text.join(notes, " ")}\n") }
 
     if !e.params.is_empty() {
@@ -99,10 +99,10 @@ priv fn put_operation(mut out: str, e: hyper.Endpoint) {
     if !e.body.media.is_empty() { out.push("\nBody: `${hyper.openapi.type_text(e.body.ty)}` as `${e.body.media}`\n") }
 
     out.push("\nResponses:\n\n")
-    if e.reply.media.is_empty() { out.push("- ${e.status}: no body\n") } else {
+    if !e.sends_body() { out.push("- ${e.status}: no body\n") } else {
         out.push("- ${e.status}: `${hyper.openapi.type_text(e.reply.ty)}` as `${e.reply.media}`\n")
     }
-    for f in hyper.openapi.failures_of(e) { out.push("- ${f.status} `${f.code}`${after(": ", f.message)}${after(" ", f.fix)}\n") }
+    for f in e.all_failures() { out.push("- ${f.status} `${f.code}`${after(": ", f.message)}${after(" ", f.fix)}\n") }
 }
 
 priv fn put_def(mut out: str, d: hyper.Def) {

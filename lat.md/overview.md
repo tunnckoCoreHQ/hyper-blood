@@ -30,7 +30,7 @@ The core is small, and every output and plugin reads it. The decision is in [[00
 
 - [[pkg/hyper/schema.blood]] is the wire type of a value: its codec, its description and its checks.
 - [[pkg/hyper/api.blood]] is the definition of an API, and [[pkg/hyper/derive_api.blood]] writes the code for it.
-- [[pkg/hyper/spec.blood]] is the description that the outputs read.
+- [[pkg/hyper/spec.blood]] is the description that the outputs read. It also settles what an operation is: whether models can call it, whether it is shown, how it can refuse, and whether a success has a body. An output that reads the flags by itself forgets one of them.
 - [[pkg/hyper/app.blood]] is the context of a request, the service that plugins wrap, and the bridge to `pkg/http`.
 - [[pkg/hyper/problem.blood]] is every error on the wire.
 - [[pkg/hyper/validate.blood]] checks a JSON value against a description. The codec stops at the first problem, so the answer to a body that does not decode comes from here.

@@ -7,19 +7,6 @@ pub struct Argument {
     pub param: Option<hyper.Param>,
 }
 
-/// The operations that are tools, each name once. A hidden operation is never one, and
-/// neither is a stream, because a tool call has one whole answer.
-pub fn tools_of(s: hyper.Spec) -> Vec<hyper.Endpoint> {
-    let names: Vec<str> = []
-    let out: Vec<hyper.Endpoint> = []
-    for e in s.endpoints {
-        if !e.tool || e.hidden || e.stream || names.contains(e.id()) { continue }
-        names.push(e.id())
-        out.push(e.clone())
-    }
-    out
-}
-
 /// Whether the caller's own request decides the value: a cookie, or a header that describes the
 /// connection or the credentials. Such a parameter is no argument, so a model never writes one.
 priv fn from_caller(p: hyper.Param) -> bool {

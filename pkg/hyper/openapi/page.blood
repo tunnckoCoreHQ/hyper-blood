@@ -88,8 +88,8 @@ priv fn put_operation(mut b: http.HtmlBuf, e: hyper.Endpoint) {
     }
 
     b.raw("<h4>Responses</h4><dl>")
-    put_entry(mut b, "${e.status}", if e.reply.media.is_empty() { http.reason(e.status) } else { "${type_text(e.reply.ty)}, ${e.reply.media}" }, "")
-    for f in failures_of(e) { put_entry(mut b, "${f.status} ${f.code}", f.message, f.fix) }
+    put_entry(mut b, "${e.status}", if !e.sends_body() { http.reason(e.status) } else { "${type_text(e.reply.ty)}, ${e.reply.media}" }, "")
+    for f in e.all_failures() { put_entry(mut b, "${f.status} ${f.code}", f.message, f.fix) }
     b.raw("</dl></section>")
 }
 

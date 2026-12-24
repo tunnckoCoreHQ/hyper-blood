@@ -285,8 +285,10 @@ priv fn ap_op(s: std.meta.Schema, op: std.meta.OpSig, header: Vec<std.meta.AttrA
     let first: u64 = doc.find("\n") ?? doc.len()
     let scopes = std.meta.attr_str(args, "scopes", std.meta.attr_str(header, "scopes", "")?)?
     let public: bool = std.meta.attr_bool(args, "public")?
+    let asks: bool = params.any({ p => p.from is .Caller })
+    if public && asks { fail ds_refuse(name, "a public route has no known caller; take `Option<hyper.Principal>`") }
     if public && (std.meta.attr_bool(args, "auth")? || std.meta.has_attr(args, "scopes")?) { fail ds_refuse(name, "a public route has no `auth` and no `scopes`") }
-    let auth: bool = !public && (std.meta.attr_bool(args, "auth")? || std.meta.attr_bool(header, "auth")? || !scopes.is_empty())
+    let auth: bool = !public && (std.meta.attr_bool(args, "auth")? || std.meta.attr_bool(header, "auth")? || !scopes.is_empty() || asks)
     ApOp {
         name: name.clone(), method, path, status: status.to_u16(),
         summary: std.meta.attr_str(args, "summary", doc[0..first].clone())?,
