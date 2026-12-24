@@ -58,6 +58,13 @@ pub fn Jws.claims(j: Jws, want: Expect, now: i64) -> Claims fails { Error } {
         if find(ms, name) is .None { fail .MissingClaim { claim: name.clone() } }
     }
 
+    right_names(c, ms, want)?
+    in_time(c, want, now)?
+    c
+}
+
+/// The issuer, the audience and the subject are the wanted ones.
+priv fn right_names(c: Claims, ms: Vec<Member>, want: Expect) fails { Error } {
     if want.issuer is .Some(iss) {
         if find(ms, "iss") is .None { fail .MissingClaim { claim: "iss" } }
         if c.iss != iss { fail .BadIssuer }
@@ -72,7 +79,9 @@ pub fn Jws.claims(j: Jws, want: Expect, now: i64) -> Claims fails { Error } {
     if want.subject is .Some(sub) {
         if c.sub != sub { fail .BadSubject }
     }
+}
 
+priv fn in_time(c: Claims, want: Expect, now: i64) fails { Error } {
     let slack = want.leeway.to_i64()
     if c.exp is .None && want.require_exp { fail .MissingClaim { claim: "exp" } }
     if c.exp is .Some(exp) && now - slack >= exp { fail .Expired }
@@ -82,7 +91,6 @@ pub fn Jws.claims(j: Jws, want: Expect, now: i64) -> Claims fails { Error } {
         let .Some(iat) = c.iat else { fail .MissingClaim { claim: "iat" } }
         if now - slack - most.to_i64() > iat { fail .Expired }
     }
-    c
 }
 
 priv fn typ_fits(typ: str, want: str) -> bool {

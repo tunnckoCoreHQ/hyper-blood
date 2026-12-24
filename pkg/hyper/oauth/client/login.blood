@@ -375,6 +375,17 @@ priv fn ended_by_provider(c: Client, found: std.sync.Shared<std.sync.Mutex<Found
     } }
 }
 
+/// Ends the session of a person that the provider signed out. Any other session gets its token.
+priv fn follow(c: Client, found: std.sync.Shared<std.sync.Mutex<Found>>, keys: std.sync.Shared<std.sync.Mutex<hyper.jose.RemoteState>>, mut ctx: hyper.Ctx) needs { hyper.store.Store, http.Client, std.sys.Clock, std.sys.Random, std.Log } fails { hyper.store.Unavailable } {
+    let .Some(kept) = kept_of(c, mut ctx) else { return }
+    if c.backchannel_logout && was_ended(c, kept)? { hyper.session.sign_out(mut ctx); return }
+
+    try { attach_token(c, found, keys, mut ctx, kept)? } catch {
+        hyper.store.Unavailable { why } => note(c, unavailable("the store: $why")),
+        e => note(c, e),
+    }
+}
+
 priv fn first_route(c: Client) -> u32 { hyper.route_id("hyper.oauth.client.${c.name}", 0) }
 
 /// Adds the routes of one provider:
@@ -408,18 +419,8 @@ pub layer Login(move config: Client): hyper.App needs { hyper.App, Accounts, hyp
     fn handle(mut c: hyper.Ctx) -> http.Response {
         let route = c.route()
         if route < first || route > first + 4 {
-            let watches: bool = config.keep_tokens || config.backchannel_logout
-            let signed_in: Option<Kept> = if watches { kept_of(config, mut c) } else { .None }
-            if signed_in is .Some(kept) {
-                let ended = if config.backchannel_logout { was_ended(config, kept) catch { e => return hyper.Failure.one<hyper.store.Unavailable>(e).response() } } else { false }
-                if ended {
-                    hyper.session.sign_out(mut c)
-                } else {
-                    try { attach_token(config, found, keys, mut c, kept)? } catch {
-                        hyper.store.Unavailable { why } => note(config, unavailable("the store: $why")),
-                        e => note(config, e),
-                    }
-                }
+            if config.keep_tokens || config.backchannel_logout {
+                follow(config, found, keys, mut c) catch { e => return hyper.Failure.one<hyper.store.Unavailable>(e).response() }
             }
             return hyper.App.handle(mut c)
         }
