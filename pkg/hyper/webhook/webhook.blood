@@ -127,13 +127,7 @@ pub fn verify(source: Source, body: [u8], now_s: u64, header: |str| -> Option<st
             Verified { id: id.clone(), timestamp: .Some(at), delivery: hyper.auth.digest("id $id") }
         },
         .Stripe => {
-            let time: str = ""
-            let given: Vec<str> = []
-            for part in (header("Stripe-Signature") ?? fail Refused.MissingSignature).split(",") {
-                let p = part.trim()
-                if p.starts_with("t=") { time = p[2..].clone() }
-                if p.starts_with("v1=") { given.push(p[3..].clone()) }
-            }
+            let (time, given) = stripe_parts(header("Stripe-Signature") ?? fail Refused.MissingSignature)
             let at = time_of(time, now_s, source.tolerance_s)?
             if given.is_empty() { fail .MissingSignature }
             if !matches(source, "$time.", body, given, false, false) { fail .InvalidSignature }
@@ -158,6 +152,18 @@ pub fn verify(source: Source, body: [u8], now_s: u64, header: |str| -> Option<st
             Verified { delivery: std.enc.hex_32(std.crypto.sha256(body)) }
         },
     }
+}
+
+/// The time and the signatures of `t=1700000000,v1=ab,v1=cd`.
+priv fn stripe_parts(header: str) -> (str, Vec<str>) {
+    let time: str = ""
+    let given: Vec<str> = []
+    for part in header.split(",") {
+        let p = part.trim()
+        if p.starts_with("t=") { time = p[2..].clone() }
+        if p.starts_with("v1=") { given.push(p[3..].clone()) }
+    }
+    (time, given)
 }
 
 /// The headers that sign `body`, for a service that sends webhooks. It signs with every secret when the scheme can hold more than one signature, else with the first.

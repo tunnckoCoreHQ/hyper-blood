@@ -201,8 +201,7 @@ priv const RESERVED: [str; 13] = [
     "acr_values", "request", "dpop_jkt",
 ]
 
-/// Refuses what cannot work or is not safe, when the program starts.
-priv fn paths_of(c: Client) -> Paths fails { hyper.BadConfig } {
+priv fn settings_ok(c: Client) fails { hyper.BadConfig } {
     if c.name.is_empty() || !std.bytes.of_str(c.name).all({ b => (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' }) {
         fail bad("a name has only the characters a to z, 0 to 9 and -")
     }
@@ -216,6 +215,10 @@ priv fn paths_of(c: Client) -> Paths fails { hyper.BadConfig } {
     for (k, _) in c.params {
         if RESERVED.any({ r => r == k }) { fail bad("the parameter $k has a field of its own") }
     }
+}
+
+/// The paths of the app, and the addresses of the provider.
+priv fn addresses_ok(c: Client) fails { hyper.BadConfig } {
     for p in [c.after_login.clone(), c.after_logout.clone(), c.error_page.clone()] {
         if !p.is_empty() && hyper.oauth.local_path(p, "") != p { fail bad("$p is not a path of the app") }
     }
@@ -225,6 +228,12 @@ priv fn paths_of(c: Client) -> Paths fails { hyper.BadConfig } {
     if c.metadata is .Some(m) {
         if (try hyper.oauth.Metadata.parse(std.json.encode(m), c.issuer)) is .Err(e) { fail bad("the metadata is refused: $e") }
     }
+}
+
+/// Refuses what cannot work or is not safe, when the program starts.
+priv fn paths_of(c: Client) -> Paths fails { hyper.BadConfig } {
+    settings_ok(c)?
+    addresses_ok(c)?
     credentials_ok(c)?
 
     let base = "${c.prefix}/${c.name}"

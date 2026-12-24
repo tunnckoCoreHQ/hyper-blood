@@ -33,14 +33,7 @@ priv fn id_claims(c: Client, token: hyper.jose.Jws, want: Wanted, now: i64) -> h
     let claims = token.claims(expect, now) catch { e => fail bad_token(e.message()) }
     if claims.sub.is_empty() || claims.sub.len() > 255 { fail bad_token("the sub has a wrong length") }
 
-    for aud in claims.aud {
-        if aud != c.client_id && !c.other_audiences.contains(aud) { fail bad_token("the token names an audience that the client does not know") }
-    }
-    let azp = member(claims.json, "azp")
-    if claims.aud.len() > 1 && azp is .None { fail bad_token("the token has many audiences and no azp") }
-    if azp is .Some(m) {
-        if m.text() != .Some(c.client_id.clone()) { fail bad_token("the token was issued to another client") }
-    }
+    for_this_client(c, claims)?
 
     let nonce = claims.text("nonce")
     if want.nonce is .Some(n) {
@@ -51,15 +44,30 @@ priv fn id_claims(c: Client, token: hyper.jose.Jws, want: Wanted, now: i64) -> h
         if !hyper.oauth.same(hash, hyper.oauth.half_hash(token.header.alg, want.access)) { fail bad_token("the at_hash does not fit the access token") }
     }
 
-    if want.nonce is .Some(_) {
-        if c.max_age is .Some(most) {
-            let at = number(claims.json, "auth_time") ?? fail bad_token("the token has no auth_time")
-            if now - at > most.to_i64() + 30 { fail bad_token("the sign-in at the provider is too old") }
-            if at > now + 30 { fail bad_token("the auth_time is in the future") }
-        }
-        if !c.acr.is_empty() && !c.acr.contains(claims.text("acr") ?? "") { fail bad_token("the acr is not one that the client asked for") }
-    }
+    if want.nonce is .Some(_) { as_asked(c, claims, now)? }
     claims
+}
+
+/// The token names this client, and no audience that the client does not know.
+priv fn for_this_client(c: Client, claims: hyper.jose.Claims) fails { Error } {
+    for aud in claims.aud {
+        if aud != c.client_id && !c.other_audiences.contains(aud) { fail bad_token("the token names an audience that the client does not know") }
+    }
+    let azp = member(claims.json, "azp")
+    if claims.aud.len() > 1 && azp is .None { fail bad_token("the token has many audiences and no azp") }
+    if azp is .Some(m) {
+        if m.text() != .Some(c.client_id.clone()) { fail bad_token("the token was issued to another client") }
+    }
+}
+
+/// The sign-in is as new and as strong as the client asked for.
+priv fn as_asked(c: Client, claims: hyper.jose.Claims, now: i64) fails { Error } {
+    if c.max_age is .Some(most) {
+        let at = number(claims.json, "auth_time") ?? fail bad_token("the token has no auth_time")
+        if now - at > most.to_i64() + 30 { fail bad_token("the sign-in at the provider is too old") }
+        if at > now + 30 { fail bad_token("the auth_time is in the future") }
+    }
+    if !c.acr.is_empty() && !c.acr.contains(claims.text("acr") ?? "") { fail bad_token("the acr is not one that the client asked for") }
 }
 
 const LOGOUT_EVENT: str = "http://schemas.openid.net/event/backchannel-logout"
