@@ -89,7 +89,8 @@ priv fn serve_on(text: str) -> u8 needs { hyper.App, std.sys.Clock, std.sys.Net,
     }
     std.sys.Stdio.eprintln("http://127.0.0.1:$port")
     try { hyper.serve(port.to_u16())?; EXIT_OK } catch {
-        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("error: port $port could not be opened"); EXIT_FAILED },
+        // A setting that is missing, such as the address of the caller, is `.Invalid` with the reason.
+        std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln(if kind is .Invalid && !path.is_empty() { "error: $path" } else { "error: port $port could not be opened" }); EXIT_FAILED },
         conflict => { std.sys.Stdio.eprintln("error: two operations clash: $conflict"); EXIT_FAILED },
     }
 }
