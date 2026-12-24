@@ -278,3 +278,15 @@ test "a server that cannot start says why, and does not blame the port" {
         assert said.contains("my guard needs the address of the caller") && !said.contains("could not be opened")
     }
 }
+
+@derive(hyper.Api)
+shareable service Audit { @hyper.get(path: "/tools", tool: true) fn tools() -> str }
+layer AuditLive: Audit { fn tools() -> str { "" } }
+
+test "mcp with --dev says which operation has the name of a developer tool" {
+    provide { AuditLive, Audit.App, std.sys.Stdio.Capture } {
+        assert serve_tools([], "", true) == EXIT_FAILED
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("error: the operation `Audit.tools` and the developer tool `audit_tools` have the same name")
+        assert serve_tools([], "", false) == EXIT_OK
+    }
+}

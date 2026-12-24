@@ -12,9 +12,16 @@ The caller travels in two ways. Its headers go into the request, so an auth plug
 
 ## The transports
 
-[[pkg/hyper/mcp/protocol.blood]] knows JSON-RPC and no transport. HTTP, standard input and `hyper.dev_mcp` share it.
+[[pkg/hyper/mcp/protocol.blood]] knows JSON-RPC and no transport. HTTP and standard input share it.
 
 The HTTP server has no sessions, so each request stands alone and any copy of the app can answer it.
+
+## The tools for the developer
+
+An app has one MCP server. The flag `--dev` of `<app> mcp` adds three tools to it, for the coding agent of somebody who builds the app. They are in [[pkg/hyper/mcp/dev.blood]].
+
+- **Never over HTTP:** the tools describe also the operations that are no tool. Over standard input the client started the process, so it can read the definition anyway. Only `serve_stdio` knows the tools, and neither `Server` nor the plugin `Mcp` has a switch that could turn them on by mistake.
+- **A clash stops the start:** when an operation has the name of a developer tool, one would hide the other. So `--dev` refuses to start and names the operation, as `hyper.cli.run` does for its commands.
 
 ## The example with a draft
 

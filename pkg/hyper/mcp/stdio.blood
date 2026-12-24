@@ -5,6 +5,9 @@ pub struct StdioOptions {
     /// standard input has no headers.
     pub headers: str = "",
     pub instructions: str = "",
+    /// Adds the tools `list_routes`, `get_route` and `audit_tools`, for the coding agent of somebody
+    /// who builds the app. The server does not start when a tool of the app has one of these names.
+    pub dev: bool = false,
     /// The largest message in bytes. A larger one ends the server.
     pub max_message: u64 = 1048576,
 }
@@ -13,6 +16,10 @@ pub struct StdioOptions {
 /// input ends. Nothing else may write to standard output meanwhile.
 pub fn serve_stdio(options: StdioOptions) needs { hyper.App, std.sys.Stdio } fails { std.sys.IoError, http.RouteConflict } {
     let server = Server.open(options.instructions, "")?
+    if options.dev {
+        if dev_clash(server.tools) is .Some(why) { fail std.sys.io(.Invalid, why) }
+        server.hello.instructions = dev_instructions(server.hello.instructions)
+    }
     let caller = Caller { headers: header_lines(options.headers) }
     let input = std.bytes.Bytes.new()
     let seen: u64 = 0
@@ -22,7 +29,7 @@ pub fn serve_stdio(options: StdioOptions) needs { hyper.App, std.sys.Stdio } fai
         loop {
             let end = std.bytes.find_byte(input.view_of(), std.num.max(seen, from), input.len(), '\n')
             if end >= input.len() { break }
-            if !answer_line(server, caller, input.view_range(from, end))? { return }
+            if !answer_line(server, caller, options.dev, input.view_range(from, end))? { return }
             from = end + 1
         }
 
@@ -31,7 +38,7 @@ pub fn serve_stdio(options: StdioOptions) needs { hyper.App, std.sys.Stdio } fai
         input = move rest
         seen = input.len()
         if got == 0 {
-            if seen > 0 { let _ = answer_line(server, caller, input.view_of())? }
+            if seen > 0 { let _ = answer_line(server, caller, options.dev, input.view_of())? }
             return
         }
         if seen > options.max_message {
@@ -50,9 +57,9 @@ priv fn header_lines(text: str) -> str {
 }
 
 /// Whether the client still reads.
-priv fn answer_line(server: Server, caller: Caller, line: [u8]) -> bool needs { hyper.App, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn answer_line(server: Server, caller: Caller, dev: bool, line: [u8]) -> bool needs { hyper.App, std.sys.Stdio } fails { std.sys.IoError } {
     if (std.bytes.to_str(line) ?? "?").trim().is_empty() { return true }
-    let reply = try { server.answer(line, caller)? } catch { http.Answered { .. } => return true }
+    let reply = try { if dev { converse(line, server.hello, { method, params => dev_outcome(server, method, params, caller) })? } else { server.answer(line, caller)? } } catch { http.Answered { .. } => return true }
     if reply.body.is_empty() { return true }
     let out: str = reply.body.clone()
     out.push("\n")

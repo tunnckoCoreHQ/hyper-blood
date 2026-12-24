@@ -35,7 +35,7 @@ description: Where each package of Hyper for Bun is in hyper-blood
 | `session` | [`hyper.session`](sessions.md) |
 | `api-key`, `basic-auth` | [`hyper.api_key`, `hyper.basic`](sign-in.md) |
 | `webhook` | [`hyper.webhook`](webhooks.md) |
-| `mcp`, `dev-mcp` | [`hyper.mcp` and `hyper.dev_mcp`](mcp.md) |
+| `mcp`, `dev-mcp` | [`hyper.mcp`](mcp.md), and [`shelf mcp --dev`](mcp.md#tools-for-the-developer) for the developer of the app |
 | `cli` | [`hyper.cli`](cli.md). It has no `add`, `diff` or `update`, because you copy nothing |
 | `subscribe` | [`hyper.events` and `hyper.publish`](live.md), and [`hyper.Sockets`](sockets.md) for WebSockets. An operation that stays open is not an MCP tool or resource |
 | `create-hyper` | None. `blood new` makes a project |

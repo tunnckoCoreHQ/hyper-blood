@@ -176,7 +176,7 @@ pub fn challenge_response(status: u16, metadata: str, scopes: Vec<str>, with_tok
     if !metadata.is_empty() { parts.push("resource_metadata=\"$metadata\"") }
     let value: str = if parts.is_empty() { "Bearer" } else { "Bearer ${std.text.join(parts, ", ")}" }
     let message: str = if status == 403 { "The caller lacks a scope." } else { "This needs a known caller." }
-    hyper.mcp.internal.refuse(status, message).with_header("WWW-Authenticate", value)
+    refuse(status, message).with_header("WWW-Authenticate", value)
 }
 
 /// With [[Options.resource_metadata]], a refused caller gets the HTTP status that makes an MCP

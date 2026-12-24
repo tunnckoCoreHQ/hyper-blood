@@ -1,0 +1,127 @@
+/// The tools of `<app> mcp --dev`, for the coding agent of somebody who builds the app: the routes,
+/// the description of each one, and an audit of the tools. Only [[serve_stdio]] offers them,
+/// because they describe also what is no tool.
+namespace hyper.mcp
+
+priv fn is_dev_tool(name: str) -> bool {
+    match name { "list_routes" | "get_route" | "audit_tools" => true, _ => false }
+}
+
+priv const DEV_INSTRUCTIONS: str = "This server runs with --dev, so it has three more tools for the developer of this app: list_routes lists its operations, get_route describes one of them, and audit_tools shows what models can call. They only read the definition of the API and call no operation."
+
+/// What to rename when a tool of the app has the name of a developer tool. A model could not tell
+/// the two apart, and one would hide the other.
+priv fn dev_clash(tools: Vec<hyper.Endpoint>) -> Option<str> {
+    let e = tools.find({ e => is_dev_tool(e.id()) }) ?? return .None
+    .Some("the operation `${e.api}.${e.name}` and the developer tool `${e.id()}` have the same name. Rename the operation, or leave out --dev.")
+}
+
+/// The instructions of the app, and then what `--dev` adds.
+priv fn dev_instructions(own: str) -> str { if own.is_empty() { DEV_INSTRUCTIONS.clone() } else { "$own\n\n$DEV_INSTRUCTIONS" } }
+
+/// Answers with the tools of the app and the ones for the developer.
+priv fn dev_outcome(s: Server, method: str, params: std.json.Value, caller: Caller) -> Outcome needs { hyper.App } {
+    if method == "tools/list" {
+        let all = [describe_tool(e, s.spec.defs) for e in s.tools]
+        all.push(dev_tool("list_routes", "Every operation of this app, without the hidden ones.", false))
+        all.push(dev_tool("get_route", "Everything about one operation: its input and output schemas, access and failures.", true))
+        all.push(dev_tool("audit_tools", "The operations that models can call, and the ones that change data without auth.", false))
+        return .Done { value: listed("tools", move all) }
+    }
+    if method == "tools/call" && is_dev_tool(text_of(params, "name")) { return .Done { value: call_dev(s.spec, params) } }
+    outcome(s, method, params, caller)
+}
+
+priv fn dev_tool(name: str, description: str, takes_route: bool) -> std.json.Value {
+    let input = hyper.openapi.Members.new()
+    input.text("type", "object")
+    if takes_route {
+        let props = hyper.openapi.Members.new()
+        for key in ["method", "path"] {
+            let text = hyper.openapi.Members.new()
+            text.text("type", "string")
+            props.put(key, text.finish())
+        }
+        input.put("properties", props.finish())
+        input.put("required", hyper.openapi.texts(["method", "path"]))
+    }
+    input.put("additionalProperties", .Bool { value: false })
+
+    let notes = hyper.openapi.Members.new()
+    notes.put("readOnlyHint", .Bool { value: true })
+    let m = hyper.openapi.Members.new()
+    m.text("name", name)
+    m.text("description", description)
+    m.put("inputSchema", input.finish())
+    m.put("annotations", notes.finish())
+    m.finish()
+}
+
+priv fn call_dev(spec: hyper.Spec, params: std.json.Value) -> std.json.Value {
+    match text_of(params, "name") {
+        "list_routes" => dev_result(listed("routes", [route(e) for e in spec.endpoints if !e.hidden]), false),
+        "get_route" => {
+            let args: std.json.Value = if params.get_first_view("arguments") is .Some(a) { a.to_owned() } else { .Null }
+            let method = std.text.ascii_upper_str(text_of(args, "method"))
+            let path = text_of(args, "path")
+            for e in spec.endpoints {
+                if !e.hidden && e.path == path && http.method_name(e.method) == method { return dev_result(whole_route(e, spec.defs), false) }
+            }
+            let m = hyper.openapi.Members.new()
+            m.text("code", "route_not_found")
+            m.text("fix", "Take a method and a path from list_routes.")
+            dev_result(m.finish(), true)
+        },
+        _ => dev_result(std.json.Value.parse(std.json.encode(audit(spec))) ?? std.json.Value.Null, false),
+    }
+}
+
+priv fn dev_result(value: std.json.Value, is_error: bool) -> std.json.Value {
+    let m = hyper.openapi.Members.new()
+    m.put("content", hyper.openapi.list_of([text_item(value.encode())]))
+    if is_error { m.put("isError", .Bool { value: true }) } else { m.put("structuredContent", value.clone()) }
+    m.finish()
+}
+
+priv fn put_route(mut m: hyper.openapi.Members, e: hyper.Endpoint) {
+    m.text("id", e.id())
+    m.text("method", http.method_name(e.method))
+    m.text("path", e.path)
+    m.text_if("summary", e.summary)
+    m.put("tags", hyper.openapi.texts(e.tags))
+    m.flag("deprecated", e.deprecated)
+    m.flag("tool", e.tool)
+    m.flag("auth", e.auth)
+}
+
+priv fn route(e: hyper.Endpoint) -> std.json.Value {
+    let m = hyper.openapi.Members.new()
+    put_route(mut m, e)
+    m.finish()
+}
+
+priv fn whole_route(e: hyper.Endpoint, defs: hyper.Defs) -> std.json.Value {
+    let m = hyper.openapi.Members.new()
+    put_route(mut m, e)
+    m.text_if("description", e.description)
+    m.put("scopes", hyper.openapi.texts(e.scopes))
+    m.put("status", .from_u64(e.status.to_u64()))
+    m.put("input", input_schema(e, defs))
+    if output_schema(e, defs) is .Some(out) { m.put("output", out) }
+
+    let failures: Vec<std.json.Value> = []
+    for f in e.failures {
+        let one = hyper.openapi.Members.new()
+        one.put("status", .from_u64(f.status.to_u64()))
+        one.text("code", f.code)
+        one.text("message", f.message)
+        one.text_if("fix", f.fix)
+        failures.push(one.finish())
+    }
+    m.put("failures", hyper.openapi.list_of(move failures))
+
+    let meta = hyper.openapi.Members.new()
+    for (k, v) in e.meta { meta.text(k, v) }
+    m.put("meta", meta.finish())
+    m.finish()
+}

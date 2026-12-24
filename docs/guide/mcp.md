@@ -95,18 +95,30 @@ A `GET` tool is also a resource, at `api://` and its path: `api:///books`, or th
 
 `hyper.mcp.audit(Books.spec()).text()` lists the tools, and names the ones that change data without `auth: true`. Run it before you ship.
 
-## The development server
+## Tools for the developer
 
-`hyper.dev_mcp.DevMcp` shows a coding agent the API that it works on. The tools are `list_routes`, `get_route` and `audit_tools`.
+You build an app, and a coding agent on the same machine helps you. With `--dev`, the command `shelf mcp` gives that agent three more tools beside the tools of the app:
 
-```rust
-provide { std.sys.Host, BooksInMemory, Books.App, hyper.dev_mcp.DevMcp(hyper.dev_mcp.Options { enabled: true }) } { hyper.serve(8080)? }
+```sh
+claude mcp add shelf-dev -- shelf mcp --dev
 ```
 
-It is at `/.hyper/mcp`, and only when `enabled` is true. It refuses a `Host` or an `Origin` that is not this machine. A client can invent the `Host` header, so serve it on `127.0.0.1` only, or add `hyper_peers.SocketPeers`, which makes it check the address of the socket too.
+Claude Code starts the program itself, so `shelf` must be on the `PATH`, or the line needs its full path. After a new build, connect again with `/mcp`.
+
+| Tool | What it shows |
+| --- | --- |
+| `list_routes` | Every operation, also the ones that are no tool. A `hidden` operation is not there |
+| `get_route` | One operation by `method` and `path`: its schemas, access and failures |
+| `audit_tools` | The [audit](#audit) |
+
+The three only read the definition. The tools of the app are there too and call the real operations.
+
+- **Only over standard input and output:** the plugin `Mcp` has no option for these tools, so no caller over HTTP can get them.
+- **The names are taken:** when a tool of the app has one of these names, `shelf mcp --dev` does not start and says which operation to rename. Without `--dev` the name is free.
+- **Without the commands:** `hyper.mcp.StdioOptions { dev: true }` does the same for `serve_stdio`.
 
 ## Limits
 
 - The server has no sessions and never speaks first. It sends no progress, no log messages and no change notices, and a `GET` on `/mcp` answers `405`.
 - It refuses a JSON-RPC batch, which only the protocol `2025-03-26` has.
-- The development server does not record or replay requests.
+- The tools for the developer do not record or replay requests.

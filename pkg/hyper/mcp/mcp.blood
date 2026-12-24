@@ -42,7 +42,7 @@ pub layer Mcp(move options: Options): hyper.App needs { hyper.App } {
 }
 
 priv fn post(server: Server, options: Options, c: hyper.Ctx) -> http.Response needs { hyper.App } fails { http.Answered } {
-    hyper.mcp.internal.check_transport(c, options.allowed_origins)?
+    check_transport(c, options.allowed_origins)?
     if options.auth {
         try { hyper.guard(c, options.scopes)? } catch {
             http.Answered { answer } => fail http.Answered {
@@ -54,7 +54,7 @@ priv fn post(server: Server, options: Options, c: hyper.Ctx) -> http.Response ne
         headers: forwarded_headers(c.req), principal: c.principal.clone(), vars: c.vars.clone(),
         peer: c.peer.clone(), tls: c.tls, proxies: c.proxies, ip_header: c.ip_header.clone(),
     }
-    hyper.mcp.internal.respond(server.answer(c.req.body_bytes(), caller)?)
+    respond(server.answer(c.req.body_bytes(), caller)?)
 }
 
 /// `None` when two routes clash. `hyper.serve` finds the same clash and does not start, so the

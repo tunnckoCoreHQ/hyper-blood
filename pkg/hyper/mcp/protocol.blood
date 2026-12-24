@@ -1,5 +1,5 @@
 /// The JSON-RPC messages of the Model Context Protocol, without a transport. [[Mcp]] carries them
-/// over HTTP, [[serve_stdio]] over standard input and output, and `hyper.dev_mcp` has its own tools.
+/// over HTTP, [[serve_stdio]] over standard input and output.
 namespace hyper.mcp
 
 pub const LATEST_VERSION: str = "2025-11-25"
@@ -32,7 +32,7 @@ priv fn refusal(status: u16, id: jsonrpc.Id, move error: jsonrpc.RpcError) -> Re
     Reply { status, body: out.to_str() ?? "" }
 }
 
-pub fn hyper.mcp.internal.refuse(status: u16, message: str) -> http.Response {
+priv fn refuse(status: u16, message: str) -> http.Response {
     let r = refusal(status, .Null, .new(jsonrpc.ERR_INVALID_REQUEST, message.clone()))
     http.Response.text(status, r.body).with_content_type("application/json")
 }
@@ -125,20 +125,20 @@ pub fn is_loopback(authority: str) -> bool {
 
 /// Refuses what no MCP client sends, before the message is read. The type of the body matters:
 /// a page may send any other type to another site without asking first.
-pub fn hyper.mcp.internal.check_transport(c: hyper.Ctx, allowed: Vec<str>) fails { http.Answered } {
+priv fn check_transport(c: hyper.Ctx, allowed: Vec<str>) fails { http.Answered } {
     if c.header("Origin") is .Some(origin) && !origin_allowed(origin, allowed) {
-        fail http.Answered { answer: hyper.mcp.internal.refuse(403, "This origin may not call the server.") }
+        fail http.Answered { answer: refuse(403, "This origin may not call the server.") }
     }
     let media = std.text.ascii_lower_str(c.header("Content-Type") ?? "")
     if media[0..media.find(";") ?? media.len()].trim() != "application/json" {
-        fail http.Answered { answer: hyper.mcp.internal.refuse(415, "Set the header Content-Type: application/json.") }
+        fail http.Answered { answer: refuse(415, "Set the header Content-Type: application/json.") }
     }
     if c.header("MCP-Protocol-Version") is .Some(v) && !is_supported(v) {
-        fail http.Answered { answer: hyper.mcp.internal.refuse(400, "This server does not speak that MCP-Protocol-Version.") }
+        fail http.Answered { answer: refuse(400, "This server does not speak that MCP-Protocol-Version.") }
     }
 }
 
-pub fn hyper.mcp.internal.respond(move r: Reply) -> http.Response {
+priv fn respond(move r: Reply) -> http.Response {
     let Reply { status, body } = move r
     if body.is_empty() { return http.Response.empty(status) }
     http.Response.text(status, body).with_content_type("application/json")
