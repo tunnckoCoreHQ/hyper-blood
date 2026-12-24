@@ -52,62 +52,63 @@ priv fn connection(m: cli.Matches, at: cli.CmdId, spec: hyper.Spec, name: str, u
     }
 }
 
-/// The request for the command `c`, or every reason why there is none.
-priv fn build(m: cli.Matches, c: Command, to: Connection, defs: hyper.Defs) -> http.ClientRequest needs { std.sys.Fs, std.sys.Stdio } fails { Refused } {
-    let e = c.endpoint
-    let none = hyper.Rules {}
-    let wrong: Vec<str> = []
-    let path = e.path.clone()
-    let query = ""
-    let cookies = ""
-    let headers: Vec<(str, str)> = []
+/// What the parameters and the API key fill. The path starts as the one of the route.
+priv struct Parts { path: str, query: str = "", cookies: str = "", headers: Vec<(str, str)> = [] }
 
+/// Adds one value that is safe in its place. A path has its values in the text of the route.
+priv fn Parts.put(mut parts: Parts, at: hyper.Where, name: str, text: str) {
+    match at {
+        .Path => (),
+        .Query => {
+            parts.query.push(if parts.query.is_empty() { "?" } else { "&" })
+            std.url.push_query(mut parts.query, name, text)
+        },
+        .Header => parts.headers.push((name.clone(), text.clone())),
+        .Cookie => {
+            if !parts.cookies.is_empty() { parts.cookies.push("; ") }
+            parts.cookies.push("$name=$text")
+        },
+    }
+}
+
+/// Checks the flags of the parameters, and puts each value in its place.
+priv fn place_flags(m: cli.Matches, c: Command, defs: hyper.Defs, mut parts: Parts, mut wrong: Vec<str>) {
+    let none = hyper.Rules {}
     for f in c.flags {
         let .Param(i) = f.into else { continue }
-        let p = e.params[i]
+        let p = c.endpoint.params[i]
         for text in cli.texts(m, c.id, f.key) {
             let ty = plain_type(p.ty, defs)
             let one: hyper.Type = match ty { .List { item } => plain_type(item.view(), defs), other => other.clone() }
             for issue in issues_of(text, one, if ty is .List { .. } { none } else { p.rules }, defs) { wrong.push("${f.shown} $issue") }
-            match p.at {
-                .Path => {
-                    let rest: bool = path.ends_with("*${p.wire}")
-                    let .Some(safe) = path_text(text, rest) else { wrong.push("${f.shown} is not a path segment"); continue }
-                    path = path.replace(if rest { "*${p.wire}" } else { "{${p.wire}}" }, safe)
-                },
-                .Query => {
-                    query.push(if query.is_empty() { "?" } else { "&" })
-                    std.url.push_query(mut query, p.wire, text)
-                },
-                .Header => headers.push((p.wire.clone(), text.clone())),
-                .Cookie => {
-                    if !cookie_ok(text) { wrong.push("${f.shown} has a character that a cookie cannot hold"); continue }
-                    if !cookies.is_empty() { cookies.push("; ") }
-                    cookies.push("${p.wire}=$text")
-                },
-            }
+            if p.at is .Path {
+                let rest: bool = parts.path.ends_with("*${p.wire}")
+                let .Some(safe) = path_text(text, rest) else { wrong.push("${f.shown} is not a path segment"); continue }
+                parts.path = parts.path.replace(if rest { "*${p.wire}" } else { "{${p.wire}}" }, safe)
+            } else if p.at is .Cookie && !cookie_ok(text) {
+                wrong.push("${f.shown} has a character that a cookie cannot hold")
+            } else { parts.put(p.at, p.wire, text) }
         }
     }
+}
+
+/// The request for the command `c`, or every reason why there is none.
+priv fn build(m: cli.Matches, c: Command, to: Connection, defs: hyper.Defs) -> http.ClientRequest needs { std.sys.Fs, std.sys.Stdio } fails { Refused } {
+    let e = c.endpoint
+    let wrong: Vec<str> = []
+    let parts = Parts { path: e.path.clone() }
+    place_flags(m, c, defs, mut parts, mut wrong)
     if to.key is .Some(k) {
-        match k.0 {
-            .Query => {
-                query.push(if query.is_empty() { "?" } else { "&" })
-                std.url.push_query(mut query, k.1, k.2)
-            },
-            .Cookie => {
-                if !cookie_ok(k.2) { fail refuse("the API key has a character that a cookie cannot hold") }
-                if !cookies.is_empty() { cookies.push("; ") }
-                cookies.push("${k.1}=${k.2}")
-            },
-            _ => headers.push((k.1.clone(), k.2.clone())),
-        }
+        if k.0 is .Cookie && !cookie_ok(k.2) { fail refuse("the API key has a character that a cookie cannot hold") }
+        parts.put(k.0, k.1, k.2)
     }
-    if !cookies.is_empty() { headers.push(("Cookie", cookies)) }
+    let headers = parts.headers.clone()
+    if !parts.cookies.is_empty() { headers.push(("Cookie", parts.cookies.clone())) }
 
     let body: Vec<u8> = if e.body.media.is_empty() { [] } else { body_of(m, c, defs, mut wrong)? }
     if wrong.len() > 0 { fail Refused { lines: wrong } }
 
-    let r = http.ClientRequest.new(e.method, "${to.url}$path$query").with_timeout(http.ClientTimeout {
+    let r = http.ClientRequest.new(e.method, "${to.url}${parts.path}${parts.query}").with_timeout(http.ClientTimeout {
         connect_ms: std.num.min(to.timeout_ms, 10_000), headers_ms: to.timeout_ms, total_ms: to.timeout_ms, idle_ms: to.timeout_ms,
     })
     if !e.body.media.is_empty() {

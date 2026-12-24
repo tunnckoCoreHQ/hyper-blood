@@ -265,18 +265,7 @@ pub fn hyper.internal.ws_take(mut rx: std.bytes.Bytes, mut parts: Vec<u8>, mut i
                     9 => reply.push_bytes(http.ws_encode_frame(true, 10, frame.payload, .None)),
                     10 => (),
                     0 | 1 | 2 => {
-                        if (frame.opcode == 0) != in_message || parts.len() + frame.payload.len() > WS_MAX_MESSAGE {
-                            end = if (frame.opcode == 0) != in_message { 1002 } else { 1009 }
-                            break
-                        }
-                        if frame.opcode != 0 { is_text = frame.opcode == 1; in_message = true }
-                        parts.push_bytes(frame.payload)
-                        if !frame.fin { continue }
-                        in_message = false
-                        let whole = std.mem.replace(mut parts, [])
-                        if is_text {
-                            match (try std.text.from_utf8(whole)) { .Ok(t) => out.push(.Text(t)), .Err(_) => { end = 1007 } }
-                        } else { out.push(.Binary(whole)) }
+                        end = ws_join(frame, mut parts, mut in_message, mut is_text, mut out)
                     },
                     _ => { end = 1002 },
                 }
@@ -285,6 +274,20 @@ pub fn hyper.internal.ws_take(mut rx: std.bytes.Bytes, mut parts: Vec<u8>, mut i
     }
     rx.consume(at)
     out
+}
+
+/// Adds a data frame to its message, which goes to `out` when it is whole. Returns the code that ends the connection, or 0.
+priv fn ws_join(frame: http.WsFrame, mut parts: Vec<u8>, mut in_message: bool, mut is_text: bool, mut out: Vec<Message>) -> u16 {
+    if (frame.opcode == 0) != in_message { return 1002 }
+    if parts.len() + frame.payload.len() > WS_MAX_MESSAGE { return 1009 }
+    if frame.opcode != 0 { is_text = frame.opcode == 1; in_message = true }
+    parts.push_bytes(frame.payload)
+    if !frame.fin { return 0 }
+
+    in_message = false
+    let whole = std.mem.replace(mut parts, [])
+    if !is_text { out.push(.Binary(whole)); return 0 }
+    match (try std.text.from_utf8(whole)) { .Ok(t) => { out.push(.Text(t)); 0 }, .Err(_) => 1007 }
 }
 
 /// Adds what waits to be sent. A caller that does not read loses its connection.
@@ -330,6 +333,55 @@ priv fn ws_settle(mut poll: std.sys.Poller, mut c: WsConn) needs { std.sys.Net, 
     if (try std.sys.Poll.modify(mut poll, c.fd, std.sys.Token { raw: c.id }, want)).is_err() { c.dead = true }
 }
 
+/// Takes the connections that the HTTP server handed over.
+priv fn ws_arrive(mut poll: std.sys.Poller, mut conns: Map<u64, WsConn>, now: u64) needs { Sockets, SocketHub, std.sys.Poll } {
+    for entry in SocketHub.arrivals() {
+        let c = ws_open(entry, now)
+        if (try std.sys.Poll.register(mut poll, c.fd, std.sys.Token { raw: c.id }, std.sys.Interest.of(.Readable))).is_err() { c.dead = true }
+        Sockets.opened(c.id, entry.key)
+        ws_hear(mut c, now)
+        conns.insert(c.id, c)
+    }
+}
+
+/// Reads the connections that have something to say.
+priv fn ws_receive(mut conns: Map<u64, WsConn>, ready: Vec<std.sys.PollEvent>, now: u64) needs { Sockets, std.sys.Net } {
+    for ev in ready {
+        if ev.token.raw == std.sys.WAKE_TOKEN.raw { continue }
+        let .Some(taken) = conns.remove(ev.token.raw) else { continue }
+        let c = taken
+        if ev.readable || ev.hangup || ev.error {
+            if ws_read(mut c) { ws_hear(mut c, now) } else { c.dead = true }
+        }
+        conns.insert(c.id, c)
+    }
+}
+
+/// Queues what the app sent to each connection.
+priv fn ws_deliver(mut conns: Map<u64, WsConn>) needs { SocketHub } {
+    for (id, frame) in SocketHub.outgoing() {
+        let .Some(taken) = conns.remove(id) else { continue }
+        let c = taken
+        ws_queue(mut c, frame)
+        if frame.view_of()[0] & 15 == 8 { c.closing = true }
+        conns.insert(id, c)
+    }
+}
+
+/// Pings the quiet connections, writes what waits, and drops the ones that ended.
+priv fn ws_tend(mut poll: std.sys.Poller, mut conns: Map<u64, WsConn>, now: u64, stopping: bool) needs { Sockets, SocketHub, std.sys.Net, std.sys.Poll } {
+    for id in conns.keys() {
+        let .Some(taken) = conns.remove(id) else { continue }
+        let c = taken
+        let quiet: u64 = now - std.num.min(now, c.heard)
+        if quiet > WS_DEAD_NS { c.dead = true }
+        if quiet > WS_PING_NS && !c.pinged { ws_queue(mut c, http.ws_encode_frame(true, 9, [], .None)); c.pinged = true }
+        if stopping { ws_end(mut c, 1001) }
+        ws_settle(mut poll, mut c)
+        if c.dead || stopping { ws_drop(mut poll, c) } else { conns.insert(id, c) }
+    }
+}
+
 /// Runs every connection until the hub stops. [[run_sockets]] starts it beside the HTTP server.
 pub fn hyper.internal.ws_loop() needs { Sockets, SocketHub, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let poll = std.sys.Poll.open()?
@@ -343,40 +395,10 @@ pub fn hyper.internal.ws_loop() needs { Sockets, SocketHub, std.sys.Clock, std.s
         let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(if stopping { 0 } else { 1_000_000_000 }))?
         let now = std.sys.Clock.now()
 
-        for entry in SocketHub.arrivals() {
-            let c = ws_open(entry, now)
-            if (try std.sys.Poll.register(mut poll, c.fd, std.sys.Token { raw: c.id }, std.sys.Interest.of(.Readable))).is_err() { c.dead = true }
-            Sockets.opened(c.id, entry.key)
-            ws_hear(mut c, now)
-            conns.insert(c.id, c)
-        }
-        for ev in ready {
-            if ev.token.raw == std.sys.WAKE_TOKEN.raw { continue }
-            let .Some(taken) = conns.remove(ev.token.raw) else { continue }
-            let c = taken
-            if ev.readable || ev.hangup || ev.error {
-                if ws_read(mut c) { ws_hear(mut c, now) } else { c.dead = true }
-            }
-            conns.insert(c.id, c)
-        }
-        for (id, frame) in SocketHub.outgoing() {
-            let .Some(taken) = conns.remove(id) else { continue }
-            let c = taken
-            ws_queue(mut c, frame)
-            if frame.view_of()[0] & 15 == 8 { c.closing = true }
-            conns.insert(id, c)
-        }
-
-        for id in conns.keys() {
-            let .Some(taken) = conns.remove(id) else { continue }
-            let c = taken
-            let quiet: u64 = now - std.num.min(now, c.heard)
-            if quiet > WS_DEAD_NS { c.dead = true }
-            if quiet > WS_PING_NS && !c.pinged { ws_queue(mut c, http.ws_encode_frame(true, 9, [], .None)); c.pinged = true }
-            if stopping { ws_end(mut c, 1001) }
-            ws_settle(mut poll, mut c)
-            if c.dead || stopping { ws_drop(mut poll, c) } else { conns.insert(id, c) }
-        }
+        ws_arrive(mut poll, mut conns, now)
+        ws_receive(mut conns, ready, now)
+        ws_deliver(mut conns)
+        ws_tend(mut poll, mut conns, now, stopping)
         if stopping { return }
     }
 }

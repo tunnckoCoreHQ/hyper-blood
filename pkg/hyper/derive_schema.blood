@@ -127,20 +127,25 @@ priv fn ds_read_rule(rule: str, mut r: DsRules) {
         for op in ["<=", ">=", "<", ">"] {
             let at: u64 = p.find(op) ?? std.u64.MAX
             if at == std.u64.MAX { continue }
-            let left = p[0..at].trim()
-            let right = p[at + op.len()..].trim()
-            let flipped: bool = right == "self" || right.starts_with("self.len")
-            let subject = if flipped { right.clone() } else { left.clone() }
-            let .Some(n) = ds_num(if flipped { left } else { right }) else { break }
-            let up: bool = op.starts_with("<") != flipped
-            let edge: i64 = if op.len() == 2 { n } else if up { n - 1 } else { n + 1 }
-            if subject == "self" {
-                if up { r.max = edge; r.has = r.has | 2 } else { r.min = edge; r.has = r.has | 1 }
-            } else if subject.starts_with("self.len") && edge >= 0 {
-                if up { r.max_len = edge.to_u64(); r.has = r.has | 8 } else { r.min_len = edge.to_u64(); r.has = r.has | 4 }
-            }
+            ds_read_bound(p, op, at, mut r)
             break
         }
+    }
+}
+
+/// One side of a rule, such as `self <= 100`: the operator `op` is at `at`.
+priv fn ds_read_bound(p: str, op: str, at: u64, mut r: DsRules) {
+    let left = p[0..at].trim()
+    let right = p[at + op.len()..].trim()
+    let flipped: bool = right == "self" || right.starts_with("self.len")
+    let subject = if flipped { right.clone() } else { left.clone() }
+    let .Some(n) = ds_num(if flipped { left } else { right }) else { return }
+    let up: bool = op.starts_with("<") != flipped
+    let edge: i64 = if op.len() == 2 { n } else if up { n - 1 } else { n + 1 }
+    if subject == "self" {
+        if up { r.max = edge; r.has = r.has | 2 } else { r.min = edge; r.has = r.has | 1 }
+    } else if subject.starts_with("self.len") && edge >= 0 {
+        if up { r.max_len = edge.to_u64(); r.has = r.has | 8 } else { r.min_len = edge.to_u64(); r.has = r.has | 4 }
     }
 }
 

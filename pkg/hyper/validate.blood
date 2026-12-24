@@ -38,32 +38,36 @@ priv fn va_type(value: std.json.Value, ty: Type, rules: Rules, defs: Defs, mut a
             .Some(x) => Schema.check<str>(x, rules, mut at, mut out),
             .None => va_wrong(at, "a string", mut out),
         },
-        .List { item } => {
-            let .List { items } = value else { va_wrong(at, "a list", mut out); return }
-            check_count(items.len(), "items", rules, at, mut out)
-            for i in 0..items.len() {
-                hyper.internal.enter(mut at, "$i")
-                va_type(items[i], std.Box.view(item), Rules {}, defs, mut at, mut out)
-                hyper.internal.leave(mut at)
-                if out.len() >= MAX_ISSUES { return }
-            }
-        },
-        .Dict { value: inner } => {
-            let .Object { keys, values } = value else { va_wrong(at, "an object", mut out); return }
-            check_count(keys.len(), "entries", rules, at, mut out)
-            for i in 0..keys.len() {
-                hyper.internal.enter(mut at, keys[i])
-                va_type(values[i], std.Box.view(inner), Rules {}, defs, mut at, mut out)
-                hyper.internal.leave(mut at)
-                if out.len() >= MAX_ISSUES { return }
-            }
-        },
+        .List { item } => va_list(value, std.Box.view(item), rules, defs, mut at, mut out),
+        .Dict { value: inner } => va_dict(value, std.Box.view(inner), rules, defs, mut at, mut out),
         .Maybe { inner } => { if !value.is_null() { va_type(value, std.Box.view(inner), rules, defs, mut at, mut out) } },
         .Ref { name } => {
             for d in defs.items {
                 if d.name == name { va_shape(value, d.shape, rules, defs, mut at, mut out); return }
             }
         },
+    }
+}
+
+priv fn va_list(value: std.json.Value, item: Type, rules: Rules, defs: Defs, mut at: Vec<str>, mut out: Vec<Issue>) {
+    let .List { items } = value else { va_wrong(at, "a list", mut out); return }
+    check_count(items.len(), "items", rules, at, mut out)
+    for i in 0..items.len() {
+        hyper.internal.enter(mut at, "$i")
+        va_type(items[i], item, Rules {}, defs, mut at, mut out)
+        hyper.internal.leave(mut at)
+        if out.len() >= MAX_ISSUES { return }
+    }
+}
+
+priv fn va_dict(value: std.json.Value, inner: Type, rules: Rules, defs: Defs, mut at: Vec<str>, mut out: Vec<Issue>) {
+    let .Object { keys, values } = value else { va_wrong(at, "an object", mut out); return }
+    check_count(keys.len(), "entries", rules, at, mut out)
+    for i in 0..keys.len() {
+        hyper.internal.enter(mut at, keys[i])
+        va_type(values[i], inner, Rules {}, defs, mut at, mut out)
+        hyper.internal.leave(mut at)
+        if out.len() >= MAX_ISSUES { return }
     }
 }
 

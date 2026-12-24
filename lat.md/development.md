@@ -88,6 +88,8 @@ It is not a required check, and a finding does not fail it. The tool, [bandage](
 
 [[tools/bandage.sh]] pins the commit, builds it once, and also runs it on a laptop. `bandage.toml` lists what it ignores, each with its reason. A new package that apps use joins `public_packages` there. Else every public item that nothing here calls gets a note.
 
+The whole repo has no warning, so each one is new. A function over the complexity limit is split where it does two things. One that is better whole keeps its reason beside it, in a comment `bandage-ignore-next-line`.
+
 It goes by names, so one live `parse` keeps every `parse` alive. `blood lint --dead` knows the types, but it lists each plugin that no example starts. So neither of them decides alone that something can go.
 
 ## Merging

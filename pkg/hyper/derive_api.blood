@@ -130,8 +130,11 @@ priv fn ap_count(s: std.meta.Schema, ty: std.meta.Ty) -> (ApCount, std.meta.Ty) 
 
 priv fn ap_is(s: std.meta.Schema, a: std.meta.Attr, name: str) -> bool { std.meta.def_info(s, a.by).path == "hyper.$name" }
 
-priv fn ap_param(s: std.meta.Schema, op: std.meta.OpSig, p: std.meta.ParamSig, captures: Vec<(str, bool)>, takes_body: bool) -> ApParam fails { std.meta.Refused } {
-    let bind: str = ""
+/// What the attributes say about one parameter: the attribute that binds it, its name on the wire, and its text.
+priv struct ApBound { by: str, wire: str, doc: str }
+
+priv fn ap_bound(s: std.meta.Schema, op: std.meta.OpSig, p: std.meta.ParamSig) -> ApBound fails { std.meta.Refused } {
+    let by: str = ""
     let wire: str = p.name.clone()
     let doc: str = ""
     for a in op.attrs {
@@ -139,16 +142,19 @@ priv fn ap_param(s: std.meta.Schema, op: std.meta.OpSig, p: std.meta.ParamSig, c
             if arg.key != p.name { continue }
             if ap_is(s, a, "docs") { doc = ap_text(arg) }
             for b in AP_BINDS {
-                if ap_is(s, a, b) {
-                    if !bind.is_empty() { fail ds_refuse(p.name, "`${p.name}` is bound twice: @hyper.$bind and @hyper.$b") }
-                    bind = b.clone()
-                    if arg.value is .Str { value } && !value.is_empty() { wire = value.clone() }
-                }
+                if !ap_is(s, a, b) { continue }
+                if !by.is_empty() { fail ds_refuse(p.name, "`${p.name}` is bound twice: @hyper.$by and @hyper.$b") }
+                by = b.clone()
+                if arg.value is .Str { value } && !value.is_empty() { wire = value.clone() }
             }
         }
     }
-    let (count, inner) = ap_count(s, p.ty)
-    let from: ApFrom = match bind {
+    ApBound { by, wire, doc }
+}
+
+/// Where a parameter comes from. Without an attribute, its type and its name decide.
+priv fn ap_from(s: std.meta.Schema, p: std.meta.ParamSig, by: str, captures: Vec<(str, bool)>, takes_body: bool) -> ApFrom {
+    match by {
         "query_params" => .Query,
         "query_struct" => .Struct,
         "headers" => .Header,
@@ -157,6 +163,7 @@ priv fn ap_param(s: std.meta.Schema, op: std.meta.OpSig, p: std.meta.ParamSig, c
         "form" => .Form,
         "raw_body" => .Raw,
         _ => {
+            let (count, inner) = ap_count(s, p.ty)
             let named = ap_named(s, p.ty)
             let slot: Option<(u64, bool)> = .None
             for i in 0..captures.len() { if captures[i].0 == p.name { slot = .Some((i, captures[i].1)) } }
@@ -169,6 +176,12 @@ priv fn ap_param(s: std.meta.Schema, op: std.meta.OpSig, p: std.meta.ParamSig, c
             else { .Query }
         },
     }
+}
+
+priv fn ap_param(s: std.meta.Schema, op: std.meta.OpSig, p: std.meta.ParamSig, captures: Vec<(str, bool)>, takes_body: bool) -> ApParam fails { std.meta.Refused } {
+    let bound = ap_bound(s, op, p)?
+    let (count, inner) = ap_count(s, p.ty)
+    let from = ap_from(s, p, bound.by, captures, takes_body)
     if from is .Raw && !ap_is_bytes(s, p.ty) { fail ds_refuse(p.name, "a raw body has the type `Vec<u8>`") }
     let rules = DsRules { has: 0, min: 0, max: 0, min_len: 0, max_len: 0, pattern: "", format: "", own: "" }
     let base = inner
@@ -182,10 +195,21 @@ priv fn ap_param(s: std.meta.Schema, op: std.meta.OpSig, p: std.meta.ParamSig, c
             refined = .Some(ApRefined { def, rule: r.clone() })
         }
     }
-    ApParam { name: p.name.clone(), wire, ty: p.ty, inner: base, count, from, convention: p.convention, option: std.meta.declared_use(s, "std.Option")?, doc, rules, refined }
+    ApParam { name: p.name.clone(), wire: bound.wire, ty: p.ty, inner: base, count, from, convention: p.convention, option: std.meta.declared_use(s, "std.Option")?, doc: bound.doc, rules, refined }
 }
 
-priv fn ap_op(s: std.meta.Schema, op: std.meta.OpSig, header: Vec<std.meta.AttrArg>) -> ApOp fails { std.meta.Refused } {
+/// An attribute that binds or describes parameters names only the ones that the function has.
+priv fn ap_names_params(s: std.meta.Schema, op: std.meta.OpSig, a: std.meta.Attr) fails { std.meta.Refused } {
+    if !ap_is(s, a, "docs") && !AP_BINDS.any({ b => ap_is(s, a, b) }) { return }
+    for arg in a.args {
+        if !op.sig.params.any({ p => p.name == arg.key }) { fail ds_refuse(op.sig.name, "`${op.sig.name}` has no parameter `${arg.key}`") }
+    }
+}
+
+/// The route of an operation: its method, the arguments of its attribute, and what `@hyper.meta` adds.
+priv struct ApRoute { method: str, args: Vec<std.meta.AttrArg>, meta: Vec<(str, str)> }
+
+priv fn ap_route(s: std.meta.Schema, op: std.meta.OpSig) -> ApRoute fails { std.meta.Refused } {
     let name = op.sig.name.clone()
     let method: str = ""
     let args: Vec<std.meta.AttrArg> = []
@@ -199,13 +223,7 @@ priv fn ap_op(s: std.meta.Schema, op: std.meta.OpSig, header: Vec<std.meta.AttrA
             }
         }
         if ap_is(s, a, "meta") { for arg in a.args { pairs.push((arg.key.clone(), ap_text(arg))) } }
-        for b in AP_BINDS {
-            if ap_is(s, a, b) || ap_is(s, a, "docs") {
-                for arg in a.args {
-                    if !op.sig.params.any({ p => p.name == arg.key }) { fail ds_refuse(name, "`${name}` has no parameter `${arg.key}`") }
-                }
-            }
-        }
+        ap_names_params(s, op, a)?
     }
     if method.is_empty() { fail ds_refuse(name, "write a route: `@hyper.get(path: \"/$name\")`") }
     for a in args {
@@ -213,8 +231,12 @@ priv fn ap_op(s: std.meta.Schema, op: std.meta.OpSig, header: Vec<std.meta.AttrA
             fail ds_refuse(name, "unknown route key `${a.key}`; a key for a plugin goes in `@hyper.meta(..)`")
         }
     }
-    let path = std.meta.attr_str(args, "path", "")?
-    if !path.starts_with("/") { fail ds_refuse(name, "the route needs a `path` that starts with `/`") }
+    ApRoute { method, args, meta: pairs }
+}
+
+/// The parameters in the order of the function. They have to fill the path, and at most one of them reads the body.
+priv fn ap_params(s: std.meta.Schema, op: std.meta.OpSig, method: str, path: str) -> Vec<ApParam> fails { std.meta.Refused } {
+    let name = op.sig.name.clone()
     let captures = ap_captures(path)
     let takes_body: bool = method == "Post" || method == "Put" || method == "Patch" || method == "Query"
     let params: Vec<ApParam> = []
@@ -230,6 +252,27 @@ priv fn ap_op(s: std.meta.Schema, op: std.meta.OpSig, header: Vec<std.meta.AttrA
     for (cap, _) in captures {
         if !params.any({ p => p.name == cap && p.from is .Path { .. } }) { fail ds_refuse(name, "`{$cap}` in the path has no parameter") }
     }
+    params
+}
+
+priv fn ap_flags(args: Vec<std.meta.AttrArg>) -> u64 fails { std.meta.Refused } {
+    let flags: u64 = 0
+    let bit: u64 = 1
+    for key in ["deprecated", "tool", "hidden", "stream", "quick"] {
+        if std.meta.attr_bool(args, key)? { flags = flags | bit }
+        bit = bit * 2
+    }
+    flags
+}
+
+priv fn ap_op(s: std.meta.Schema, op: std.meta.OpSig, header: Vec<std.meta.AttrArg>) -> ApOp fails { std.meta.Refused } {
+    let name = op.sig.name.clone()
+    let route = ap_route(s, op)?
+    let method = route.method.clone()
+    let args = route.args.clone()
+    let path = std.meta.attr_str(args, "path", "")?
+    if !path.starts_with("/") { fail ds_refuse(name, "the route needs a `path` that starts with `/`") }
+    let params = ap_params(s, op, method, path)?
     let (reply, ret_inner) = ap_reply(s, op.sig.return_type)
     let status: i64 = std.meta.attr_int(args, "status", if reply is .Nothing { 204 } else { 200 })?
     if status < 200 || status > 399 { fail ds_refuse(name, "the `status` of a success is 200 to 399") }
@@ -250,9 +293,9 @@ priv fn ap_op(s: std.meta.Schema, op: std.meta.OpSig, header: Vec<std.meta.AttrA
         description: std.meta.attr_str(args, "description", doc[first..].trim().clone())?,
         tags: std.meta.attr_str(args, "tags", std.meta.attr_str(header, "tags", "")?)?,
         auth, scopes: if public { "" } else { scopes },
-        flags: (if std.meta.attr_bool(args, "deprecated")? { 1 } else { 0 }) | (if std.meta.attr_bool(args, "tool")? { 2 } else { 0 }) | (if std.meta.attr_bool(args, "hidden")? { 4 } else { 0 }) | (if std.meta.attr_bool(args, "stream")? { 8 } else { 0 }) | (if std.meta.attr_bool(args, "quick")? { 16 } else { 0 }),
+        flags: ap_flags(args)?,
         max_body: std.meta.attr_int(args, "max_body", 0)?.to_u64(),
-        meta: pairs, params, ret: op.sig.return_type, ret_inner, reply, answers, errors,
+        meta: route.meta, params, ret: op.sig.return_type, ret_inner, reply, answers, errors,
     }
 }
 
