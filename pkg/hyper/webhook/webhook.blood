@@ -221,7 +221,7 @@ priv fn bind(sources: Vec<Source>) -> Vec<(u32, u64)> needs { hyper.App } fails 
 /// The same delivery is handled once: a second one gets `200` with no body when the first went well,
 /// and `409` while it still runs. After an answer that is not `2xx`, the sender may try again.
 /// The id and the time are in `ctx` as `webhook.id` and `webhook.timestamp`.
-pub layer Webhooks(sources: Vec<Source>): hyper.App needs { hyper.App, hyper.store.Store, std.sys.Clock } fails { hyper.BadConfig } {
+pub layer Webhooks(sources: Vec<Source>): hyper.App needs { hyper.App, hyper.store.Store, std.sys.Clock, std.sys.Random } fails { hyper.BadConfig } {
     let bound: Vec<(u32, u64)> = bind(sources)?
 
     fn spec() -> hyper.Spec {
@@ -245,7 +245,7 @@ pub layer Webhooks(sources: Vec<Source>): hyper.App needs { hyper.App, hyper.sto
     ..
 }
 
-priv fn receive(mut c: hyper.Ctx, source: Source) -> http.Response needs { hyper.App, hyper.store.Store, std.sys.Clock } {
+priv fn receive(mut c: hyper.Ctx, source: Source) -> http.Response needs { hyper.App, hyper.store.Store, std.sys.Clock, std.sys.Random } {
     let now_s = hyper.internal.now_ms() / 1000
     let got = try { verify(source, c.req.body_bytes(), now_s, { name => c.header(name) })? } catch { e => return hyper.Failure.one<Refused>(e).response() }
     c.principal = .Some(hyper.Principal { subject: source.name.clone(), scheme: "webhook" })
@@ -253,22 +253,17 @@ priv fn receive(mut c: hyper.Ctx, source: Source) -> http.Response needs { hyper
     if got.timestamp is .Some(t) { c.set("webhook.timestamp", "$t") }
     if !source.once { return hyper.App.handle(mut c) }
 
-    try {
-        let key = "webhook:${source.name}:${got.delivery}"
-        if !hyper.store.Store.add(key, "busy", BUSY_MS)? {
-            if hyper.store.Store.get(key)? == .Some("done") { return http.Response.empty(200) }
-            return IN_PROGRESS.response().with_header("Retry-After", "5")
-        }
-
-        let answer = hyper.App.handle(mut c)
-        if answer.status >= 200 && answer.status < 300 {
-            // A signature with a time is refused after the window, so its entry can go then.
-            let window = (source.tolerance_s.checked_mul(2000) ?? source.remember_ms) + 1000
-            let timed = got.timestamp is .Some(_) && got.id.is_empty()
-            hyper.store.Store.set(key, "done", if timed { window } else { source.remember_ms })?
-        } else {
-            let _ = hyper.store.Store.delete(key)?
-        }
-        answer
-    } catch { hyper.store.Unavailable { .. } => hyper.store.down() }
+    let held = hyper.store.lock("webhook:${source.name}:${got.delivery}", BUSY_MS) catch {
+        hyper.store.Unavailable { .. } => return hyper.store.down(),
+        hyper.store.Taken { kept: .Some(_), .. } => return http.Response.empty(200),
+        hyper.store.Taken { .. } => return IN_PROGRESS.response().with_header("Retry-After", "5"),
+    }
+    let answer = hyper.App.handle(mut c)
+    if answer.status >= 200 && answer.status < 300 {
+        // A signature with a time is refused after the window, so its entry can go then.
+        let window = (source.tolerance_s.checked_mul(2000) ?? source.remember_ms).saturating_add(1000)
+        let timed = got.timestamp is .Some(_) && got.id.is_empty()
+        held.finish("", if timed { window } else { source.remember_ms })
+    } else { held.release() }
+    answer
 }

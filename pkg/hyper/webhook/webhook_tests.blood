@@ -133,9 +133,26 @@ test "a delivery runs once, and again only after it failed" {
         assert text(hyper.call(.Post, "/hooks/standard", retry, "{\"id\":0}")) == ""
         let two = json.concat(lines(sign(s, "msg_2", NOW, "{\"id\":0}")))
         assert text(hyper.call(.Post, "/hooks/standard", two, "{\"id\":0}")) == "3 msg_2 $NOW"
-        hyper.store.Store.set("webhook:standard:${hyper.auth.digest("id msg_3")}", "busy", 1000)?
-        let three = json.concat(lines(sign(s, "msg_3", NOW, "{\"id\":0}")))
-        assert hyper.call(.Post, "/hooks/standard", three, "{\"id\":0}").status == 409
+    }
+}
+
+/// The store dies while the operation runs.
+layer StoreDies: Hooks needs { Hooks, hyper.store.Store } {
+    fn sent(mut c: hyper.Ctx, event: Event) -> str fails { std.NotFound } {
+        let _ = try hyper.testing.store_down()
+        Hooks.sent(mut c, event)?
+    }
+    ..
+}
+
+test "a delivery that went well gets 200 also when the store died, and does not run again" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), hyper.testing.StoreSwitch, HooksLive, StoreDies, Hooks.App, Webhooks(sources()) } {
+        at_now()
+        let one = "Content-Type: application/json\r\n".concat(lines(sign(sources()[1], "msg_1", NOW, "{\"id\":1}")))
+        assert text(hyper.call(.Post, "/hooks/standard", one, "{\"id\":1}")) == "1 msg_1 $NOW"
+        assert hyper.call(.Post, "/hooks/standard", one, "{\"id\":1}").status == 503
+        hyper.testing.store_up()?
+        assert hyper.call(.Post, "/hooks/standard", one, "{\"id\":1}").status == 409
     }
 }
 

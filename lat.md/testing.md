@@ -24,6 +24,12 @@ A test of Blood cannot start itself again, so [[bench/crash/check.sh]] checks th
 
 The script `bench/crash.ts` counts the requests that a trap costs. Its load must stay well below what the 8 workers can do, or it measures the wait for a worker.
 
+## A store that dies
+
+`StoreSwitch` in [[pkg/hyper/testing/store.blood]] wraps a store and fails on demand, so each plugin has a test for a dead store without a store of its own.
+
+The switch is an entry of the store inside, so an operation can turn the store off in the middle of a request. That moment had no test before, and a webhook then ran twice.
+
 ## Assertions return nothing
 
 Each `expect_` returns nothing, so a test with many checks names the reply. A check that lends the reply for the next one cannot be the last line of a `provide` block, because Blood takes that line as the value of the block.

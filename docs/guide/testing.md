@@ -58,6 +58,26 @@ provide { BooksInMemory, Books.App, hyper.testing.Callers } {
 }
 ```
 
+## A store that is down
+
+`hyper.testing.StoreSwitch` goes right after a store. It turns the store off and on, so a test sees what your app answers then:
+
+```rust
+test "without the store nobody passes the rate limit" {
+    provide {
+        std.sys.Host, hyper.store.Memory(1024 * 1024), hyper.testing.StoreSwitch,
+        BooksInMemory, Books.App, hyper.rate_limit.Plugin(hyper.rate_limit.Config { limit: 5 }),
+    } {
+        hyper.testing.store_down()?
+        hyper.testing.get("/books/1").send().expect_problem(503, "store_unavailable")
+        hyper.testing.store_up()?
+        hyper.testing.get("/books/1").send().expect_problem(404, "book_missing")
+    }
+}
+```
+
+`store_down("session:")` turns off only the keys that start with this text. An operation can call it too, for a store that dies while the operation runs.
+
 ## Check each reply against the spec
 
 `hyper.testing.SpecCheck` reads every reply of the API. A reply with a status, a body or a failure that the spec does not have becomes `500` with the code `spec_broken`, and the detail names what is wrong. Put it right after the API, because a plugin may add statuses of its own.

@@ -1,0 +1,74 @@
+/// Work that one run does while the others wait or get its result: a lock in the store, and what the run leaves in its place.
+///
+///     let held = hyper.store.lock("report:$day", 300_000) catch {
+///         hyper.store.Taken { kept, .. } => return kept ?? "It still runs.",
+///     }
+///     let report = make(day)
+///     held.finish(report, 86_400_000)
+///
+/// A run that dies, or that takes longer than its time, loses the lock, and then the next one starts. So the work runs once for each `hold_ms`, and not once forever.
+namespace hyper.store
+
+/// The lock that this run holds. The compiler refuses a path that does not end it, with [[Lock.finish]], [[Lock.release]] or [[Lock.leave]].
+///
+/// None of them fails, because the work is done by then and its result counts. When the store is down, the lock stays until its time is over. None of them touches the lock of a later run.
+pub linear struct Lock { priv key: str, priv entry: str, priv note: str }
+
+/// Another run has the lock.
+@derive(Eq, Show)
+pub struct Taken {
+    /// What that run gave to [[lock]].
+    pub note: str,
+    /// What it left, or `None` while it still runs.
+    pub kept: Option<str>,
+}
+
+/// The note goes with its length, because it and what follows can hold any text.
+priv fn lock_entry(state: str, note: str, rest: str) -> str { "$state ${note.len()} $note$rest" }
+
+/// Takes the lock `key` for at most `hold_ms`. `note` is for the runs that come until it ends. When it fails, no work ran.
+pub fn lock(key: str, hold_ms: u64, note: str = "") -> Lock needs { Store, std.sys.Random } fails { Taken, Unavailable } {
+    let run = try { std.enc.hex_str(std.sys.Random.bytes(16)?) } catch { e => fail Unavailable { why: "no random bytes: $e" } }
+    let entry = lock_entry("lock", note, run)
+    // The entry can end between the calls, and then the lock is free again.
+    for _ in 0..3 {
+        // A released lock is an empty entry, because a store cannot delete an entry only when it is still the same.
+        if Store.add(key, entry, hold_ms)? || Store.swap(key, .Some(""), entry, hold_ms)? { return Lock { key: key.clone(), entry, note: note.clone() } }
+        let .Some(text) = Store.get(key)? else { continue }
+        if !text.is_empty() { fail taken(text) ?? fail Unavailable { why: "the entry is not a lock" } }
+    }
+    fail Unavailable { why: "the lock is taken and free by turns" }
+}
+
+priv fn taken(text: str) -> Option<Taken> {
+    let first: u64 = text.find(" ") ?? return .None
+    let second: u64 = text.find_from(" ", first + 1) ?? return .None
+    let size: u64 = std.num.parse_u64(text[first + 1..second]) ?? return .None
+    let from = second + 1
+    let to: u64 = from.checked_add(size) ?? return .None
+    if to > text.len() || !text.is_char_boundary(to) { return .None }
+
+    let note = text[from..to].clone()
+    match text[0..first] {
+        "lock" => .Some(Taken { note, kept: .None }),
+        "done" => .Some(Taken { note, kept: .Some(text[to..].clone()) }),
+        _ => .None,
+    }
+}
+
+/// Leaves `text` for `keep_ms` (`0` is forever), and every later [[lock]] gets it. It also counts when the time of the lock is over and nobody took it since.
+pub fn Lock.finish(move l: Lock, text: str, keep_ms: u64) needs { Store } {
+    let Lock { key, entry, note } = move l
+    let done = lock_entry("done", note, text)
+    let kept = Store.swap(key, .Some(entry), done, keep_ms) ?? true
+    if !kept { let _ = (try Store.add(key, done, keep_ms)).ok() }
+}
+
+/// Gives the lock back, so that the next run can start at once.
+pub fn Lock.release(move l: Lock) needs { Store } {
+    let Lock { key, entry, note: _ } = move l
+    let _ = (try Store.swap(key, .Some(entry), "", 1)).ok()
+}
+
+/// Keeps the lock until its time is over, so that the next run starts only then.
+pub fn Lock.leave(move l: Lock) { let Lock { key: _, entry: _, note: _ } = move l }

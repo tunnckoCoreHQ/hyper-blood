@@ -46,7 +46,9 @@ A delivery runs once. A second one gets `200` with no body when the first went w
 
 The id and the time are in `ctx` as `webhook.id` and `webhook.timestamp`. A sender of `.Stripe` or `.Slack` signs a retry with a new time, so use the id in the event when a retry must not run again.
 
-When the store is down, the answer is `503`, and the sender tries again.
+When the store is down, the answer is `503`, and the sender tries again. When it dies while your operation runs, the sender still gets your answer.
+
+An operation has 5 minutes. After that, a second delivery runs it again.
 
 ## Sign your own
 

@@ -113,15 +113,26 @@ test "the header is required, ignored or refused as the operation says" {
     }
 }
 
-test "a request that still runs gives 409, and one that died frees its key" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000) } {
-        let mine = std.json.encode(Record { print: "p", run: "1" })
-        assert claim("k", mine, "p", 1000)? is .None
-        assert claim("k", mine, "p", 1000)? is .Some(r) && r.status == 409 && r.header("Retry-After").is_some()
-        assert claim("k", mine, "other", 1000)? is .Some(r) && r.status == 422
-        std.sys.Clock.TestControl.advance(std.time.millis(1001))
-        assert claim("k", mine, "p", 1000)? is .None
-        assert hyper.store.Store.swap("k", .Some(mine.clone()), "", 1000)? && claim("k", mine, "p", 1000)? is .None
+/// The store dies while the operation runs, so the lock of the run stays.
+layer StoreDies: Pay needs { Pay, hyper.store.Store } {
+    fn order(order: Order, tenant: Option<str>, mut c: hyper.Ctx) -> str {
+        let _ = try hyper.testing.store_down()
+        Pay.order(order, tenant, mut c)
+    }
+    ..
+}
+
+test "a store that dies while the operation runs loses no answer, and nothing runs again before the lock ends" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), hyper.testing.StoreSwitch, RunsLive, PayLive, StoreDies, Pay.App, Plugin(Config {}), Fake() } {
+        assert body_of(order("k", "tea")) == "tea 1"
+        assert order("k", "tea").status == 503
+
+        hyper.testing.store_up()?
+        let running = order("k", "tea")
+        assert running.status == 409 && running.header("Retry-After") == .Some("1")
+        assert order("k", "milk").status == 422
+        std.sys.Clock.TestControl.advance(std.time.seconds(301))
+        assert body_of(order("k", "tea")) == "tea 2"
     }
 }
 

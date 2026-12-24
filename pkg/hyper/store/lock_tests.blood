@@ -1,0 +1,87 @@
+namespace hyper.store
+
+/// How the lock is for a run that comes now. A run that gets it dies, and its lock stays.
+fn state(key: str) -> str needs { Store, std.sys.Random } {
+    let held = lock(key, 1000, "later") catch {
+        Unavailable { .. } => return "down",
+        Taken { note, kept } => return match kept { .Some(text) => "done $note $text", .None => "busy $note" },
+    }
+    held.leave()
+    "mine"
+}
+
+test "one run has the lock, and what it leaves is there for the others" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, Memory(1_000_000) } {
+        let held = lock("a", 1000, "note 1 2")?
+        let others = state("a")
+        held.finish(" lock 3 é", 5000)
+        assert others == "busy note 1 2" && state("a") == "done note 1 2  lock 3 é"
+        std.sys.Clock.TestControl.advance(std.time.millis(5001))
+        assert state("a") == "mine" && state("a") == "busy later"
+    }
+}
+
+test "a lock that is given back is free at once, and one that is left ends with its time" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, Memory(1_000_000) } {
+        lock("a", 1000)?.release()
+        assert state("a") == "mine" && state("a") == "busy later"
+        std.sys.Clock.TestControl.advance(std.time.millis(1001))
+        assert state("a") == "mine"
+    }
+}
+
+test "a run that took too long touches no lock of a later run" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, Memory(1_000_000) } {
+        for finish in [true, false] {
+            let slow = lock("a$finish", 1000)?
+            std.sys.Clock.TestControl.advance(std.time.millis(1001))
+            let next = state("a$finish")
+            if finish { slow.finish("old", 5000) } else { slow.release() }
+            assert next == "mine" && state("a$finish") == "busy later"
+        }
+    }
+}
+
+test "the result of a run that took too long counts when nobody came since" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, Memory(1_000_000) } {
+        let slow = lock("a", 1000)?
+        std.sys.Clock.TestControl.advance(std.time.millis(1001))
+        slow.finish("late", 5000)
+        assert state("a") == "done  late"
+    }
+}
+
+test "without the store nobody gets the lock, and a run that ends then leaves it as it is" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, Memory(1_000_000), hyper.testing.StoreSwitch } {
+        for finish in [true, false] {
+            let held = lock("a$finish", 1000)?
+            let _ = try hyper.testing.store_down()
+            let others = state("a$finish")
+            if finish { held.finish("x", 5000) } else { held.release() }
+            hyper.testing.store_up()?
+            assert others == "down" && state("a$finish") == "busy "
+        }
+    }
+}
+
+test "of many runs at once, one gets the lock" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Memory(1_000_000) } {
+        for round in 0..20 {
+            let won = std.tasks.par_map([0u64, 1, 2, 3, 4, 5, 6, 7], { _ => if state("r$round") == "mine" { 1u64 } else { 0 } })
+            let sum: u64 = 0
+            for w in won { sum += w }
+            assert sum == 1
+        }
+    }
+}
+
+test "no entry of the store traps the reader" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let pieces = ["lock", "done", " ", "0", "1", "3", "18446744073709551615", "-1", "é", "\0", "x"]
+    for _ in 0..500 {
+        let text: str = ""
+        for _ in 0..t.pick(8) { text.push(pieces[t.pick(pieces.len())]) }
+        let _ = taken(text)
+    }
+    assert taken("lock 9 x") is .None && taken("done 1 é") is .None && taken("") is .None
+}

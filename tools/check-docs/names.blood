@@ -36,6 +36,8 @@ pub shareable service Health {
 
 pub layer HealthLive: Health { fn health() -> str { "ok" } }
 
+pub shareable service Reports { fn report(day: str) -> str fails { hyper.store.Unavailable } }
+
 @derive(hyper.Api)
 pub shareable service Payments {
     @hyper.post(path: "/pay")

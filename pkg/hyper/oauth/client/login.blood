@@ -224,13 +224,12 @@ priv fn was_ended(c: Client, kept: Kept) -> bool needs { hyper.store.Store } fai
 /// What the store holds for a refresh token that was used.
 @derive(std.Json)
 struct Spent {
-    /// `busy`, `gone` or `ok`.
-    state: str,
-    at: u64 = 0,
+    /// Milliseconds since 1970, or `0` for the request that sent it.
+    at: u64,
+    /// `None` when the provider refused it.
     tokens: Option<Tokens> = .None,
 }
 
-const REFRESH_LOCK_MS: u64 = 30_000
 const SPENT_MS: u64 = 600_000
 
 /// New tokens for a refresh token. Only one request sends it, because a provider that rotates it
@@ -238,27 +237,29 @@ const SPENT_MS: u64 = 600_000
 /// the result, which stays under the hash of the old token.
 priv fn refreshed(c: Client, m: hyper.oauth.Metadata, keys: std.sync.Shared<std.sync.Mutex<hyper.jose.RemoteState>>, kept: Kept) -> Spent needs { hyper.store.Store, http.Client, std.sys.Clock, std.sys.Random } fails { Error, hyper.store.Unavailable } {
     let key = "oauth:refresh:${hyper.oauth.digest(kept.refresh)}"
+    // One refresh asks the provider for the tokens and at most twice for its keys, and each answer may take `timeout_ms`.
+    let hold_ms = c.timeout_ms.saturating_mul(3).saturating_add(10_000)
     let turns = c.timeout_ms / 50 + 1
     for _ in 0..turns {
-        if hyper.store.Store.get(key)? is .Some(text) {
-            let spent = std.json.decode<Spent>(text) catch { _ => fail unavailable("the store holds something else") }
-            if spent.state != "busy" { return spent }
-            std.sys.Clock.sleep(std.time.millis(50))
-            continue
+        let held = hyper.store.lock(key, hold_ms) catch {
+            hyper.store.Unavailable { why } => fail hyper.store.Unavailable { why: why.clone() },
+            hyper.store.Taken { kept: .Some(text), .. } => return std.json.decode<Spent>(text) catch { _ => fail unavailable("the store holds something else") },
+            hyper.store.Taken { .. } => {
+                std.sys.Clock.sleep(std.time.millis(50))
+                continue
+            },
         }
-        if !hyper.store.Store.add(key, std.json.encode(Spent { state: "busy" }), REFRESH_LOCK_MS)? { continue }
 
-        let result = try refresh_once(c, m, keys, kept)
-        let spent = match result {
-            .Ok(t) => Spent { state: "ok", at: hyper.internal.now_ms(), tokens: .Some(t.clone()) },
-            .Err(.Refused { .. }) => Spent { state: "gone", at: hyper.internal.now_ms() },
+        let tokens: Option<Tokens> = match (try refresh_once(c, m, keys, kept)) {
+            .Ok(t) => .Some(t.clone()),
+            .Err(.Refused { .. }) => .None,
             .Err(.Other(e)) => {
-                let _ = hyper.store.Store.delete(key)?
+                held.release()
                 fail e.clone()
             },
         }
-        hyper.store.Store.set(key, std.json.encode(spent), SPENT_MS)?
-        return Spent { at: 0, ..spent }
+        held.finish(std.json.encode(Spent { at: hyper.internal.now_ms(), tokens: tokens.clone() }), SPENT_MS)
+        return Spent { at: 0, tokens }
     }
     fail unavailable("another request still refreshes the token")
 }

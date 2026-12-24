@@ -16,17 +16,6 @@ const INVALID: hyper.FailureSpec = hyper.FailureSpec { status: 400, code: "idemp
 @derive(Copy)
 struct Times { keep_ms: u64, lock_ms: u64 }
 
-/// What the store holds under a key.
-@derive(std.Json)
-struct Record {
-    /// A hash of the request, because the same key with another body is a mistake.
-    print: str,
-    /// Different for each run, so that a run never ends the lock of the next one.
-    run: str = "",
-    /// Empty while the first request runs.
-    answer: Option<hyper.store.Answer> = .None,
-}
-
 priv fn time(text: str, field: str) -> u64 fails { hyper.BadConfig } {
     let ms = hyper.store.duration_ms(text) ?? 0
     if ms == 0 { fail hyper.BadConfig { plugin: "idempotency", reason: "`$text` in `$field` is not a time such as `5m`" } }
@@ -53,35 +42,12 @@ priv fn is_final(r: http.Response) -> bool {
     match r.status { 401 | 403 | 408 | 409 | 425 | 429 => false, s => s < 500 } && !r.content_type.starts_with("text/event-stream")
 }
 
-priv fn replay(r: Record, print: str) -> http.Response {
-    if r.print != print {
-        return REUSED.response()
-    }
-    match r.answer {
-        .Some(a) => a.response().with_header("Idempotent-Replayed", "true"),
-        .None => IN_FLIGHT.response().with_header("Retry-After", "1"),
-    }
+priv fn replay(kept: str) -> http.Response {
+    let .Some(a) = (try std.json.decode<hyper.store.Answer>(kept)).ok() else { return hyper.store.down() }
+    a.response().with_header("Idempotent-Replayed", "true")
 }
 
 priv fn read_spec() -> hyper.Spec needs { hyper.App } { hyper.App.spec() }
-
-/// Takes the key, or gives the answer to a request whose key is taken.
-priv fn claim(key: str, mine: str, print: str, lock_ms: u64) -> Option<http.Response> needs { hyper.store.Store } fails { hyper.store.Unavailable } {
-    // The record can end between the two calls, and then the key is free again.
-    for _ in 0..3 {
-        if hyper.store.Store.add(key, mine, lock_ms)? { return .None }
-        if hyper.store.Store.get(key)? is .Some(text) {
-            // A run that ended without an answer to keep leaves an empty record.
-            if text.is_empty() {
-                if hyper.store.Store.swap(key, .Some(""), mine, lock_ms)? { return .None }
-                continue
-            }
-            let r = try { std.json.decode<Record>(text)? } catch { e => fail hyper.store.Unavailable { why: "a record is broken: $e" } }
-            return .Some(replay(r, print))
-        }
-    }
-    fail hyper.store.Unavailable { why: "the key is taken and free by turns" }
-}
 
 /// Works for `POST`, `PUT`, `PATCH` and `DELETE`. `@hyper.meta(idempotency: "required")` refuses a request without the header, and `"off"` ignores the header.
 ///
@@ -126,25 +92,24 @@ pub layer Plugin(move config: Config): hyper.App needs { hyper.App, hyper.store.
         let parts = hyper.store.header_params(c, e)
         parts.push(c.header("Content-Type") ?? "")
         parts.push(std.enc.hex_str(std.crypto.sha256(c.req.body_bytes())))
+        // The same key with another body is a mistake, also while the first request runs.
         let print = hyper.store.key("req", parts)
-        let run = try { std.enc.hex_str(std.sys.Random.bytes(16)?) } catch { std.os.Errno { .. } => return hyper.store.down() }
-        let mine = std.json.encode(Record { print: print.clone(), run })
-
-        let known = try { claim(key, mine, print, times.lock_ms)? } catch { hyper.store.Unavailable { .. } => return hyper.store.down() }
-        if known is .Some(r) { return r.clone() }
+        let held = hyper.store.lock(key, times.lock_ms, print) catch {
+            hyper.store.Unavailable { .. } => return hyper.store.down(),
+            hyper.store.Taken { note, kept } => {
+                if note != print { return REUSED.response() }
+                return match kept { .Some(text) => replay(text), .None => IN_FLIGHT.response().with_header("Retry-After", "1") }
+            },
+        }
 
         let before = c.reply_headers.len()
         let stranger = c.principal is .None
         let answer = hyper.App.handle(mut c)
         // An auth plugin on the inside: the key did not hold who calls, so nobody gets this answer again.
         let named_inside = stranger && c.principal is .Some(_)
-        // The operation ran. When the store fails now, the lock stays and a retry gets 409 until it ends.
         if is_final(answer) && !named_inside {
-            let done = std.json.encode(Record { print, answer: .Some(hyper.store.Answer.of(c, answer, before)) })
-            let _ = (try hyper.store.Store.swap(key, .Some(mine), done, times.keep_ms)).ok()
-        } else {
-            let _ = (try hyper.store.Store.swap(key, .Some(mine), "", 1)).ok()
-        }
+            held.finish(std.json.encode(hyper.store.Answer.of(c, answer, before)), times.keep_ms)
+        } else { held.release() }
         answer
     }
     ..
