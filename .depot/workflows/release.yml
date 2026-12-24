@@ -1,7 +1,8 @@
 name: release
 
 # What a push to master ships. See the page lat.md/release.md. The queue already
-# ran the checks on the same commit, so none runs here.
+# ran the checks on the same commit, so none runs here. The push that changes the
+# version is the merge of the release PR, which daily.yml makes once a day.
 #
 #   plan      the channel: `prod` when the push changes the version, else
 #             `nightly`.
@@ -114,4 +115,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.plan.outputs.version }}
-        run: gh release create "v$VERSION" --target "$GITHUB_SHA" --title "hyper-blood v$VERSION" --generate-notes --latest
+        run: |
+          cat > "$RUNNER_TEMP/notes.md" << 'NOTES'
+          **A web framework for Blood.** Write your API once. Get the rest.
+
+          > [!WARNING]
+          > **Do not use this in production.** Blood is a pre-alpha language, and its cryptography and TLS are unaudited.
+
+          NOTES
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "hyper-blood v$VERSION" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes --latest
