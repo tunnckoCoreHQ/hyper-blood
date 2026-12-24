@@ -2,7 +2,7 @@
 namespace hyper.testing
 
 pub struct FuzzOptions {
-    /// Requests with made input, for each operation.
+    /// Requests with made input, for each operation, and as many again with hostile headers.
     pub runs: u64 = 24,
     /// Header lines for each request, such as credentials: `"Authorization: Bearer t\r\n"`.
     pub headers: str = "",
@@ -49,7 +49,7 @@ priv struct Draft {
 @derive(Copy, Eq)
 priv enum Hope { Taken, Refused, Survived }
 
-/// Sends valid input, input with one broken rule, and a fixed set of attacks to every operation.
+/// Sends valid input, input with one broken rule, a fixed set of attacks, and hostile headers to every operation.
 /// It reports a `5xx` that the spec does not declare, a reply outside the spec, valid input that is
 /// refused, broken input that is taken, and an operation with `auth` that answers without
 /// credentials. A trap ends the test by itself. The same seed sends the same requests.
@@ -68,6 +68,7 @@ pub fn fuzz(seed: u64, options: FuzzOptions = FuzzOptions {}) -> FuzzReport need
             send(mut report, s, e, options, d, if m.sure || hope is .Refused { hope } else { .Survived })
         }
         attack(mut report, mut m, s, e, options)
+        for _ in 0..options.runs { pester(mut report, mut m, s, e, options) }
         if e.auth { knock(mut report, mut m, s, e, options) }
     }
     report
@@ -221,6 +222,18 @@ priv fn attack(mut report: FuzzReport, mut m: Maker, s: hyper.Spec, e: hyper.End
         report.sent += 1
         if status >= 500 && !e.failures.any({ f => f.status == status }) && !options.allow.contains(status) { add(mut report, e, to, body, "an attack got $status") }
         if refuse && status < 300 { add(mut report, e, to, body, "an attack that must be refused got $status") }
+    }
+}
+
+/// Valid input with hostile headers, which the plugins read. Any refusal is fine, and a `5xx` is not.
+priv fn pester(mut report: FuzzReport, mut m: Maker, s: hyper.Spec, e: hyper.Endpoint, options: FuzzOptions) needs { hyper.App } {
+    let (d, _) = draft(mut m, s, e, false)
+    let target = "${d.path}${d.query}"
+    let lines = hostile_lines(mut m)
+    let status = hyper.call(e.method, target, "${d.lines}${options.headers}$lines", d.body).status
+    report.sent += 1
+    if status >= 500 && !e.failures.any({ f => f.status == status }) && !options.allow.contains(status) {
+        add(mut report, e, target, lines, "hostile headers got $status")
     }
 }
 

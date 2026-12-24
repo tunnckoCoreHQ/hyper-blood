@@ -70,7 +70,7 @@ provide { BooksInMemory, Books.App, hyper.testing.SpecCheck } {
 
 ## Fuzz it
 
-`hyper.testing.fuzz` needs only the app. It makes valid input, input with one broken rule, and known attacks for every operation.
+`hyper.testing.fuzz` needs only the app. It makes valid input, input with one broken rule, known attacks, and hostile headers for every operation. The headers are the ones that the plugins read, so put your plugins around the app too.
 
 ```rust
 test "the API keeps its spec" (seed: u64) {
@@ -80,7 +80,7 @@ test "the API keeps its spec" (seed: u64) {
 
 A test with `(seed: u64)` runs with eight seeds, and `blood test --seeds 500` runs more. The report has a finding for each of these:
 
-- a `5xx` that the operation does not declare
+- a `5xx` that the operation does not declare, also when only a header is wrong
 - a reply that is not in the spec
 - valid input that is refused, and broken input that is accepted
 - an operation with `auth` that answers without credentials

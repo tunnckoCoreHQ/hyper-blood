@@ -1,0 +1,33 @@
+/// Headers that no honest client sends, for the plugins around an operation.
+namespace hyper.testing
+
+/// The request headers that the server and its plugins read.
+priv const HOSTILE_NAMES: [str; 36] = [
+    "Accept", "Accept-Encoding", "Access-Control-Request-Headers", "Access-Control-Request-Method", "Authorization", "Cache-Control",
+    "Connection", "Content-Encoding", "Content-Type", "Cookie", "DPoP", "Forwarded", "Host", "Idempotency-Key", "If-Modified-Since",
+    "If-None-Match", "If-Range", "Last-Event-ID", "Mcp-Protocol-Version", "Origin", "Range", "Sec-Fetch-Site", "Sec-WebSocket-Key",
+    "Sec-WebSocket-Version", "Stripe-Signature", "traceparent", "Upgrade", "User-Agent", "Webhook-Id", "Webhook-Signature",
+    "Webhook-Timestamp", "X-Api-Key", "X-Csrf-Token", "X-Forwarded-For", "X-Real-Ip", "X-Request-Id",
+]
+
+/// The parts of a value: what the readers look for, numbers at the edge of a type, and characters of many bytes.
+priv const HOSTILE_PARTS: [str; 48] = [
+    "", " ", "\t", ",", ";", ":", "=", "-", ".", "/", "\"", "%", "*", "[", "::ffff:", "W/", "://", "q=",
+    "0", "1", "-1", "1e999", "NaN", "4294967296", "9223372036854775807", "9223372036854775808", "18446744073709551615", "99999999999999999999999",
+    "bytes=", "Bearer ", "Basic ", "DPoP ", "Zm9vOmJhcg==", "Og==", "eyJhbGciOiJub25lIn0.e30.", "v1=", "t=", "v1,",
+    "gzip", "application/json", "application/msgpack", "text/", "http", "Wed, 31 Dec 9999 23:59:59 GMT", "ß", "🩸", "\u{301}", "~",
+]
+
+priv fn hostile_value(mut m: Maker) -> str {
+    let out = ""
+    for _ in 0..m.tape.pick(7) { out.push(HOSTILE_PARTS[m.tape.pick(HOSTILE_PARTS.len())]) }
+    if m.tape.pick(16) == 0 { out = std.text.repeat(out, m.tape.pick(200)) }
+    out
+}
+
+/// Some header lines, each after a name that a reader looks for.
+priv fn hostile_lines(mut m: Maker) -> str {
+    let out = ""
+    for _ in 0..m.tape.pick(5) + 1 { out.push("${HOSTILE_NAMES[m.tape.pick(HOSTILE_NAMES.len())]}: ${hostile_value(mut m)}\r\n") }
+    out
+}

@@ -1,0 +1,63 @@
+/// The fuzzer against the plugins of the library. A trap ends the test run.
+namespace hyper.testing.hostile
+
+@derive(hyper.Schema, Eq, Show)
+struct Page { @hyper.Schema(max_len: 100) text: str, size: i64 }
+
+@derive(hyper.Api)
+shareable service Pages {
+    @hyper.get(path: "/pages/{id}")
+    fn get(id: i64) -> Page
+    @hyper.post(path: "/pages")
+    fn add(page: Page) -> Page
+}
+layer PagesLive: Pages {
+    fn get(id: i64) -> Page { Page { text: std.text.repeat("text ", 20), size: id } }
+    fn add(page: Page) -> Page { page.clone() }
+}
+
+test "no header traps the plugins that shape an answer" (seed: u64) {
+    provide {
+        std.sys.Host, std.Log.Null, PagesLive, Pages.App
+        hyper.msgpack.Plugin
+        hyper.static_files.Plugin(hyper.static_files.Config { root: "examples/plugins/public" })
+        hyper.etag.Plugin(hyper.etag.Config {})
+        hyper.compress.Plugin(hyper.compress.Config {})
+        hyper.csp.Plugin(hyper.csp.Config { nonce: true })
+        hyper.cors.Plugin(hyper.cors.Config { origins: ["http://localhost:3000"], credentials: true })
+        hyper.timing.Plugin(hyper.timing.Config {})
+        hyper.log.Plugin(hyper.log.Config {})
+    } { hyper.testing.fuzz(seed).expect_clean() }
+}
+
+test "no header traps the plugins that find the caller" (seed: u64) {
+    provide {
+        std.sys.Host, hyper.store.Memory(1_000_000), PagesLive, Pages.App
+        hyper.idempotency.Plugin(hyper.idempotency.Config {})
+        hyper.cache.Plugin(hyper.cache.Config {})
+        hyper.session.Sessions(hyper.session.Config {})
+        hyper.rate_limit.Plugin(hyper.rate_limit.Config { limit: 1_000_000 })
+        hyper.ip_filter.Plugin(hyper.ip_filter.Config { deny: ["192.0.2.0/24", "2001:db8::/33"] })
+        hyper.TrustedProxies(2)
+    } { hyper.testing.fuzz(seed, hyper.testing.FuzzOptions { allow: [400, 401, 403, 409, 422, 429] }).expect_clean() }
+}
+
+test "no bytes trap the reader of WebSocket frames" (seed: u64) {
+    let tape = std.tape.fresh_biased(seed)
+    for _ in 0..300 {
+        let rx = std.bytes.Bytes.new()
+        for _ in 0..tape.pick(4) + 1 {
+            // A real head of a masked frame, with a length that may be wrong.
+            rx.push_byte([0x81u8, 0x82, 0x88, 0x89, 0x8a, 0x01, 0x00, 0x80, 0xf1][tape.pick(9)])
+            rx.push_byte([0x80u8, 0x81, 0x82, 0x85, 0xfd, 0xfe, 0xff, 0x05][tape.pick(8)])
+            rx.push_bytes(tape.bytes(16))
+        }
+        let sent = rx.len()
+        let parts: Vec<u8> = []
+        let reply = std.bytes.Bytes.new()
+        let (inside, text) = (tape.bool(), tape.bool())
+        let end: u16 = 0
+        let got = hyper.internal.ws_take(mut rx, mut parts, mut inside, mut text, mut reply, mut end)
+        assert rx.len() + parts.len() + got.len() <= sent
+    }
+}
