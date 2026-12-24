@@ -265,3 +265,16 @@ test "the help of an app has its APIs and its own commands apart" {
     assert text.contains("\nAPI:\n  jobs      The operations of Jobs\n\nApp:\n  serve     Part of the app\n  mcp ")
     assert !text.contains("Commands:")
 }
+
+layer NeedsAddress: hyper.App needs { hyper.App } {
+    fn spec() -> hyper.Spec { let s = hyper.App.spec(); s.needs_address.push("my guard"); s }
+    ..
+}
+
+test "a server that cannot start says why, and does not blame the port" {
+    provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Stdio.Capture, JobsLive, Jobs.App, NeedsAddress } {
+        assert serve_on("8080") == EXIT_FAILED
+        let said = std.sys.Stdio.CaptureControl.stderr_text()?
+        assert said.contains("my guard needs the address of the caller") && !said.contains("could not be opened")
+    }
+}

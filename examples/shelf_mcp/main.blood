@@ -1,0 +1,259 @@
+/// A bookshelf that an AI agent works on over MCP, while a person keeps the last word.
+///
+/// The agent changes a draft. The tool `books_diff` shows what the draft would change. Only a person can merge it, with a password over HTTP, and `merge` is not a tool.
+namespace shelf_mcp
+
+/// A book on the shelf.
+@derive(hyper.Schema, Eq, Show)
+pub struct Book {
+    pub id: u64,
+    pub title: str,
+    pub read: bool = false,
+}
+
+@derive(hyper.Schema)
+pub struct NewBook {
+    /// The title on the cover.
+    @hyper.Schema(min_len: 1, max_len: 200) pub title: str,
+}
+
+/// What to change in a book. A field that is left out stays as it is.
+@derive(hyper.Schema)
+pub struct Edit {
+    @hyper.Schema(min_len: 1, max_len: 200) pub title: Option<str>,
+    pub read: Option<bool>,
+}
+
+/// One book that the draft changes. A new book has no `before`, and a removed one has no `after`.
+@derive(hyper.Schema)
+pub struct Change {
+    pub id: u64,
+    pub before: Option<Book>,
+    pub after: Option<Book>,
+}
+
+@derive(hyper.Schema)
+pub struct Diff {
+    /// The number of this state of the draft. A merge has to name it.
+    pub version: u64,
+    pub changes: Vec<Change>,
+}
+
+@derive(hyper.Schema)
+pub struct Merge {
+    /// The `version` of the diff that you read.
+    pub version: u64,
+}
+
+@derive(hyper.Failure)
+pub enum BookError {
+    /// There is no book with this id in the draft.
+    @hyper.Failure(status: 404) BookMissing,
+}
+
+@derive(hyper.Failure)
+pub enum MergeError {
+    /// The draft changed after you read the diff.
+    @hyper.Failure(status: 409, fix: "Read the diff again, and merge its version.") DraftChanged,
+}
+
+@derive(hyper.Api)
+@hyper.api(title: "Books", version: "1.0.0", description: "A bookshelf. Your changes go to a draft. A person reads the diff and merges it, and you cannot merge it yourself.")
+pub shareable service Books {
+    /// The books on the shelf, without the changes in the draft.
+    @hyper.get(path: "/books", tool: true)
+    fn list() -> Vec<Book> fails { hyper.store.Unavailable }
+
+    /// What the draft would change on the shelf. Read it after your changes, and tell the person what is in it.
+    @hyper.get(path: "/draft", tool: true)
+    fn diff() -> Diff fails { hyper.store.Unavailable }
+
+    /// Adds a book to the draft.
+    @hyper.post(path: "/draft/books", status: 201, tool: true, scopes: "draft")
+    fn add(book: NewBook) -> Book fails { hyper.store.Unavailable }
+
+    /// Changes a book in the draft.
+    @hyper.patch(path: "/draft/books/{id}", tool: true, scopes: "draft")
+    fn edit(id: u64, change: Edit) -> Book fails { BookError, hyper.store.Unavailable }
+
+    /// Removes a book in the draft.
+    @hyper.delete(path: "/draft/books/{id}", tool: true, scopes: "draft")
+    fn remove(id: u64) fails { BookError, hyper.store.Unavailable }
+
+    /// Drops every change in the draft.
+    @hyper.delete(path: "/draft", tool: true, scopes: "draft")
+    fn discard() fails { hyper.store.Unavailable }
+
+    /// Puts the draft on the shelf, when it is still the one that you read.
+    @hyper.post(path: "/draft/merge", scopes: "merge")
+    fn merge(seen: Merge) -> Vec<Book> fails { MergeError, hyper.store.Unavailable }
+}
+
+/// The shelf and its draft are one entry in the store. So a merge is one write, and no reader sees half of it.
+@derive(hyper.Schema)
+struct Shelf {
+    books: Vec<Book> = [],
+    /// The shelf as the agent wants it. Without changes it is equal to `books`.
+    draft: Vec<Book> = [],
+    /// Counts the changes of the draft, and the merges.
+    version: u64 = 0,
+    last_id: u64 = 0,
+}
+
+priv fn parse(text: Option<str>) -> Shelf fails { hyper.store.Unavailable } {
+    std.json.decode<Shelf>(text ?? "{}") catch { std.json.Bad { .. } => fail hyper.store.Unavailable { why: "the entry `shelf` is not a shelf" } }
+}
+
+priv fn load() -> Shelf needs { hyper.store.Store } fails { hyper.store.Unavailable } { parse(hyper.store.Store.get("shelf")?)? }
+
+/// Applies `step` to the shelf and saves it. When another request saved first, it starts again from what that one wrote.
+priv fn update<T>(step: (mut Shelf) -> T fails E) -> T needs { hyper.store.Store } fails { E, hyper.store.Unavailable } {
+    loop {
+        let old = hyper.store.Store.get("shelf")?
+        let shelf = parse(old)?
+        let out = step(mut shelf)?
+        shelf.version += 1
+        if hyper.store.Store.swap("shelf", old, std.json.encode(shelf), 0)? { return out }
+    }
+}
+
+priv fn place(books: Vec<Book>, id: u64) -> u64 fails { BookError } {
+    for i in 0..books.len() { if books[i].id == id { return i } }
+    fail BookError.BookMissing
+}
+
+priv fn without(books: Vec<Book>, id: u64) -> Vec<Book> fails { BookError } {
+    let _ = place(books, id)?
+    books.filter({ b => b.id != id })
+}
+
+priv fn find(books: Vec<Book>, id: u64) -> Option<Book> { books.find({ b => b.id == id }) }
+
+priv fn compare(before: Vec<Book>, after: Vec<Book>) -> Vec<Change> {
+    let out: Vec<Change> = []
+    for b in before {
+        let now = find(after, b.id)
+        if now != .Some(b.clone()) { out.push(Change { id: b.id, before: .Some(b.clone()), after: now }) }
+    }
+    for a in after {
+        if find(before, a.id) is .None { out.push(Change { id: a.id, before: .None, after: .Some(a.clone()) }) }
+    }
+    out
+}
+
+pub layer BooksInStore: Books needs { hyper.store.Store } {
+    fn list() -> Vec<Book> fails { hyper.store.Unavailable } { load()?.books.clone() }
+    fn diff() -> Diff fails { hyper.store.Unavailable } {
+        let shelf = load()?
+        Diff { version: shelf.version, changes: compare(shelf.books, shelf.draft) }
+    }
+    fn add(book: NewBook) -> Book fails { hyper.store.Unavailable } {
+        update({ mut shelf =>
+            shelf.last_id += 1
+            let made = Book { id: shelf.last_id, title: book.title.clone() }
+            shelf.draft.push(made.clone())
+            made
+        })?
+    }
+    fn edit(id: u64, change: Edit) -> Book fails { BookError, hyper.store.Unavailable } {
+        update({ mut shelf =>
+            let at = place(shelf.draft, id)?
+            let old = shelf.draft[at].clone()
+            let new = Book { id, title: change.title.clone() ?? old.title.clone(), read: change.read ?? old.read }
+            shelf.draft[at] = new.clone()
+            new
+        })?
+    }
+    fn remove(id: u64) fails { BookError, hyper.store.Unavailable } {
+        update({ mut shelf => shelf.draft = without(shelf.draft, id)? })?
+    }
+    fn discard() fails { hyper.store.Unavailable } { update({ mut shelf => shelf.draft = shelf.books.clone() })? }
+    fn merge(seen: Merge) -> Vec<Book> fails { MergeError, hyper.store.Unavailable } {
+        update({ mut shelf =>
+            if shelf.version != seen.version { fail MergeError.DraftChanged }
+            shelf.books = shelf.draft.clone()
+            shelf.books.clone()
+        })?
+    }
+}
+
+/// `SHELF_TOKEN` is the key of the agent. `SHELF_PASSWORD` is the password of the person `ada`, and only the server needs it. Without one of them, that caller does not exist.
+pub fn main() -> u8 needs { std.sys.Host } {
+    let token = std.sys.Env.var("SHELF_TOKEN") ?? ""
+    let password = std.sys.Env.var("SHELF_PASSWORD") ?? ""
+    try {
+        let agents: Vec<hyper.api_key.Key> = if token.is_empty() { [] } else { [hyper.api_key.Key.of("agent", token, ["draft"])?] }
+        let people: Vec<hyper.basic.User> = if password.is_empty() { [] } else { [hyper.basic.User.of("ada", password, ["draft", "merge"])?] }
+        provide {
+            std.os.Libc, hyper_sqlite.Store(std.sys.Env.var("SHELF_DB") ?? "shelf.db"), BooksInStore, Books.App,
+            hyper.openapi.Serve(hyper.openapi.Options {}),
+            hyper.api_key.Static(agents), hyper.api_key.Auth(hyper.api_key.Config {}),
+            hyper.basic.Static(people), hyper.basic.Auth(hyper.basic.Config { realm: "Books" }),
+            hyper.mcp.Mcp(hyper.mcp.Options {}), hyper_peers.SocketPeers,
+        } { hyper.cli.run("shelf") }
+    } catch {
+        hyper.store.Unavailable { why } => { std.sys.Stdio.eprintln("error: the file of the shelf could not be opened: $why"); 1 },
+        hyper.BadConfig { plugin, reason } => { std.sys.Stdio.eprintln("error: $plugin: $reason"); 1 },
+    }
+}
+
+const AGENT: str = "an-agent-key-of-at-least-32-bytes"
+const PERSON: str = "Basic YWRhOmNvcnJlY3QgaG9yc2U="
+
+/// The answer to one tool call of the agent.
+priv fn tool(name: str, arguments: str) -> str needs { hyper.App } {
+    hyper.testing.post("/mcp").bearer(AGENT).header("Accept", "application/json, text/event-stream")
+        .text("application/json", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$name\",\"arguments\":$arguments}}")
+        .send().text()
+}
+
+priv fn merge_as(auth: str, version: u64) -> hyper.testing.Reply needs { hyper.App } {
+    hyper.testing.post("/draft/merge").header("Authorization", auth).json(Merge { version }).send()
+}
+
+test "the agent changes a draft, and only the person merges it" {
+    let agent = hyper.api_key.Key.of("agent", AGENT, ["draft"])?
+    let ada = hyper.basic.User.of("ada", "correct horse", ["draft", "merge"])?
+    provide {
+        std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1024 * 1024), BooksInStore, Books.App,
+        hyper.api_key.Static([agent]), hyper.api_key.Auth(hyper.api_key.Config {}),
+        hyper.basic.Static([ada]), hyper.basic.Auth(hyper.basic.Config {}),
+        hyper.mcp.Mcp(hyper.mcp.Options {}),
+    } {
+        assert tool("books_add", r#"{"body":{"title":"Dune"}}"#).contains("Dune")
+        assert tool("books_add", r#"{"body":{"title":"Emma"}}"#).contains("Emma")
+        hyper.testing.get("/books").send().expect_text("[]")
+        hyper.testing.get("/draft").send().expect_json(r#"{"version":2,"changes":[{"id":1,"after":{"title":"Dune"}},{"id":2}]}"#)
+
+        // No tool merges, whatever name the agent tries, and its key does not merge over HTTP.
+        assert tool("books_merge", r#"{"body":{"version":2}}"#).contains("Unknown tool")
+        assert tool("books_edit", r#"{"id":"../merge","body":{}}"#).contains("isError")
+        merge_as("Bearer $AGENT", 2).expect_problem(403, "forbidden")
+        hyper.testing.post("/draft/merge").json(Merge { version: 2 }).send().expect_status(401)
+        hyper.testing.get("/books").send().expect_text("[]")
+
+        // The person read version 2, and then the agent changed the draft.
+        assert tool("books_edit", r#"{"id":1,"body":{"read":true}}"#).contains("true")
+        merge_as(PERSON, 2).expect_problem(409, "draft_changed")
+        merge_as(PERSON, 3).expect_status(200)
+        hyper.testing.get("/books").send().expect_text(r#"[{"id":1,"title":"Dune","read":true},{"id":2,"title":"Emma","read":false}]"#)
+        hyper.testing.get("/draft").send().expect_json(r#"{"changes":[]}"#)
+
+        let _ = tool("books_remove", r#"{"id":1}"#)
+        hyper.testing.get("/draft").send().expect_json(r#"{"changes":[{"id":1,"before":{"title":"Dune"}}]}"#)
+        let _ = tool("books_discard", "{}")
+        hyper.testing.get("/draft").send().expect_json(r#"{"changes":[]}"#)
+    }
+}
+
+test "merge is no tool, and every tool that changes something needs a caller" {
+    let found = hyper.mcp.audit(Books.spec())
+    assert [t.name.clone() for t in found.tools] == ["books_list", "books_diff", "books_add", "books_edit", "books_remove", "books_discard"]
+    assert found.open_writes.is_empty() && found.undescribed.is_empty()
+}
+
+test "the API keeps its spec" (seed: u64) {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1024 * 1024), BooksInStore, Books.App, hyper.testing.Callers } {
+        hyper.testing.fuzz(seed).expect_clean()
+    }
+}

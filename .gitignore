@@ -8,6 +8,11 @@ node_modules/
 .cache
 *.ignored
 
+# What the bookshelf examples write when they run here.
+/shelf
+/shelf.db*
+/shelf.token
+
 # Secrets and local environment.
 .env
 .env.*

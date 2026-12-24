@@ -51,6 +51,42 @@ provide { std.sys.Host, BooksInMemory, Books.App } { hyper.mcp.serve_stdio(hyper
 
 `StdioOptions.headers` holds header lines for each call, such as `Authorization: Bearer ..`, because standard input has none.
 
+## Connect a client
+
+Claude Code, over HTTP and over standard input. It fills in `${SHELF_TOKEN}` when it connects, so the key is not in the file that this writes:
+
+```sh
+claude mcp add --scope project --transport http shelf http://127.0.0.1:8080/mcp --header 'Authorization: Bearer ${SHELF_TOKEN}'
+claude mcp add --scope project shelf -- "$PWD/shelf" mcp
+```
+
+Codex, over HTTP:
+
+```sh
+codex mcp add shelf --url http://127.0.0.1:8080/mcp --bearer-token-env-var SHELF_TOKEN
+```
+
+The header and the variable are only for an app with [keys](sign-in.md#api-keys).
+
+## Let a person have the last word
+
+An agent can work on a draft, and a person merges it. The merge is an operation without `tool: true`, and with a scope that the key of the agent does not have:
+
+```rust
+@hyper.post(path: "/draft/books", status: 201, tool: true, scopes: "draft")
+fn add(book: NewBook) -> Book
+
+/// Puts the draft on the shelf, when it is still the one that you read.
+@hyper.post(path: "/draft/merge", scopes: "merge")
+fn merge(version: u64) -> Vec<Book>
+```
+
+- Without `tool: true` it is not in the list of tools, and a call by name is an unknown tool.
+- The scope is for the rest of HTTP, because an agent with a key can also send a plain request.
+- The person names the version of the diff. When the agent changed the draft in between, the merge is refused.
+
+[`examples/shelf_mcp`](https://github.com/tunnckoCoreHQ/hyper-blood/tree/master/examples/shelf_mcp) is the whole app: a bookshelf in a file, a tool that shows the diff, a key for the agent and a password for the person. An agent that can run commands as your user can also change the file itself, so give such an agent HTTP only and another user.
+
 ## Resources
 
 A `GET` tool is also a resource, at `api://` and its path: `api:///books`, or the template `api:///books/{id}`. An operation that needs a header is only a tool.
