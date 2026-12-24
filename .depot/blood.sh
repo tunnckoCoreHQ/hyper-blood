@@ -51,7 +51,7 @@ ${errors:-See the log of the run.}
 
 1. Make the move on a branch: \`tools/move-blood.sh pin $VERSION\`, then \`nix develop -c tools/move-blood.sh lock\`. Run the failed step again.
 2. Read \`UPGRADE.md\` of the release. When it names the change, fix the code here.
-3. When it does not, reduce the failure to the smallest example that still fails. When Blood is at fault, file it at anomalyco/blood as \`olstenlarck\`, with the note of the \`full-comms\` skill, and link it here.
+3. When it does not, reduce the failure to the smallest example that still fails. When Blood is at fault, file it at anomalyco/blood as \`tunnckoCore\`, with the note of the \`full-comms\` skill, and link it here.
 
 The workflow tries again every 12 hours. It updates this issue, and closes it when a run passes.
 BODY
