@@ -398,11 +398,12 @@ test "a form sends the token as a field" {
 test "without a store there is no session, and nobody gets in" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, Broken, SiteLive, Site.App, Sessions(Config {}) } {
         let jar = Jar { session: std.text.repeat("A", 43) }
-        assert send(mut jar, .Get, "/me").status == 503
+        let refused = send(mut jar, .Get, "/me")
+        assert refused.status == 503 && refused.header("Retry-After") == .Some("1")
         let visitor = Jar {}
         assert send(mut visitor, .Get, "/me").status == 200
         let r = send(mut visitor, .Post, "/login", "{\"name\":\"ada\"}")
-        assert r.status == 503 && cookies(r).is_empty()
+        assert r.status == 503 && cookies(r).is_empty() && r.header("Retry-After") == .Some("1")
     }
 }
 

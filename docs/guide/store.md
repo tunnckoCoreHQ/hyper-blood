@@ -70,6 +70,8 @@ The store finds an entry by its key only. For a search or a sort, use a database
 
 Each operation can fail with `hyper.store.Unavailable`. It is a failure, so an operation that names it in `fails` answers `503` with the code `store_unavailable`. The reason in `why` is for your log, and the caller never sees it.
 
+A plugin that cannot work without the store answers with the same `503`, and adds `Retry-After: 1`.
+
 `incr` also fails with it when the entry is not a number, or when the count would pass 9,000,000,000,000,000.
 
 ## Memory

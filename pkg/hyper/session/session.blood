@@ -319,7 +319,7 @@ priv fn load(c: hyper.Ctx, config: Config) -> Live needs { hyper.store.Store, st
     let key = key_of(id)
     let .Some(r) = record_of(hyper.store.Store.get(key)?) else { return none }
     let listed = r.subject.is_empty() || entries(hyper.store.Store.get(index_key(r.subject))?).any({ e => e.key == key })
-    if !listed || ttl(r, hyper.auth.now_ms(), config) == 0 {
+    if !listed || ttl(r, hyper.internal.now_ms(), config) == 0 {
         let _ = hyper.store.Store.delete(key)?
         return none
     }
@@ -358,7 +358,7 @@ priv fn retire(live: Live) -> Option<Record> needs { hyper.store.Store } fails {
 }
 
 priv fn commit(c: hyper.Ctx, live: Live, config: Config) -> Outcome needs { hyper.store.Store, std.sys.Clock, std.sys.Random } fails { hyper.store.Unavailable, Refused } {
-    let now = hyper.auth.now_ms()
+    let now = hyper.internal.now_ms()
     let owner = match live.record { .Some(r) => r.subject.clone(), .None => "" }
     if live.everywhere && !owner.is_empty() { let _ = end_all(owner)? }
 
@@ -469,7 +469,7 @@ pub layer Sessions(config: Config): hyper.App needs { hyper.App, hyper.store.Sto
         let s = hyper.App.spec()
         hyper.store.note_memory(mut s, "hyper.session")
         s.add_scheme(hyper.Scheme { name: "session", proof: .ApiKey { at: .Cookie, name: cookie_name(config, config.cookie) } })
-        s.add_failure(hyper.Failure.all<hyper.store.Unavailable>()[0])
+        s.add_failure(hyper.store.DOWN)
         for e in mut s.endpoints {
             if e.is_read_only() { continue }
             e.add_failure(hyper.Failure.all<Refused>()[0])
@@ -480,7 +480,7 @@ pub layer Sessions(config: Config): hyper.App needs { hyper.App, hyper.store.Sto
     }
 
     fn handle(mut c: hyper.Ctx) -> http.Response {
-        let live = try { load(c, config)? } catch { e => return hyper.Failure.one<hyper.store.Unavailable>(e).response() }
+        let live = try { load(c, config)? } catch { hyper.store.Unavailable { .. } => return hyper.store.down() }
         keep(mut c, live)
         let exempt = open.contains(c.route())
         // Basic is sent by the browser on its own, as a cookie is. A token or a key is not.
@@ -510,7 +510,7 @@ pub layer Sessions(config: Config): hyper.App needs { hyper.App, hyper.store.Sto
         }
 
         let outcome = try { commit(c, after, config)? } catch {
-            hyper.store.Unavailable { why } => return hyper.Failure.one<hyper.store.Unavailable>(hyper.store.Unavailable { why }).response(),
+            hyper.store.Unavailable { .. } => return hyper.store.down(),
             Refused.Conflict => return hyper.Failure.one<Refused>(.Conflict).response(),
         }
         if after.record is .Some(_) { answer = private_by_default(c, answer) }

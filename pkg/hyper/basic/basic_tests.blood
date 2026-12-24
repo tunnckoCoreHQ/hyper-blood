@@ -76,7 +76,8 @@ layer Down: Users { fn check(_name: str, _password: str) -> Option<Vec<str>> fai
 
 test "users that cannot be read let nobody in" {
     provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), OfficeLive, Office.App, Down, Auth(Config {}) } {
-        assert hyper.call(.Get, "/me", login("ada", PASSWORD)).status == 503
+        let r = hyper.call(.Get, "/me", login("ada", PASSWORD))
+        assert r.status == 503 && r.header("Retry-After") == .Some("1")
     }
 }
 

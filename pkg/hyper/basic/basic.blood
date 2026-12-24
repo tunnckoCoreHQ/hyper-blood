@@ -61,7 +61,7 @@ pub layer Auth(config: Config): hyper.App needs { hyper.App, Users, hyper.store.
         s.add_scheme(hyper.Scheme { name: "basic", proof: .Basic })
         s.add_failure(hyper.auth.refusal("password"))
         s.add_failure(LOCKED)
-        s.add_failure(hyper.Failure.all<hyper.store.Unavailable>()[0])
+        s.add_failure(hyper.store.DOWN)
         s
     }
 
@@ -116,7 +116,7 @@ priv fn caller(c: hyper.Ctx, given: str, config: Config) -> hyper.Principal need
         }
         found
     } catch {
-        hyper.store.Unavailable { why } => fail http.Answered { answer: hyper.Failure.one<hyper.store.Unavailable>(hyper.store.Unavailable { why }).response() },
+        hyper.store.Unavailable { .. } => fail http.Answered { answer: hyper.store.down() },
         http.Answered { answer } => fail http.Answered { answer },
     }
     let .Some(s) = scopes else { fail http.Answered { answer: hyper.auth.refused("password") } }

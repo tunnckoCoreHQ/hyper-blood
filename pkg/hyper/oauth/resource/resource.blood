@@ -165,7 +165,7 @@ pub layer Guard(move config: Config): hyper.App needs { hyper.App, Tokens } fail
             proof: .OAuth { metadata: hyper.oauth.metadata_url(config.authorization_servers[0]), scopes: [(x.clone(), x.clone()) for x in config.scopes] },
         })
         s.add_failure(hyper.FailureSpec { status: 401, code: "invalid_token", message: "The access token is not valid.", fix: "Send a valid token." })
-        s.add_failure(hyper.FailureSpec { status: 503, code: "auth_unavailable", message: "Sign-in cannot be checked right now.", fix: "Try again shortly." })
+        s.add_failure(hyper.auth.DOWN)
         s
     }
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -178,7 +178,7 @@ pub layer Guard(move config: Config): hyper.App needs { hyper.App, Tokens } fail
             if checked(c) is .Some(result) {
                 match result {
                     .Ok(who) => c.principal = .Some(who.clone()),
-                    .Err(.Unavailable) => return unavailable(),
+                    .Err(.Unavailable) => return hyper.auth.down(),
                     .Err(.Invalid { why }) =>
                         return hyper.problem(401, "invalid_token", why, "Send a valid token.")
                             .with_header("WWW-Authenticate", challenge(ready, "invalid_token", why, "")),
@@ -188,11 +188,7 @@ pub layer Guard(move config: Config): hyper.App needs { hyper.App, Tokens } fail
         let answer = hyper.App.handle(mut c)
         if answer.header("WWW-Authenticate").is_some() { return answer }
         if answer.status == 401 { return answer.with_header("WWW-Authenticate", challenge(ready, "", "", scopes_of(c.route()))) }
-        if answer.status == 403 && c.principal is .Some(who) {
-            let needed = scopes_of(c.route())
-            let lacks: bool = needed.split(" ").any({ s => !s.is_empty() && !who.scopes.contains(s) })
-            if lacks { return answer.with_header("WWW-Authenticate", challenge(ready, "insufficient_scope", "", needed)) }
-        }
+        if answer.status == 403 && hyper.auth.lacking(c) is .Some(scopes) { return answer.with_header("WWW-Authenticate", challenge(ready, "insufficient_scope", "", scopes)) }
         answer
     }
     ..
@@ -209,10 +205,6 @@ priv fn checked(c: hyper.Ctx) -> Option<Result<hyper.Principal, Refused>> needs 
         return .Some(try admit(token, .Some("")))
     }
     match c.req.bearer() { .Some(token) => .Some(try admit(token, .None)), .None => .None }
-}
-
-priv fn unavailable() -> http.Response {
-    hyper.problem(503, "auth_unavailable", "Sign-in cannot be checked right now.", "Try again shortly.").with_header("Retry-After", "5")
 }
 
 priv fn admit(token: str, proven: Option<str>) -> hyper.Principal needs { Tokens } fails { Refused } {

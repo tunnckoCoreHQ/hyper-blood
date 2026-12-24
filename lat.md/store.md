@@ -47,6 +47,8 @@ It never sends a command twice. A lost answer does not say whether the command r
 
 The rate limit and the idempotency each decide what a dead store means. Both close, because one guards the sign-in and the other guards against paying twice.
 
+Every plugin that closes answers with `hyper.store.down()`, so a caller learns in one way that it can try again.
+
 - [[pkg/hyper/rate_limit/rate_limit.blood]] fills a bucket with one `meter`, or counts in a fixed window with one `incr`. The bucket is the default, because it has no burst at the end of a window for the same cost.
 - [[pkg/hyper/idempotency/idempotency.blood]] keeps the lock and the answer in one entry, and `swap` turns the first into the second. With two entries, a retry could arrive between them.
 - An auth plugin on the inside names the caller too late for the key. The idempotency plugin sees that and keeps nothing, so no caller gets the answer of another.

@@ -31,7 +31,6 @@ pub fn Config.check(config: Config) -> Times fails { hyper.BadConfig } {
     Times { window_ms, cooldown_ms, failures: config.failures, successes: config.successes }
 }
 
-priv fn now_ms() -> u64 needs { std.sys.Clock } { std.num.max<i64>(0, std.sys.Clock.wall().ns / 1_000_000).to_u64() }
 priv fn part(name: str, what: str) -> str { hyper.store.key("circuit", [name.clone(), what.clone()]) }
 
 /// Asks for a call. The store holds the time at which an open breaker lets one call try, and nothing for a closed one.
@@ -41,7 +40,7 @@ pub fn allow(t: Times, name: str) -> Permit needs { hyper.store.Store, std.sys.C
     let .Some(text) = state else { return Permit { trial: false } }
 
     let until = std.num.parse_u64(text) ?? 0
-    let now = now_ms()
+    let now = hyper.internal.now_ms()
     if now < until { fail Open { retry_ms: until - now } }
     // One call tries. When it never comes back, the next one may try after the cooldown.
     let mine = hyper.store.Store.add(part(name, "trial"), "1", t.cooldown_ms) ?? true
@@ -81,7 +80,7 @@ pub fn run<T>(t: Times, name: str, work: () -> T from { work } fails E) -> T nee
 
 /// Opens the breaker now.
 pub fn trip(t: Times, name: str) needs { hyper.store.Store, std.sys.Clock } fails { hyper.store.Unavailable } {
-    hyper.store.Store.set(part(name, "open"), "${now_ms().saturating_add(t.cooldown_ms)}", 0)?
+    hyper.store.Store.set(part(name, "open"), "${hyper.internal.now_ms().saturating_add(t.cooldown_ms)}", 0)?
     let _ = hyper.store.Store.delete(part(name, "failed"))?
     let _ = hyper.store.Store.delete(part(name, "worked"))?
     let _ = hyper.store.Store.delete(part(name, "trial"))?

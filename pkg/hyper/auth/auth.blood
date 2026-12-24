@@ -38,8 +38,14 @@ pub fn refusal(what: str) -> hyper.FailureSpec {
     hyper.FailureSpec { status: 401, code: "invalid_credentials", message: "The $what is not valid.", fix: "Send a valid $what." }
 }
 
-/// Milliseconds since 1970.
-pub fn now_ms() -> u64 needs { std.sys.Clock } {
-    let ns = std.sys.Clock.wall().ns
-    if ns <= 0 { 0 } else { ns.to_u64() / 1_000_000 }
+/// Nobody can tell whether a token is good, because its issuer does not answer.
+pub const DOWN: hyper.FailureSpec = hyper.FailureSpec { status: 503, code: "auth_unavailable", message: "Sign-in cannot be checked right now.", fix: "Try again shortly." }
+
+pub fn down() -> http.Response { DOWN.response().with_header("Retry-After", "5") }
+
+/// The scopes of the route, when the caller lacks one of them.
+pub fn lacking(c: hyper.Ctx) -> Option<str> needs { hyper.App } {
+    let .Some(who) = c.principal else { return .None }
+    let .Some(e) = hyper.App.spec().by_route(c.route()) else { return .None }
+    if e.scopes.any({ s => !who.scopes.contains(s) }) { .Some(std.text.join(e.scopes, " ")) } else { .None }
 }
