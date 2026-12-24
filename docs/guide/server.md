@@ -107,6 +107,28 @@ A mutex protects one access and not two. For "read, then write" across two calls
 
 When every worker is busy, `queue` requests wait, and the next one gets `503` with `Retry-After: 1`. Raise `workers` when the operations mostly wait for something else.
 
+### One slow kind of request
+
+Without a limit, 8 calls of one slow operation take all 8 workers, and every other request waits. `max_running` says how many calls of an operation may run at once:
+
+```rust
+@hyper.get(path: "/report")
+@hyper.meta(max_running: "6")
+fn report() -> str
+```
+
+```rust
+provide { std.sys.Host, std.tasks.PoolTasks, BooksInMemory, Books.App, hyper.concurrency.Plugin(hyper.concurrency.Config {}) } {
+    hyper.run(hyper.Serve {})?
+}
+```
+
+The next call gets `503` with `Retry-After: 1` and the code `operation_busy`. In a test, 20 calls of 2 seconds came at once. A fast request then waited 3.8 seconds without the limit, and 7 ms with it.
+
+`Config { limit: 6 }` gives every operation that says nothing the same limit, each with its own count. Keep a limit below `workers`, or it frees none. The count is for one process, so each [child](#more-than-one-child) has its own. Put the plugin right after the API, so that an answer from a cache does not count.
+
+### What stays on the thread of the sockets
+
 A route with `stream: true` runs on the thread of the sockets, because only that thread can keep an answer open. Such an operation must return quickly.
 
 The way to a worker and back takes longer than a very small operation. For one that never waits, such as a lookup in memory, write `quick: true` on the route. It then runs on the thread of the sockets too:
@@ -166,8 +188,8 @@ A path answers `HEAD` and `OPTIONS` by itself, and a method that it does not hav
 
 ## Limits
 
-- **An operation cannot be interrupted.** Blood runs an operation to its end, so there is no timeout for a slow one. Give each call to a database or another server its own timeout.
+- **An operation cannot be interrupted.** Blood runs an operation to its end, so there is no timeout for a slow one, and it keeps its worker also when the caller has left. Give each call to a database or another server its own timeout.
 - **A stop waits for the operations that run.** After `drain_ms` the callers are cut off, but the process ends only when the last operation returns.
-- **One slow kind of request can take every worker.** The others then wait in the queue. There is no limit for each route.
+- **Without `max_running`, one slow kind of request can take every worker.** The others then wait in the queue. [The plugin `hyper.concurrency`](#one-slow-kind-of-request) limits it.
 - **A trap ends every open request of its process.** [`hyper.supervise`](#when-an-operation-traps) starts the server again. `hyper.serve` and `hyper.run` alone do not.
 - **The answers to a broken request are plain.** The server writes `400`, `408`, `413`, `431` and the `503` of a full queue before the app sees the request, so they have no safe headers and no problem document.

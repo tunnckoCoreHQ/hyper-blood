@@ -1,0 +1,71 @@
+namespace hyper.concurrency
+
+@derive(hyper.Api)
+shareable service Reports {
+    @hyper.get(path: "/report")
+    @hyper.meta(max_running: "2")
+    fn report() -> str
+    @hyper.get(path: "/ok")
+    fn ok() -> str
+}
+
+/// Holds each report open until the test lets it go.
+shareable service Hold { fn wait(); fn open(); fn until(calls: u64) }
+layer HoldLive: Hold needs { std.sys.Clock } {
+    let free: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
+    let count: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    fn wait() {
+        let _ = count.fetch_add(1, .SeqCst)
+        while !free.load(.SeqCst) { std.sys.Clock.sleep(std.time.millis(1)) }
+    }
+    fn open() { free.store(true, .SeqCst) }
+    fn until(calls: u64) { while count.load(.SeqCst) < calls { std.sys.Clock.sleep(std.time.millis(1)) } }
+}
+layer ReportsLive: Reports needs { Hold } {
+    fn report() -> str { Hold.wait(); "done" }
+    fn ok() -> str { "ok" }
+}
+
+@derive(hyper.Api)
+shareable service Wrong {
+    @hyper.get(path: "/w")
+    @hyper.meta(max_running: "many")
+    fn w() -> str
+}
+layer WrongLive: Wrong { fn w() -> str { "w" } }
+
+test "the call above the limit gets 503, the other operations go on, and a place gets free again" {
+    provide { std.sys.Host, std.tasks.PoolTasks, HoldLive, ReportsLive, Reports.App, Plugin(Config {}) } {
+        scope {
+            let one = fork { hyper.call(.Get, "/report").status }
+            let two = fork { hyper.call(.Get, "/report").status }
+            Hold.until(2)
+
+            for _ in 0..3 {
+                let refused = hyper.call(.Get, "/report")
+                assert refused.status == 503 && refused.header("Retry-After") == .Some("1")
+            }
+            assert hyper.call(.Get, "/ok").status == 200
+
+            Hold.open()
+            let (first, second) = (one.join_ok(), two.join_ok())
+            assert first == 200 && second == 200
+            assert hyper.call(.Get, "/report").status == 200
+        }
+    }
+}
+
+test "the spec says that a limited operation can be busy, and only that one" {
+    provide { std.sys.Host, HoldLive, ReportsLive, Reports.App, Plugin(Config {}) } {
+        let s = hyper.App.spec()
+        let busy = [e.name.clone() for e in s.endpoints if e.failures.any({ f => f.code == "operation_busy" })]
+        assert busy == ["report"]
+    }
+}
+
+test "a limit for all operations counts each one alone, and a wrong limit stops the start" {
+    provide { std.sys.Host, HoldLive, ReportsLive, Reports.App } {
+        assert limits(Config { limit: 5 })?.len() == 2 && limits(Config {})?.len() == 1
+    }
+    provide { WrongLive, Wrong.App } { assert (try limits(Config {})).is_err() }
+}
