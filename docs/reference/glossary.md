@@ -56,6 +56,10 @@ _Avoid_: Middleware, component
 The service `hyper.store.Store`, which holds text under a key for a time.
 _Avoid_: Cache, database
 
+**Ticket**:
+A value in the store under a secret that works once.
+_Avoid_: Token, nonce
+
 **Lock**:
 What one run holds in the store while the others wait or get its result.
 _Avoid_: Lease, mutex, claim

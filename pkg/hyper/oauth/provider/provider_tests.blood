@@ -617,6 +617,23 @@ test "a flood of sign-ins that nobody finishes ends no grant" {
     }
 }
 
+/// How many of `times` guesses were looked at.
+fn guess(times: u64) -> u64 needs { hyper.App } {
+    let looked: u64 = 0
+    for _ in 0..times { if post("device", "user_code=XXXX-XXXX", login("mallory")).status != 429 { looked += 1 } }
+    looked
+}
+
+test "guesses at a device code at the same time get no more tries" {
+    let s = provide { std.sys.Random.Live } { hyper.jose.generate_jwk(.EdDSA)? }
+    provide { std.sys.Host, std.tasks.PoolTasks, hyper.store.Memory(1_000_000), std.Log.Null, NotesLive, Notes.App, People, Clients.Fixed(clients()), Keys.Live([s], ""), Provider(Config { tries: 5, ..config() }) } {
+        let looked: u64 = 0
+        for n in std.tasks.par_map([0u64, 1, 2, 3, 4, 5, 6, 7], { _ => guess(10) }) { looked += n }
+        // The minute of the count can end in between.
+        assert looked >= 5 && looked <= 10
+    }
+}
+
 test "a whole /64 of IPv6 is one caller for the limits" {
     let s = provide { std.sys.Random.Live } { hyper.jose.generate_jwk(.EdDSA)? }
     provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), std.Log.Null, NotesLive, Notes.App, People, Clients.Fixed(clients()), Keys.Live([s], ""), Provider(Config { starts: 3, tries: 3, ..config() }), hyper.TrustedHeader("X-Ip") } {

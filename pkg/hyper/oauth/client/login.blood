@@ -35,7 +35,7 @@ struct Kept {
 
 // A full store in memory drops the kind of key that holds the most, and the kind is the word before the
 // first `:`. What a stranger can write has a word of its own, so it never drops what ends a session.
-priv fn flow_key(state: str) -> str { "oauth-open:flow:${hyper.oauth.digest(state)}" }
+priv const FLOW: str = "oauth-open:flow"
 priv fn sid_key(c: Client, sid: str) -> str { "oauth-ended:${c.name}:sid:${hyper.oauth.digest(sid)}" }
 priv fn sub_key(c: Client, sub: str) -> str { "oauth-ended:${c.name}:sub:${hyper.oauth.digest(sub)}" }
 
@@ -61,13 +61,12 @@ priv fn begin(c: Client, m: hyper.oauth.Metadata, ctx: hyper.Ctx) -> http.Respon
     if m.authorization_endpoint.is_empty() { fail Error.Misconfigured { why: "the provider has no authorization endpoint" } }
     let query = hyper.oauth.Params.from_query(ctx) catch { e => fail Error.BadRequest { why: e.error_description.clone() } }
     let browser = browser_of(c, ctx) ?? secret()?
-    let (state, nonce, verifier) = (secret()?, secret()?, secret()?)
+    let (nonce, verifier) = (secret()?, secret()?)
     let flow = Flow {
         client: c.name.clone(), browser: hyper.oauth.digest(browser), nonce: nonce.clone(), verifier: verifier.clone(),
         return_to: hyper.oauth.local_path(query.get("return_to") ?? "", c.after_login),
     }
-    let kept = hyper.store.Store.add(flow_key(state), std.json.encode(flow), FLOW_MS) catch { e => fail no_store(e) }
-    if !kept { fail unavailable("a new state was taken") }
+    let state = hyper.store.issue(FLOW, flow, FLOW_MS) catch { e => fail no_store(e) }
 
     let p = hyper.oauth.Params.new()
     p.add("response_type", "code")
@@ -125,13 +124,9 @@ priv fn repost(paths: Paths, ctx: hyper.Ctx) -> http.Response fails { Error } {
 
 /// Takes the sign-in of this `state` out of the store. It works once, and only in the browser that started it.
 priv fn take_flow(c: Client, ctx: hyper.Ctx, state: str) -> Flow needs { hyper.store.Store } fails { Error } {
-    let text = hyper.store.Store.get(flow_key(state)) catch { e => fail no_store(e) }
-    let flow = std.json.decode<Flow>(text ?? fail .BadState) catch { _ => fail .BadState }
     let browser = browser_of(c, ctx) ?? fail .BadState
-    if flow.client != c.name || !hyper.oauth.same(flow.browser, hyper.oauth.digest(browser)) { fail .BadState }
-    let mine = hyper.store.Store.delete(flow_key(state)) catch { e => fail no_store(e) }
-    if !mine { fail .BadState }
-    flow
+    let taken = hyper.store.take<Flow>(FLOW, state, { f => f.client == c.name && hyper.oauth.same(f.browser, hyper.oauth.digest(browser)) }) catch { e => fail no_store(e) }
+    taken ?? fail .BadState
 }
 
 priv struct SignedIn { who: Identity, kept: Kept, return_to: str }

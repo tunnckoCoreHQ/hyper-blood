@@ -1,0 +1,35 @@
+/// A value under a secret that works once, such as an invitation, a reset link or a sign-in on its way.
+///
+///     let code = hyper.store.issue("invite", Invite { email }, 86_400_000)?
+///     let invite = hyper.store.take<Invite>("invite", code, { i => i.email == who.email })? ?? fail .InviteOver
+///
+/// The `kind` starts the key, so a full [[Memory]] drops tickets of one kind before it touches another.
+namespace hyper.store
+
+/// The key of a ticket in the store. It holds only a hash, so a copy of the store opens nothing.
+pub fn ticket_key(kind: str, secret: str) -> str { "$kind:${std.enc.base64_str(std.crypto.sha256(secret), .UrlNoPad)}" }
+
+/// Keeps `value` for `ttl_ms`, and gives the secret that finds it: 43 characters that fit in a URL.
+pub fn issue<T: std.Json>(kind: str, value: T, ttl_ms: u64) -> str needs { Store, std.sys.Random } fails { Unavailable } {
+    let raw = try { std.sys.Random.bytes(32)? } catch { e => fail Unavailable { why: "no random bytes: $e" } }
+    let secret = std.enc.base64_str(raw, .UrlNoPad)
+    Store.set(ticket_key(kind, secret), std.json.encode(value), ttl_ms)?
+    secret
+}
+
+/// The value, which stays. `None` says that the ticket is unknown, over, taken or not a `T`, and nobody learns which.
+pub fn look<T: std.Json>(kind: str, secret: str) -> Option<T> needs { Store } fails { Unavailable } {
+    let .Some(text) = Store.get(ticket_key(kind, secret))? else { return .None }
+    (try std.json.decode<T>(text)).ok()
+}
+
+/// Takes the value when `fits` agrees to it. Of many calls at once, one gets it and the others get `None`.
+///
+/// When `fits` refuses or fails, the ticket stays, so a stranger who found the secret cannot use it up. It runs once.
+pub fn take<T: std.Json>(kind: str, secret: str, fits: (T) -> bool fails E) -> Option<T> needs { Store } fails { E, Unavailable } {
+    let key = ticket_key(kind, secret)
+    let .Some(text) = Store.get(key)? else { return .None }
+    let .Some(value) = (try std.json.decode<T>(text)).ok() else { return .None }
+    if !fits(value)? || !Store.swap(key, .Some(text), "", 1)? { return .None }
+    .Some(value)
+}

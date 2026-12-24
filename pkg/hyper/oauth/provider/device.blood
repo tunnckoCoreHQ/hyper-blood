@@ -12,8 +12,6 @@ priv const LETTERS: str = "BCDFGHJKLMNPQRSTVWXZ"
 @derive(std.Json)
 priv struct Device {
     client: str,
-    /// The hash of the secret half of the device code.
-    secret: str,
     scope: str,
     resources: Vec<str> = [],
     denied: bool = false,
@@ -21,7 +19,7 @@ priv struct Device {
     grant: Option<Grant> = .None,
 }
 
-priv fn device_key(id: str) -> str { "oauth-open:device:$id" }
+priv const DEVICE_TICKET: str = "oauth-open:device"
 priv fn user_key(code: str) -> str { "oauth-open:user-code:${hyper.oauth.digest(code)}" }
 
 /// What a person typed, as the store knows it: capitals without the `-`.
@@ -53,16 +51,15 @@ fn start_device(s: Site, c: hyper.Ctx) -> http.Response needs { Parts } fails { 
     limit_starts(s, c)?
     if !client.grants.contains(DEVICE) { fail hyper.oauth.Error.new("unauthorized_client", "The client may not use this flow.") }
 
-    let (id, secret) = (hyper.oauth.random_text(16)?, hyper.oauth.random_text()?)
-    let d = Device { client: client.id.clone(), secret: hyper.oauth.digest(secret), scope: wanted_scope(s, client, said(f, "scope"))?, resources: wanted_resources(s, f)? }
+    let d = Device { client: client.id.clone(), scope: wanted_scope(s, client, said(f, "scope"))?, resources: wanted_resources(s, f)? }
     let ms = DEVICE_SECONDS.to_u64() * 1000
-    hyper.store.Store.set(device_key(id), std.json.encode(d), ms)?
+    let device_code = hyper.store.issue(DEVICE_TICKET, d, ms)?
     let code = new_user_code()?
-    if !hyper.store.Store.add(user_key(code), id, ms)? { fail hyper.oauth.Error.new("temporarily_unavailable", "Try again.") }
+    if !hyper.store.Store.add(user_key(code), hyper.store.ticket_key(DEVICE_TICKET, device_code), ms)? { fail hyper.oauth.Error.new("temporarily_unavailable", "Try again.") }
 
     let shown = "${code[0..4]}-${code[4..8]}"
     let o = Obj.new()
-    o.text("device_code", "$id.$secret")
+    o.text("device_code", device_code)
     o.text("user_code", shown)
     o.text("verification_uri", s.url("device"))
     o.text("verification_uri_complete", "${s.url("device")}?user_code=$shown")
@@ -88,60 +85,51 @@ fn device_page(s: Site, mut c: hyper.Ctx) -> http.Response needs { Parts } fails
 fn enter_code(s: Site, mut c: hyper.Ctx) -> http.Response needs { Parts } fails { hyper.oauth.Error, hyper.store.Unavailable, std.os.Errno } {
     same_site(s, c)?
     let .Some(login) = Accounts.signed_in(mut c) else { fail hyper.oauth.invalid_request("Sign in first.") }
-    let key = "oauth:codes:${hyper.oauth.digest(login.subject)}"
-    let failed = std.num.parse_u64(hyper.store.Store.get(key)? ?? "0") ?? 0
-    if failed >= s.config.tries { fail hyper.oauth.Error.new("too_many_requests", "There are too many wrong codes. Try again in a minute.") }
+    // A right code counts too, because the count has to come before the look: else many guesses at once all pass.
+    if too_many("codes", login.subject, s.config.tries)? { fail hyper.oauth.Error.new("too_many_requests", "There are too many codes. Try again in a minute.") }
 
     let code = normal(said(form(c)?, "user_code"))
     let found = hyper.store.Store.get(user_key(code))?
-    let .Some(id) = found else {
-        let _ = hyper.store.Store.incr(key, 1, 60_000)?
-        return Accounts.page(mut c, Page.Code { action: s.path("device"), code: "", wrong: true })
-    }
+    let .Some(device) = found else { return Accounts.page(mut c, Page.Code { action: s.path("device"), code: "", wrong: true }) }
     let old = hyper.oauth.invalid_request("This code is over. Start again on the device.")
-    let .Some(kept) = hyper.store.Store.get(device_key(id))? else { fail old }
+    let .Some(kept) = hyper.store.Store.get(device)? else { fail old }
     let read = try std.json.decode<Device>(kept)
     let .Ok(d) = read else { fail old }
     let .Some(client) = find_client(s, d.client)? else { fail old }
     // A code is for one person.
     if !hyper.store.Store.delete(user_key(code))? { fail old }
     let w = Wish { client: d.client.clone(), redirect_uri: "", scope: d.scope.clone(), resources: d.resources.clone() }
-    ask_consent(s, mut c, client, w, login, "", id)?
+    ask_consent(s, mut c, client, w, login, "", device)?
 }
 
 /// Writes the answer of the person for the device.
 fn answer_device(s: Site, mut c: hyper.Ctx, client: Client, shown: Shown, login: Login, allow: bool) -> http.Response needs { Parts } fails { hyper.oauth.Error, hyper.store.Unavailable } {
     let old = hyper.oauth.invalid_request("This code is over. Start again on the device.")
-    let .Some(kept) = hyper.store.Store.get(device_key(shown.device))? else { fail old }
+    let .Some(kept) = hyper.store.Store.get(shown.device)? else { fail old }
     let read = try std.json.decode<Device>(kept)
     let .Ok(d) = read else { fail old }
     if d.denied || d.grant.is_some() { fail old }
     d.denied = !allow
     if allow { d.grant = .Some(grant_of(s, client, shown.wish, login)?) }
-    if !hyper.store.Store.swap(device_key(shown.device), .Some(kept), std.json.encode(d), DEVICE_SECONDS.to_u64() * 1000)? { fail old }
+    if !hyper.store.Store.swap(shown.device, .Some(kept), std.json.encode(d), DEVICE_SECONDS.to_u64() * 1000)? { fail old }
     Accounts.page(mut c, Page.Done { allowed: allow })
 }
 
 /// The device asks whether the person has answered.
 fn poll(s: Site, client: Client, f: hyper.oauth.Params) -> Minted needs { Parts } fails { hyper.oauth.Error, hyper.store.Unavailable, std.os.Errno, hyper.jose.Error } {
-    let parts = f.need("device_code")?.split(".")
+    let code = f.need("device_code")?
     let over = hyper.oauth.Error.new("expired_token", "The device code is wrong, was used, or has expired.")
-    if parts.len() != 2 || parts[0].len() > 64 { fail over }
-    let .Some(kept) = hyper.store.Store.get(device_key(parts[0]))? else { fail over }
-    let read = try std.json.decode<Device>(kept)
-    let .Ok(d) = read else { fail over }
-    if d.client != client.id || !fits(parts[1], d.secret) { fail over }
-    // A second less than the interval, because the way to the server takes its time.
-    if !hyper.store.Store.add("oauth-open:poll:${parts[0]}", "1", (POLL_SECONDS - 1).to_u64() * 1000)? { fail hyper.oauth.Error.new("slow_down", "Wait five seconds more between two tries.") }
-
-    if d.denied {
-        let _ = hyper.store.Store.delete(device_key(parts[0]))?
-        fail hyper.oauth.Error.new("access_denied", "The person said no.")
-    }
-    let .Some(g) = d.grant else { fail hyper.oauth.Error.new("authorization_pending", "The person has not answered yet.") }
+    let taken = hyper.store.take<Device>(DEVICE_TICKET, code, { d =>
+        if d.client != client.id { fail over.clone() }
+        // A second less than the interval, because the way to the server takes its time.
+        let slow = hyper.store.Store.add(hyper.store.ticket_key("oauth-open:poll", code), "1", (POLL_SECONDS - 1).to_u64() * 1000)?
+        if !slow { fail hyper.oauth.Error.new("slow_down", "Wait five seconds more between two tries.") }
+        if !d.denied && d.grant is .None { fail hyper.oauth.Error.new("authorization_pending", "The person has not answered yet.") }
+        true
+    })?
     // Of two requests, the first one gets the tokens.
-    if !hyper.store.Store.delete(device_key(parts[0]))? { fail over }
-
+    let d = taken ?? fail over
+    let g = d.grant ?? fail hyper.oauth.Error.new("access_denied", "The person said no.")
     let now = hyper.jose.now()
     let h = Held { id: hyper.oauth.random_text(16)?, kept: "", grant: g.clone() }
     let refresh = begin(s, client, mut h, now)?

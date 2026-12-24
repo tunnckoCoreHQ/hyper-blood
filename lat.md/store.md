@@ -6,9 +6,19 @@ One service holds what plugins keep between requests. It is in [[pkg/hyper/store
 
 A plugin that reads and then writes loses updates when two requests run at the same time. So the store has `add`, `swap` and `incr`, which each layer does in one step.
 
+Three modules stand on them, so no plugin writes such a loop, such a lock or such a check of its own: `change`, the ticket and [[store#The lock|the lock]].
+
+[[pkg/hyper/store/ticket.blood]] keeps a value under a secret that works once. The check is an argument that nobody can leave out, because it has to run before the ticket is gone. Else a stranger could use up the ticket of another. The code of a device, a pushed request, a consent page and a sign-in on its way are tickets.
+
 [[pkg/hyper/store/change.blood]] is the loop around `swap`: it reads, changes and writes back, until nobody was in between. The sessions and the consents use it. A code or a refresh token of a grant does not, because there a second writer is a thief, and a new try would hide that.
 
 The error has one type. A plugin has one decision to make, open or closed, and the reason does not change it.
+
+### Failed tries have no module
+
+Basic auth and the clients of the provider read the count, check the password, and count a failure after it. So the guesses that run at the same moment all get their check, and the limit is the number in the settings plus those.
+
+A count before the check would be exact. But a browser sends the password with each request, and a page that loads eleven files at once would lock its reader out. The code of a device is typed by hand, so there the count comes first.
 
 ## The lock
 

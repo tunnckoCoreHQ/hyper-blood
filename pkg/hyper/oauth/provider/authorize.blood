@@ -159,7 +159,7 @@ priv fn proceed(s: Site, mut c: hyper.Ctx, client: Client, w: Wish, ticket: str)
         if silent { return refused(s, client, w.redirect_uri, w.state, "consent_required", "The person has not agreed yet.")? }
         return ask_consent(s, mut c, client, w, login, ticket)?
     }
-    if returned { let _ = hyper.store.Store.delete(ticket_key(ticket))? }
+    if returned { let _ = hyper.store.take<Wish>(SIGN_IN, ticket, { _ => true })? }
     finish(s, client, w, login)?
 }
 
@@ -170,8 +170,9 @@ priv fn is_fresh(w: Wish, login: Login) -> bool needs { std.sys.Clock } {
     match w.max_age { .Some(most) => login.auth_time > 0 && hyper.jose.now() - login.auth_time <= most, .None => true }
 }
 
-priv fn ticket_key(ticket: str) -> str { "oauth-open:ticket:${hyper.oauth.digest(ticket)}" }
-priv fn shown_key(ticket: str) -> str { "oauth-open:consent-page:${hyper.oauth.digest(ticket)}" }
+// The kinds of ticket. A stranger can make them, so their keys start with the word for that.
+priv const SIGN_IN: str = "oauth-open:ticket"
+priv const CONSENT_PAGE: str = "oauth-open:consent-page"
 
 priv fn ask_of(client: Client, w: Wish) -> Ask {
     Ask {
@@ -182,11 +183,7 @@ priv fn ask_of(client: Client, w: Wish) -> Ask {
 }
 
 priv fn ask_sign_in(s: Site, mut c: hyper.Ctx, client: Client, w: Wish, ticket: str) -> http.Response needs { Parts } fails { hyper.store.Unavailable, std.os.Errno } {
-    let t = ticket.clone()
-    if t.is_empty() {
-        t = hyper.oauth.random_text(32)?
-        hyper.store.Store.set(ticket_key(t), std.json.encode(w), TICKET_MS)?
-    }
+    let t = if ticket.is_empty() { hyper.store.issue(SIGN_IN, w, TICKET_MS)? } else { ticket.clone() }
     let ask = ask_of(client, w)
     ask.prompt = if w.prompt.contains("login") || w.max_age.is_some() { "login" } else if w.prompt.contains("select_account") { "select_account" } else { "" }
     ask.return_to = "${s.path("resume")}?ticket=$t"
@@ -197,9 +194,7 @@ priv fn ask_sign_in(s: Site, mut c: hyper.Ctx, client: Client, w: Wish, ticket: 
 priv fn resume(s: Site, mut c: hyper.Ctx) -> http.Response needs { Parts } fails { hyper.oauth.Error, hyper.store.Unavailable, std.os.Errno } {
     let ticket = query(c)?.need("ticket")?
     let old = hyper.oauth.Error.new("invalid_request", "This sign-in took too long or is over. Start again at the app.")
-    let .Some(kept) = hyper.store.Store.get(ticket_key(ticket))? else { fail old }
-    let read = try std.json.decode<Wish>(kept)
-    let .Ok(w) = read else { fail old }
+    let w = hyper.store.look<Wish>(SIGN_IN, ticket)? ?? fail old
     let .Some(client) = find_client(s, w.client)? else { fail old }
     if !client.allows_redirect(w.redirect_uri) { fail old }
     proceed(s, mut c, client, w, ticket)?
@@ -229,9 +224,8 @@ priv fn has_consent(client: Client, w: Wish, subject: str) -> bool needs { hyper
 /// Shows the consent page with a ticket of its own. The one in the address can be known to somebody
 /// who sent the person here, and could then answer in their name.
 priv fn ask_consent(s: Site, mut c: hyper.Ctx, client: Client, w: Wish, login: Login, ticket: str, device: str = "") -> http.Response needs { Parts } fails { hyper.store.Unavailable, std.os.Errno } {
-    let t = hyper.oauth.random_text(32)?
-    let shown = Shown { wish: w.clone(), subject: login.subject.clone(), auth_time: login.auth_time, ticket: if ticket.is_empty() { "" } else { hyper.oauth.digest(ticket) }, device: device.clone() }
-    hyper.store.Store.set(shown_key(t), std.json.encode(shown), TICKET_MS)?
+    let shown = Shown { wish: w.clone(), subject: login.subject.clone(), auth_time: login.auth_time, ticket: if ticket.is_empty() { "" } else { hyper.store.ticket_key(SIGN_IN, ticket) }, device: device.clone() }
+    let t = hyper.store.issue(CONSENT_PAGE, shown, TICKET_MS)?
     let ask = ask_of(client, w)
     ask.subject = login.subject.clone()
     ask.device = !device.is_empty()
@@ -248,18 +242,19 @@ priv fn consent(s: Site, mut c: hyper.Ctx) -> http.Response needs { Parts } fail
     if decision != "allow" && decision != "deny" { fail hyper.oauth.Error.new("invalid_request", "The decision is allow or deny.") }
 
     let old = hyper.oauth.Error.new("invalid_request", "This page took too long or was answered. Start again at the app.")
-    let .Some(kept) = hyper.store.Store.get(shown_key(ticket))? else { fail old }
-    let read = try std.json.decode<Shown>(kept)
-    let .Ok(shown) = read else { fail old }
     let .Some(login) = Accounts.signed_in(mut c) else { fail old }
-    if login.subject != shown.subject || login.auth_time != shown.auth_time { fail hyper.oauth.Error.new("invalid_request", "Another account is signed in now. Start again at the app.") }
+    // Of two answers, the first one counts.
+    let taken = hyper.store.take<Shown>(CONSENT_PAGE, ticket, { shown =>
+        if login.subject != shown.subject || login.auth_time != shown.auth_time { fail hyper.oauth.Error.new("invalid_request", "Another account is signed in now. Start again at the app.") }
+        match find_client(s, shown.wish.client)? {
+            .Some(client) => !shown.device.is_empty() || client.allows_redirect(shown.wish.redirect_uri),
+            .None => false,
+        }
+    })?
+    let shown = taken ?? fail old
     let w = shown.wish
     let .Some(client) = find_client(s, w.client)? else { fail old }
-    if shown.device.is_empty() && !client.allows_redirect(w.redirect_uri) { fail old }
-
-    // Of two answers, the first one counts.
-    if !hyper.store.Store.delete(shown_key(ticket))? { fail old }
-    if !shown.ticket.is_empty() { let _ = hyper.store.Store.delete("oauth-open:ticket:${shown.ticket}")? }
+    if !shown.ticket.is_empty() { let _ = hyper.store.Store.delete(shown.ticket)? }
     if !shown.device.is_empty() { return answer_device(s, mut c, client, shown, login, decision == "allow")? }
     if decision == "deny" { return bounce(s, w.redirect_uri, w.state, "access_denied", "The person said no.") }
 
