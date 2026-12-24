@@ -1,0 +1,42 @@
+name: bandage
+
+# Notes on the lines of a pull request that made the code worse: dead code, an
+# unused dependency, an import cycle, repeated code, or a function that became
+# hard to follow. It says nothing about what was there before.
+#
+# The notes are advice. The branch rules do not require this job, and a finding
+# does not fail it. `bandage.toml` has the settings.
+
+on:
+  pull_request:
+    paths:
+      - "**.blood"
+      - bandage.toml
+      - tools/bandage.sh
+      - .depot/workflows/bandage.yml
+
+concurrency:
+  group: bandage-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    # The release PR changes only versions.
+    if: github.head_ref != 'release/master'
+    runs-on: depot-ubuntu-24.04-4
+    timeout-minutes: 10
+    steps:
+      # The audit compares with the merge base, so it needs the history.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: ./.depot/actions/setup
+      - name: Build bandage
+        run: bash tools/bandage.sh --help > /dev/null
+      - name: Compare with the base
+        env:
+          BASE: origin/${{ github.base_ref }}
+        run: bash tools/bandage.sh audit --base "$BASE" --format github --fail-on never

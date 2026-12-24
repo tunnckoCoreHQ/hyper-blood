@@ -47,6 +47,16 @@ A new name of a workflow or a job changes the name of its check, and the branch 
 
 The preview is never required.
 
+### The notes of bandage
+
+One more workflow only gives advice. [[.depot/workflows/bandage.yml]] notes on the lines of a pull request what the change made worse: dead code, an unused dependency, an import cycle, repeated code, or a function that became hard to follow.
+
+It is not a required check, and a finding does not fail it. The tool, [bandage](https://github.com/anveld-dev/bandage), is new, so a false alarm must not block a merge.
+
+[[tools/bandage.sh]] pins the commit, builds it once, and also runs it on a laptop. `bandage.toml` lists what it ignores, each with its reason. A new package that apps use joins `public_packages` there. Else every public item that nothing here calls gets a note.
+
+It goes by names, so one live `parse` keeps every `parse` alive. `blood lint --dead` knows the types, but it lists each plugin that no example starts. So neither of them decides alone that something can go.
+
 ## Merging
 
 The branch `master` has a merge queue, and the repo has auto-merge. A pull request enters the queue when it is approved and its required checks pass.

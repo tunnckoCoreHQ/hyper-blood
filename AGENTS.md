@@ -23,6 +23,8 @@ blood test
 node tools/check-docs/check.mjs   # compiles the examples of the docs
 ```
 
+After a change to Blood code, `nix develop -c bash tools/bandage.sh audit` lists the dead code, the unused dependencies and the repeated code that the branch added. It is advice, not a check.
+
 A change to `lat.md`, `docs`, or `site` also runs these commands in the folder `site`:
 
 ```sh
