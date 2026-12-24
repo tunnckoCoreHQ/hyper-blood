@@ -22,6 +22,14 @@ depot ci dispatch --repo tunnckoCoreHQ/hyper-blood --workflow auto-release.yml -
 
 Any run can release what is on `master`. So a pull request that must wait for others keeps the label "do not merge", and half a change never lands there.
 
+### Hold the release
+
+An open issue with the label "hold release" holds every automatic release, for a series of pull requests that belong together.
+
+The run then releases nothing, ends green, and prints the number and the title of the issue. After somebody closes the issue, the next run releases what waits.
+
+The hold is an issue and not a setting, because its text says who waits for what, and everybody sees it in the list. A run that cannot read the issues fails, so it never misses a hold. The label does not stop a release PR that is already open: that one needs the label "do not merge".
+
 ### What makes a release
 
 A run releases only when a commit since the last tag changed something that a user gets. Else it ends green, and its log says why.

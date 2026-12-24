@@ -3,7 +3,8 @@
 #
 #   plan        Prints the outputs `old` and `version` when a commit since the last release changed
 #               something that a user gets. Only those commits decide the version: a `feat` or a
-#               breaking change raises the minor version, anything else the patch.
+#               breaking change raises the minor version, anything else the patch. An open issue
+#               with the label "hold release" holds the release, and then it prints no output.
 #   open        OLD, VERSION. Writes the version into the packages and the docs, and opens the
 #               pull request.
 #   published   VERSION. Waits for the GitHub release that release.yml makes after the merge.
@@ -16,7 +17,15 @@ body=$RUNNER_TEMP/body.md
 shipped=(pkg examples docs site README.md ':!*_tests.blood' ':!*/testdata/*')
 
 plan() {
-  local old current commits subjects bodies minor patch
+  local held old current commits subjects bodies minor patch
+
+  # Without an answer from GitHub the script stops here, so it never misses a hold.
+  held=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --label "hold release" --json number,title --jq '.[] | "#\(.number) \(.title)"')
+  if [ -n "$held" ]; then
+    printf 'No release. An open issue with the label "hold release" holds it:\n%s\n' "$held"
+    return
+  fi
+
   old=$(git tag --list 'v[0-9]*' --sort=-v:refname | head -n 1)
   old=${old#v}
   current=$(sed -n 's/^ *version: "\(.*\)".*/\1/p' pkg/hyper/package.blood)
