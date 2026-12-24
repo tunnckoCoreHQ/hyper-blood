@@ -6,7 +6,7 @@ name: preview
 # release.yml deploys the nightly site and production.
 #
 # The job is not a part of ci.yml, because a job that does not apply shows as a
-# skipped check. The paths below keep the whole workflow off a pull request
+# skipped check. The paths below keep the deploy off a pull request
 # that changes nothing on the site, such as a release PR.
 #
 # `needs` cannot name a job of another workflow. So the first step waits for the
@@ -14,7 +14,7 @@ name: preview
 
 on:
   pull_request:
-    types: [opened, reopened, synchronize, closed]
+    types: [opened, reopened, synchronize]
     # Everything that the site shows.
     paths:
       - docs/**
@@ -22,6 +22,16 @@ on:
       - site/**
       - .depot/version.sh
       - .depot/actions/build-site/**
+  # Only the close uses this trigger, and it has no paths. The paths look at the
+  # final diff, which can lose the change to the site that made the preview, and
+  # they count for every type of `pull_request`.
+  #
+  # The trigger gives the secrets to a pull request of anybody. So on a close the
+  # job checks out and installs only the default branch, and the number of the
+  # pull request is the only value that it takes from the event. Never add a type
+  # here that builds or deploys.
+  pull_request_target:
+    types: [closed]
 
 # A push and a close stop the run before them, so an older run cannot deploy
 # the preview again after the delete.
@@ -119,11 +129,12 @@ jobs:
 
             The preview follows each push, and CI deletes it when this pull request closes.
 
-      # A pull request that closed before its checks passed has no preview.
+      # A pull request that never changed the site has no preview, and neither has
+      # one that closed before its checks passed.
       # Cloudflare answers that with the error 10025.
       - name: Delete the preview
         id: delete
-        if: github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository
+        if: github.event.action == 'closed'
         working-directory: site
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
