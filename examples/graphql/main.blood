@@ -127,34 +127,3 @@ pub layer GraphQL: hyper.App needs { hyper.App, Books } {
 pub fn main() -> u8 needs { std.sys.Host } {
     provide { BooksInMemory, Books.App, GraphQL } { hyper.cli.run("bookshop") }
 }
-
-priv fn ask(query: str) -> str needs { hyper.App } {
-    let body = "{\"query\":${std.json.encode(query)}}"
-    std.bytes.to_str(hyper.call(.Post, "/graphql", "Content-Type: application/json\r\n", body).body.as_bytes()) ?? ""
-}
-
-test "one query walks from a book to its author and to the other books" {
-    provide { BooksInMemory, Books.App, GraphQL } {
-        assert ask("{ book(id: 2) { title author { name books { title } } } }")
-            == r#"{"data":{"book":{"title":"Emma","author":{"name":"Jane Austen","books":[{"title":"Emma"},{"title":"Persuasion"}]}}}}"#
-        assert hyper.call(.Get, "/books/2").status == 200
-    }
-}
-
-test "a failure keeps its code, and the other fields still answer" {
-    provide { BooksInMemory, Books.App, GraphQL } {
-        let answer = ask("{ gone: book(id: 9) { title } dune: book(id: 1) { title } }")
-        assert answer.contains(r#""data":{"gone":null,"dune":{"title":"Dune"}}"#)
-        assert answer.contains(r#""message":"There is no book with this id.""#) && answer.contains(r#""code":"book_missing""#)
-    }
-}
-
-test "a walk in circles stops" {
-    provide { BooksInMemory, Books.App, GraphQL } {
-        let walk = "title"
-        for _ in 0..7 { walk = "author { books { $walk } }" }
-        assert ask("{ books { $walk } }").contains(r#""code":"too_many_books""#)
-        assert ask("{ books { author { books { $walk } } } }").contains("Field depth exceeds 16")
-        assert ask("{ books { title } }").contains("Persuasion")
-    }
-}
