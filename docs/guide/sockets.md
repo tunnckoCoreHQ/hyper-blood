@@ -57,6 +57,22 @@ hyper.upgrade(mut c, room, ["https://app.example.com"])
 - A quiet connection gets a ping after 30 seconds, and ends after 75 seconds without an answer.
 - When the server stops, each connection gets the code `1001`.
 
+## Test it
+
+`hyper.SocketHub` has the five functions of the table. So a test can write its own layer of it, call the layer of your `hyper.Sockets`, and look at what it sent:
+
+```rust
+pub layer Written: hyper.SocketHub needs { std.sys.Stdio } {
+    fn send(id: u64, message: hyper.Message) -> bool { std.sys.Stdio.eprintln("$id: $message"); true }
+    fn join(id: u64, room: str) {}
+    fn leave(id: u64, room: str) {}
+    fn publish(room: str, message: hyper.Message) -> u64 { 0 }
+    fn close(id: u64) {}
+}
+```
+
+The server does not run with such a layer. It needs `hyper.SocketHub.Memory`.
+
 ## Limits
 
 - **`message` must be quick.** One task calls it for every connection, one after the other. A slow call holds up the others, but not HTTP.
