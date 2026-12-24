@@ -245,7 +245,7 @@ pub fn tool_result(e: hyper.Endpoint, defs: hyper.Defs, r: http.Response) -> std
         return m.finish()
     }
     if output_schema(e, defs).is_some() && (try std.json.Value.parse_bytes(bytes)) is .Ok(v) {
-        if object_def(e.reply.ty, defs).is_some() {
+        if defs.object(e.reply.ty).is_some() {
             m.put("structuredContent", v)
         } else {
             let wrapped = hyper.openapi.Members.new()

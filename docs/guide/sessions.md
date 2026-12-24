@@ -80,6 +80,7 @@ await fetch("/count", { method: "POST", headers: { "X-CSRF-Token": token } })
 - A request whose caller comes from a token or an API key needs none, when that plugin is after `Sessions` in `provide`.
 - A `POST` from another site cannot sign a visitor in.
 - `csrf: hyper.csrf.Config { trusted_origins: ["https://admin.example.com"] }` lets another origin in. It still needs the token.
+- A page without scripts sends the token as the field `csrf_token` of its form. Your operation does not have to know that field.
 - `@hyper.meta(csrf: "off")` on an operation turns both checks off, such as for a sign-in provider that answers with a `POST`.
 
 ## Two requests at once

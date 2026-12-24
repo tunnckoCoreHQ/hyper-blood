@@ -127,20 +127,13 @@ priv fn body_schema(body: hyper.Payload, defs: hyper.Defs) -> std.json.Value {
     m.finish()
 }
 
-/// The object type that `ty` names, if it is one.
-priv fn object_def(ty: hyper.Type, defs: hyper.Defs) -> Option<hyper.Def> {
-    let .Ref { name } = ty else { return .None }
-    let .Some(def) = defs.find(name) else { return .None }
-    if def.shape is .Object { .. } { .Some(def) } else { .None }
-}
-
 /// The schema of the structured result. The protocol wants an object at the root, so an object
 /// type stands there itself, and any other value is the member `result` of an object.
 pub fn output_schema(e: hyper.Endpoint, defs: hyper.Defs) -> Option<std.json.Value> {
     if e.reply.media != "application/json" || e.reply.ty is .Any || e.reply.ty is .Nothing { return .None }
     let m = hyper.openapi.Members.new()
     let types: Vec<hyper.Type> = []
-    if object_def(e.reply.ty, defs) is .Some(def) {
+    if defs.object(e.reply.ty) is .Some(def) {
         if def.shape is .Object { fields, closed } {
             m.text_if("description", def.doc)
             m.text("type", "object")

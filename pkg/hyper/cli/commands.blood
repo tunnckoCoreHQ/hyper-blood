@@ -82,7 +82,7 @@ priv fn operation(mut out: cli.Spec, id: cli.CmdId, move e: hyper.Endpoint, defs
     let flags: Vec<Flag> = []
     for i in 0..e.params.len() {
         let p = e.params[i]
-        let ty = plain_type(p.ty, defs)
+        let ty = defs.plain(p.ty)
         let word = hyper.internal.apply_case(p.name, "kebab-case")
         let key = "p$i"
         let help = describe(p.doc, ty, p.rules, false, defs)
@@ -102,10 +102,10 @@ priv fn operation(mut out: cli.Spec, id: cli.CmdId, move e: hyper.Endpoint, defs
 
     let fields: Vec<hyper.Field> = []
     if !e.body.media.is_empty() {
-        fields = object_fields(e.body.ty, defs)
+        fields = defs.fields(e.body.ty)
         for i in 0..fields.len() {
             let f = fields[i]
-            let ty = plain_type(f.ty, defs)
+            let ty = defs.plain(f.ty)
             let long = free_name(hyper.internal.apply_case(f.name, "kebab-case"), "body", mut used)
             let kind: cli.Kind = if ty is .List { .. } { .Many } else { .Maybe }
             let help = describe(f.doc, ty, f.rules, f.required, defs)
@@ -121,7 +121,7 @@ priv fn operation(mut out: cli.Spec, id: cli.CmdId, move e: hyper.Endpoint, defs
 }
 
 priv fn flag(mut out: cli.Spec, id: cli.CmdId, key: str, long: str, kind: cli.Kind, help: str, ty: hyper.Type, into: Into, defs: hyper.Defs) -> Flag {
-    let one: hyper.Type = match ty { .List { item } => plain_type(item.view(), defs), other => other.clone() }
+    let one: hyper.Type = match ty { .List { item } => defs.plain(item.view()), other => other.clone() }
     let words = choices(one, defs)
     let _ = cli.arg(mut out, id, key.clone(), kind, cli.Attrs {
         role: option(long, "", value_word(one)), help: help.clone(), complete: if words.is_empty() { "none" } else { "" }, choices: words,
@@ -135,22 +135,6 @@ priv fn free_name(word: str, place: str, mut used: Vec<str>) -> str {
     while used.contains(out) { out = "$place-$out" }
     used.push(out.clone())
     out
-}
-
-/// `ty` without the `null` and the other names around it.
-priv fn plain_type(ty: hyper.Type, defs: hyper.Defs) -> hyper.Type {
-    let out = hyper.internal.unwrap_maybe(ty)
-    for _ in 0..16 {
-        if out is .Ref { name } && defs.find(name) is .Some(d) && d.shape is .Alias { ty: inner } {
-            out = hyper.internal.unwrap_maybe(inner)
-        } else { break }
-    }
-    out
-}
-
-priv fn object_fields(ty: hyper.Type, defs: hyper.Defs) -> Vec<hyper.Field> {
-    if plain_type(ty, defs) is .Ref { name } && defs.find(name) is .Some(d) && d.shape is .Object { fields, .. } { return fields.clone() }
-    []
 }
 
 priv fn choices(ty: hyper.Type, defs: hyper.Defs) -> Vec<str> {

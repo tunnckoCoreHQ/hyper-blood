@@ -78,8 +78,8 @@ priv fn place_flags(m: cli.Matches, c: Command, defs: hyper.Defs, mut parts: Par
         let .Param(i) = f.into else { continue }
         let p = c.endpoint.params[i]
         for text in cli.texts(m, c.id, f.key) {
-            let ty = plain_type(p.ty, defs)
-            let one: hyper.Type = match ty { .List { item } => plain_type(item.view(), defs), other => other.clone() }
+            let ty = defs.plain(p.ty)
+            let one: hyper.Type = match ty { .List { item } => defs.plain(item.view()), other => other.clone() }
             for issue in issues_of(text, one, if ty is .List { .. } { none } else { p.rules }, defs) { wrong.push("${f.shown} $issue") }
             if p.at is .Path {
                 let rest: bool = parts.path.ends_with("*${p.wire}")
@@ -188,7 +188,7 @@ priv fn body_of(m: cli.Matches, c: Command, defs: hyper.Defs, mut wrong: Vec<str
     let base: std.json.Value = .Null
     if raw is .Some(bytes) {
         base = try { std.json.decode_bytes<std.json.Value>(bytes)? } catch { _ => fail refuse("--body is not valid JSON") }
-    } else if c.fields.is_empty() && !is_object(c.endpoint.body.ty, defs) {
+    } else if defs.object(c.endpoint.body.ty) is .None {
         fail refuse("--body is required")
     }
     let value = with_fields(m, c, defs, raw.is_some(), base)?
@@ -198,10 +198,6 @@ priv fn body_of(m: cli.Matches, c: Command, defs: hyper.Defs, mut wrong: Vec<str
     if media == "application/json" { std.bytes.of_str(value.encode()) } else { std.bytes.of_str(form_of(value)) }
 }
 
-priv fn is_object(ty: hyper.Type, defs: hyper.Defs) -> bool {
-    plain_type(ty, defs) is .Ref { name } && defs.find(name) is .Some(d) && d.shape is .Object { .. }
-}
-
 /// `base` with the value of each flag for a field in its place.
 priv fn with_fields(m: cli.Matches, c: Command, defs: hyper.Defs, given: bool, base: std.json.Value) -> std.json.Value fails { Refused } {
     let set: Vec<(str, str)> = []
@@ -209,13 +205,7 @@ priv fn with_fields(m: cli.Matches, c: Command, defs: hyper.Defs, given: bool, b
         let .Field(i) = f.into else { continue }
         let texts = cli.texts(m, c.id, f.key)
         if texts.is_empty() { continue }
-        let ty = plain_type(c.fields[i].ty, defs)
-        let json = if ty is .List { item } {
-            let one = plain_type(item.view(), defs)
-            let items = [hyper.internal.text_as_json(x, one, defs) for x in texts]
-            "[${std.text.join(items, ",")}]"
-        } else { hyper.internal.text_as_json(texts[0], ty, defs) }
-        set.push((c.fields[i].name.clone(), json))
+        set.push((c.fields[i].name.clone(), hyper.internal.texts_as_json(texts, c.fields[i].ty, defs)))
     }
     if given && set.is_empty() { return base.clone() }
     if given && !base.is_object() { fail refuse("--body must be a JSON object when a flag sets a field of it") }

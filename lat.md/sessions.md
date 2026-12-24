@@ -43,3 +43,10 @@ An auth plugin does not replace a caller that is already known. Tokens and keys 
 A limit by name alone lets a stranger lock out anybody whose name is known. So [[pkg/hyper/basic/basic.blood]] counts a name together with the address, and an address alone with a looser limit against one caller that tries many names.
 
 An unknown address has no limit of its own, because all callers would share it. Then the name alone counts: a lock by a stranger is better than no limit on guesses.
+
+## The token in a form
+
+A page without scripts sends the CSRF token as a field of its form. The operation does not know that field, and a type with `deny_unknown_fields` would refuse it.
+
+So `Sessions` claims the field with `Ctx.claim_field`, and the form reader leaves it out. A plugin of an app that reads a field, such as a captcha, does the same. A query has no such rule: its names can belong to a plugin or to another parameter, so an unknown one is never refused there.
+

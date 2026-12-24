@@ -33,6 +33,7 @@ The core is small, and every output and plugin reads it. The decision is in [[00
 - [[pkg/hyper/spec.blood]] is the description that the outputs read. It also settles what an operation is: whether models can call it, whether it is shown, how it can refuse, and whether a success has a body. An output that reads the flags by itself forgets one of them.
 - [[pkg/hyper/app.blood]] is the context of a request, the service that plugins wrap, and the bridge to `pkg/http`.
 - [[pkg/hyper/problem.blood]] is every error on the wire.
+- [[pkg/hyper/text.blood]] turns text into a typed value, for a path, a query, a form, the environment and the command line. One rule decides when a text is JSON, so a value that one of them takes is taken by all.
 - [[pkg/hyper/validate.blood]] checks a JSON value against a description. The codec stops at the first problem, so the answer to a body that does not decode comes from here.
 - [[pkg/hyper/client_ip.blood]] is the address of the caller.
 - [[pkg/hyper/env.blood]] reads the configuration of an app from the environment.
