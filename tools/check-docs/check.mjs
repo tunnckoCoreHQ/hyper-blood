@@ -115,6 +115,11 @@ function program(block, i) {
   return { text: `${head}${lines}${after}\n`, start: head.split("\n").length }
 }
 
+const pinned = /^ *toolchain: "(.+)"/m.exec(readFileSync(join(root, "workspace.blood"), "utf8"))[1]
+for (const page of ["README.md", "docs/guide/install.md"]) {
+  if (!readFileSync(join(root, page), "utf8").includes(` ${pinned} and Clang`)) fail(`${page}: the page does not name Blood ${pinned}, which workspace.blood pins`)
+}
+
 const isManifest = (b) => /^(Package|deps:)/.test(b.code[0])
 const manifest = blocks.find((b) => b.page.endsWith("/install.md") && b.code[0] === "Package {")
 const beside = blocks.find((b) => b.page.endsWith("/install.md") && b.code[0] === "deps: [")

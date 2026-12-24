@@ -20,6 +20,14 @@ The blocks are in a project outside the workspace, with the `package.blood` that
 
 It only compiles the blocks, and runs none of them. The blocks in other languages are not checked here, and `examples/clients` runs the clients.
 
+## The version of Blood
+
+The file [[workspace.blood]] is the only place that decides the version. The flake and the setup action of CI read the version and the checksum from it, and the landing page reads the version.
+
+The README and the install page name the version as text, and the check of the docs fails when one of them names another. The benchmarks keep the version that they were measured with.
+
+A move also runs `blood pkg lock`, because the packages of Blood come from the tag of its release, and `take.ts` of [[jose]], which copies RSA code from them.
+
 ## Workflows
 
 Four workflows run on Depot CI. Each lists only its own jobs, and a check is named `<workflow> / <job>`.

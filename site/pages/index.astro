@@ -6,6 +6,7 @@ import GuideList from "../components/GuideList.astro";
 import benchmarks from "../../docs/guide/benchmarks.md?raw";
 import example from "../../examples/shelf/main.blood?raw";
 import manifest from "../../pkg/hyper/package.blood?raw";
+import workspace from "../../workspace.blood?raw";
 
 const { config } = data;
 const theme = "gruvbox-dark-hard";
@@ -225,6 +226,7 @@ const notes: Record<string, string> = {
 };
 
 const version = /^ *version: "(.+)"/m.exec(manifest)?.[1];
+const blood = /^ *toolchain: "(.+)"/m.exec(workspace)?.[1];
 if (!version) throw new Error("pkg/hyper/package.blood has no version.");
 const install = `blood new shelf && cd shelf
 blood pkg add github:tunnckoCoreHQ/hyper-blood --path pkg/hyper --tag v${version}
@@ -411,7 +413,7 @@ blood pkg lock`;
       <div>
         <h2 class={h2} id="install">Install</h2>
         <p class="mt-4 max-w-[58ch] leading-relaxed text-muted-foreground text-pretty">
-          You need <a class={link} href="https://blood-lang.org">Blood</a> 0.0.19 and Clang 16 or newer. It is tested on Linux only.
+          You need <a class={link} href="https://blood-lang.org">Blood</a> {blood} and Clang 16 or newer. It is tested on Linux only.
         </p>
         <p class="mt-4 max-w-[58ch] leading-relaxed text-muted-foreground text-pretty">
           Blood gives a package from outside no access by default, so you approve each one. <a class={link} href="/docs/guide/install">The install page</a> has the whole file and the first run.
