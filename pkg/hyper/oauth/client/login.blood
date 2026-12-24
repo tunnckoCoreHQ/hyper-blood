@@ -380,7 +380,21 @@ priv fn follow(c: Client, found: std.sync.Shared<std.sync.Mutex<Found>>, keys: s
     }
 }
 
-priv fn first_route(c: Client) -> u32 { hyper.route_id("hyper.oauth.client.${c.name}", 0) }
+const LOGIN: u32 = 0
+const CALLBACK: u32 = 1
+const REPOST: u32 = 2
+const LOGOUT: u32 = 3
+const BACKCHANNEL: u32 = 4
+
+priv fn own_paths(c: Client, p: Paths) -> hyper.OwnPaths {
+    hyper.OwnPaths.new("hyper.oauth.client", [
+        hyper.OwnPath { at: LOGIN, method: .Get, path: p.login.clone() },
+        hyper.OwnPath { at: CALLBACK, method: .Get, path: p.callback.clone() },
+        hyper.OwnPath { at: REPOST, method: .Post, path: if c.form_post { p.callback.clone() } else { "" } },
+        hyper.OwnPath { at: LOGOUT, method: .Post, path: p.logout.clone() },
+        hyper.OwnPath { at: BACKCHANNEL, method: .Post, path: if c.backchannel_logout { p.backchannel.clone() } else { "" } },
+    ])
+}
 
 /// Adds the routes of one provider:
 ///
@@ -392,7 +406,7 @@ priv fn first_route(c: Client) -> u32 { hyper.route_id("hyper.oauth.client.${c.n
 /// For more than one provider, write one `Login` for each.
 pub layer Login(move config: Client): hyper.App needs { hyper.App, Accounts, hyper.store.Store, http.Client, std.sys.Clock, std.sys.Random, std.Log } fails { hyper.BadConfig } {
     let paths: Paths = paths_of(config)?
-    let first: u32 = first_route(config)
+    let own: hyper.OwnPaths = own_paths(config, paths)
     let found: std.sync.Shared<std.sync.Mutex<Found>> = nothing_found()
     let keys: std.sync.Shared<std.sync.Mutex<hyper.jose.RemoteState>> = no_keys()
 
@@ -403,27 +417,22 @@ pub layer Login(move config: Client): hyper.App needs { hyper.App, Accounts, hyp
     }
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         hyper.App.routes(mut b)?
-        b.add(.Get, paths.login, first, hyper.worker_route())?
-        b.add(.Get, paths.callback, first + 1, hyper.worker_route())?
-        b.add(.Post, paths.logout, first + 2, hyper.worker_route())?
-        if config.form_post { b.add(.Post, paths.callback, first + 3, hyper.worker_route())? }
-        if config.backchannel_logout { b.add(.Post, paths.backchannel, first + 4, hyper.worker_route())? }
+        own.add(mut b)?
     }
 
     fn handle(mut c: hyper.Ctx) -> http.Response {
-        let route = c.route()
-        if route < first || route > first + 4 {
+        let .Some(at) = own.at(c) else {
             if config.keep_tokens || config.backchannel_logout {
                 follow(config, found, keys, mut c) catch { hyper.store.Unavailable { .. } => return hyper.store.down() }
             }
             return hyper.App.handle(mut c)
         }
-        if route == first + 2 { return sign_out(config, found, mut c) }
-        if route == first + 4 { return ended_by_provider(config, found, keys, c) }
+        if at == LOGOUT { return sign_out(config, found, mut c) }
+        if at == BACKCHANNEL { return ended_by_provider(config, found, keys, c) }
         try {
-            if route == first + 3 { return repost(paths, c)? }
+            if at == REPOST { return repost(paths, c)? }
             let m = discover(config, found)?
-            if route == first { return begin(config, m, c)? }
+            if at == LOGIN { return begin(config, m, c)? }
             sign_in(config, m, keys, mut c)?
         } catch { e => {
             note(config, e)

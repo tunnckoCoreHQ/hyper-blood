@@ -157,6 +157,7 @@ priv fn fits_key(who: hyper.Principal, proven: Option<str>) fails { Refused } {
 /// refuse it. When a plugin outside of this one found the caller already, the header is left alone.
 pub layer Guard(move config: Config): hyper.App needs { hyper.App, Tokens } fails { hyper.BadConfig } {
     let ready: Ready = prepared(config)?
+    let paths: hyper.OwnPaths = own_paths(ready)
 
     fn spec() -> hyper.Spec {
         let s = hyper.App.spec()
@@ -170,10 +171,10 @@ pub layer Guard(move config: Config): hyper.App needs { hyper.App, Tokens } fail
     }
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         hyper.App.routes(mut b)?
-        b.add(.Get, ready.path, metadata_route(), hyper.worker_route())?
+        paths.add(mut b)?
     }
     fn handle(mut c: hyper.Ctx) -> http.Response {
-        if c.route() == metadata_route() { return described(ready) }
+        if paths.at(c) is .Some(_) { return described(ready) }
         if c.principal is .None {
             if checked(c) is .Some(result) {
                 match result {
@@ -215,7 +216,7 @@ priv fn admit(token: str, proven: Option<str>) -> hyper.Principal needs { Tokens
 
 struct Ready { url: str, path: str, json: str }
 
-priv fn metadata_route() -> u32 { hyper.route_id("hyper.oauth.resource", 0) }
+priv fn own_paths(r: Ready) -> hyper.OwnPaths { hyper.OwnPaths.new("hyper.oauth.resource", [hyper.OwnPath { at: 0, method: .Get, path: r.path.clone() }]) }
 
 priv fn prepared(c: Config) -> Ready fails { hyper.BadConfig } {
     if !hyper.oauth.is_issuer(c.resource) { fail bad("the resource is an https address without a query") }

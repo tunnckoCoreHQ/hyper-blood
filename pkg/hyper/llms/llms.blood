@@ -133,8 +133,9 @@ priv fn put_fields(mut out: str, fields: Vec<hyper.Field>) {
     }
 }
 
-priv const OWNER: str = "hyper.llms.Serve"
-priv const FIRST_ID: u32 = hyper.route_id(OWNER, 0)
+priv fn own_paths(o: Options) -> hyper.OwnPaths {
+    hyper.OwnPaths.new("hyper.llms", [hyper.OwnPath { at: 0, method: .Get, path: o.path.clone() }, hyper.OwnPath { at: 1, method: .Get, path: o.full_path.clone() }])
+}
 priv const MARKDOWN: str = "text/markdown; charset=utf-8"
 
 priv fn index_of_app(options: Options) -> hyper.openapi.Fixed needs { hyper.App } { hyper.openapi.Fixed.new(index(hyper.App.spec(), options), MARKDOWN) }
@@ -145,18 +146,17 @@ priv fn full_of_app(options: Options) -> hyper.openapi.Fixed needs { hyper.App }
 pub layer Serve(options: Options): hyper.App needs { hyper.App } {
     let short: hyper.openapi.Fixed = index_of_app(options)
     let long: hyper.openapi.Fixed = full_of_app(options)
+    let paths: hyper.OwnPaths = own_paths(options)
 
-    fn spec() -> hyper.Spec { hyper.App.spec() }
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         hyper.App.routes(mut b)?
-        hyper.internal.register(mut b, "", OWNER, 0, .Get, options.path, false, 0)?
-        if !options.full_path.is_empty() { hyper.internal.register(mut b, "", OWNER, 1, .Get, options.full_path, false, 0)? }
+        paths.add(mut b)?
     }
     fn handle(mut c: hyper.Ctx) -> http.Response {
-        match hyper.internal.index_of(c, FIRST_ID, 2) {
-            0 => short.answer(c),
-            1 => long.answer(c),
-            _ => hyper.App.handle(mut c),
+        match paths.at(c) {
+            .None => hyper.App.handle(mut c),
+            .Some(at) => if at == 0 { short.answer(c) } else { long.answer(c) },
         }
     }
+    ..
 }

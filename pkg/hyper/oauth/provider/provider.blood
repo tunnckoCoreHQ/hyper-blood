@@ -109,10 +109,6 @@ priv fn is_resource(r: str) -> bool {
 
 // ── The routes ──────────────────────────────────────────────────────────────────────────────
 
-/// A second and a third route to one endpoint have ids of their own, `WAY` apart.
-const WAY: u32 = 64
-/// What `hyper.route_id` gives to one owner.
-const MAX_ROUTES: u32 = 4096
 const AUTHORIZE: u32 = 0
 const RESUME: u32 = 1
 const CONSENT: u32 = 2
@@ -130,43 +126,40 @@ const START_DEVICE: u32 = 13
 const DEVICE_PAGE: u32 = 14
 const ENTER_CODE: u32 = 15
 
-priv fn route(index: u32) -> u32 { hyper.route_id("hyper.oauth.provider", index) }
+priv fn own(at: u32, method: http.Method, path: str) -> hyper.OwnPath { hyper.OwnPath { at, method, path: path.clone(), max_body: 65536 } }
 
-priv fn add(mut b: http.RouterBuilder, method: http.Method, path: str, index: u32) fails { http.RouteConflict } {
-    b.add(method, path, route(index), hyper.worker_route(65536))?
-}
-
-priv fn add_routes(s: Site, mut b: http.RouterBuilder) fails { http.RouteConflict } {
-    add(mut b, .Get, s.path("authorize"), AUTHORIZE)?
-    add(mut b, .Post, s.path("authorize"), AUTHORIZE + WAY)?
-    add(mut b, .Get, s.path("resume"), RESUME)?
-    add(mut b, .Post, s.path("consent"), CONSENT)?
-    add(mut b, .Post, s.path("token"), TOKEN)?
-    add(mut b, .Get, s.path("userinfo"), USERINFO)?
-    add(mut b, .Post, s.path("userinfo"), USERINFO + WAY)?
-    add(mut b, .Get, s.path("jwks"), JWKS)?
-    add(mut b, .Post, s.path("revoke"), REVOKE)?
-    add(mut b, .Post, s.path("introspect"), INTROSPECT)?
-    add(mut b, .Post, s.path("push"), PUSH)?
-    if s.config.registration { add(mut b, .Post, s.path("register"), REGISTER)? }
-    add(mut b, .Get, s.path("sign-out"), SIGN_OUT)?
-    add(mut b, .Post, s.path("sign-out"), SIGN_OUT + WAY)?
-    add(mut b, .Post, s.path("sign-out/confirm"), CONFIRM)?
-    add(mut b, .Post, s.path("device/start"), START_DEVICE)?
-    add(mut b, .Get, s.path("device"), DEVICE_PAGE)?
-    add(mut b, .Post, s.path("device"), ENTER_CODE)?
-
-    // OpenID puts the name after the path of the issuer, and RFC 8414 puts it before.
+priv fn own_paths(s: Site) -> hyper.OwnPaths {
     let openid = "/.well-known/openid-configuration"
-    add(mut b, .Get, "${s.base}$openid", DISCOVERY)?
-    add(mut b, .Get, "/.well-known/oauth-authorization-server${s.base}", DISCOVERY + WAY)?
-    if !s.base.is_empty() { add(mut b, .Get, "$openid${s.base}", DISCOVERY + 2 * WAY)? }
-
+    hyper.OwnPaths.new("hyper.oauth.provider", [
+        own(AUTHORIZE, .Get, s.path("authorize")),
+        own(AUTHORIZE, .Post, s.path("authorize")),
+        own(RESUME, .Get, s.path("resume")),
+        own(CONSENT, .Post, s.path("consent")),
+        own(TOKEN, .Post, s.path("token")),
+        own(USERINFO, .Get, s.path("userinfo")),
+        own(USERINFO, .Post, s.path("userinfo")),
+        own(JWKS, .Get, s.path("jwks")),
+        own(REVOKE, .Post, s.path("revoke")),
+        own(INTROSPECT, .Post, s.path("introspect")),
+        own(PUSH, .Post, s.path("push")),
+        own(REGISTER, .Post, if s.config.registration { s.path("register") } else { "" }),
+        own(SIGN_OUT, .Get, s.path("sign-out")),
+        own(SIGN_OUT, .Post, s.path("sign-out")),
+        own(CONFIRM, .Post, s.path("sign-out/confirm")),
+        own(START_DEVICE, .Post, s.path("device/start")),
+        own(DEVICE_PAGE, .Get, s.path("device")),
+        own(ENTER_CODE, .Post, s.path("device")),
+        // OpenID puts the name after the path of the issuer, and RFC 8414 puts it before.
+        own(DISCOVERY, .Get, "${s.base}$openid"),
+        own(DISCOVERY, .Get, "/.well-known/oauth-authorization-server${s.base}"),
+        own(DISCOVERY, .Get, if !s.base.is_empty() { "$openid${s.base}" } else { "" }),
+    ])
 }
 
 /// The endpoints beside the ones of the app.
 pub layer Provider(move config: Config): hyper.App needs { hyper.App, Parts } fails { hyper.BadConfig } {
     let site: Site = open_site(config)?
+    let paths: hyper.OwnPaths = own_paths(site)
 
     fn spec() -> hyper.Spec {
         let s = hyper.App.spec()
@@ -176,13 +169,10 @@ pub layer Provider(move config: Config): hyper.App needs { hyper.App, Parts } fa
     }
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         hyper.App.routes(mut b)?
-        add_routes(site, mut b)?
+        paths.add(mut b)?
     }
     fn handle(mut c: hyper.Ctx) -> http.Response {
-        let first = route(0)
-        let id = c.route()
-        if id == http.NO_ROUTE || id < first || id - first >= MAX_ROUTES { return hyper.App.handle(mut c) }
-        answer(site, mut c, (id - first) % WAY)
+        match paths.at(c) { .Some(at) => answer(site, mut c, at), .None => hyper.App.handle(mut c) }
     }
     ..
 }
