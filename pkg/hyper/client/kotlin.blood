@@ -296,7 +296,7 @@ priv fn kt_body(p: Plan, mut c: Code, op: PlanOp, a: PlanArg) {
         "application/json" => c.line("call.body = json.encodeToString(${a.id}).toByteArray()"),
         "application/x-www-form-urlencoded" => {
             c.line("val form = mutableListOf<Pair<String, String>>()")
-            for f in p.fields_of(a.ty) { c.line("form.${if f.ty is .List { .. } { "putAll" } else { "put" }}(${dollar_lit(f.wire)}, ${a.id}.${f.id})") }
+            for f in p.form_args(a.ty) { c.line("form.${if f.ty is .List { .. } { "putAll" } else { "put" }}(${dollar_lit(f.wire)}, ${a.id}.${f.id})") }
             c.line("call.body = pairs(form).toByteArray()")
         },
         _ => c.line("call.body = ${a.id}"),
@@ -311,7 +311,7 @@ pub fn kotlin(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
         fields_taken: "hashCode toString equals copy", methods_taken: "core segment rest pairs text escape hashCode toString equals",
     })
     let c = Code {}
-    c.doc(std.text.join([x.clone() for x in [p.banner(), p.description.clone()] if !x.is_empty()], "\n\n"))
+    c.doc(p.head())
     c.line("package ${p.package}")
     c.line("")
     for used in ["java.net.URI", "java.net.URLEncoder", "java.net.http.HttpClient", "java.net.http.HttpRequest", "java.net.http.HttpResponse", "java.time.Duration", "java.util.Base64",
@@ -325,7 +325,7 @@ pub fn kotlin(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
     c.line("}")
     for f in p.failures {
         c.line("")
-        c.doc(std.text.join([x.clone() for x in ["`${f.code}`: ${f.message}", f.fix.clone()] if !x.is_empty()], " "))
+        c.doc(joined(["`${f.code}`: ${f.message}", f.fix.clone()], " "))
         c.line("public class ${f.id}(status: Int, code: String, message: String, fix: String?, issues: List<Issue>, body: String) :")
         c.line("    ApiException(status, code, message, fix, issues, body)")
     }

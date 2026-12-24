@@ -274,7 +274,7 @@ priv fn java_doc(mut c: Code, text: str) {
 priv fn java_record(p: Plan, mut c: Code, id: str, of: str, doc: str, fields: Vec<PlanField>, tag: str) {
     c.line("")
     let docs = ["@param ${f.id} ${f.doc.replace("\n", " ").replace("<", "&lt;").replace("&", "&amp;")}" for f in fields if !f.doc.is_empty()]
-    c.doc(std.text.join([x.clone() for x in [doc.replace("&", "&amp;").replace("<", "&lt;"), std.text.join(docs, "\n")] if !x.is_empty()], "\n\n").replace("\\u", "&#92;u"))
+    c.doc(joined([doc.replace("&", "&amp;").replace("<", "&lt;"), std.text.join(docs, "\n")], "\n\n").replace("\\u", "&#92;u"))
     let order: Vec<PlanField> = [f.clone() for f in fields if !f.optional]
     let need: u64 = order.len()
     for f in fields { if f.optional { order.push(f.clone()) } }
@@ -386,7 +386,7 @@ priv fn java_reader(mut c: Code, id: str, variants: Vec<PlanVariant>) {
 }
 
 priv fn java_options(p: Plan, mut c: Code, op: PlanOp) {
-    let may = [a.clone() for a in op.args if a.optional]
+    let may = optional(op.args)
     if may.len() > 0 {
         c.line("")
         c.line("/** What {@code ${op.id}} takes and can be left out. */")
@@ -406,8 +406,8 @@ priv fn java_options(p: Plan, mut c: Code, op: PlanOp) {
 
 /// `main` is the outer class: an operation such as `add` would hide its helper.
 priv fn java_method(p: Plan, mut c: Code, op: PlanOp, main: str) {
-    let may = [a.clone() for a in op.args if a.optional]
-    let need = [a.clone() for a in op.args if !a.optional]
+    let may = optional(op.args)
+    let need = needed(op.args)
     let result = if op.reply == "*/*" { "Response" } else { java_type(p, op.reply_ty, true) }
     let docs: Vec<str> = []
     for a in need { if !a.doc.is_empty() { docs.push("@param ${a.id} ${a.doc.replace("\n", " ").replace("&", "&amp;").replace("<", "&lt;")}") } }
@@ -461,7 +461,7 @@ priv fn java_body(p: Plan, mut c: Code, op: PlanOp, a: PlanArg, main: str) {
         "application/json" => c.line("call.json(${a.id}, new TypeReference<${java_type(p, a.ty, true)}>() {});"),
         "application/x-www-form-urlencoded" => {
             c.line("var form = new ArrayList<String[]>();")
-            for f in p.fields_of(a.ty) { c.line("$main.add(form, ${lit(f.wire)}, ${a.id}.${f.id}());") }
+            for f in p.form_args(a.ty) { c.line("$main.add(form, ${lit(f.wire)}, ${a.id}.${f.id}());") }
             c.line("call.body = $main.pairs(form).getBytes(StandardCharsets.UTF_8);")
         },
         _ => c.line("call.body = ${a.id};"),
@@ -489,7 +489,7 @@ pub fn java(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
         c.line("import $used;")
     }
     c.line("")
-    java_doc(mut c, std.text.join([x.clone() for x in [p.description.clone(), "Every operation of ${p.title}, grouped by API."] if !x.is_empty()], "\n\n"))
+    java_doc(mut c, joined([p.description.clone(), "Every operation of ${p.title}, grouped by API."], "\n\n"))
     c.open("public final class $main {")
     c.line("private final String baseUrl;")
     c.line("private final Supplier<Auth> auth;")
@@ -532,7 +532,7 @@ pub fn java(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
     for t in p.types { java_declare(p, mut c, t) }
     for f in p.failures {
         c.line("")
-        java_doc(mut c, std.text.join([x.clone() for x in ["${f.code}: ${f.message}", f.fix.clone()] if !x.is_empty()], " "))
+        java_doc(mut c, joined(["${f.code}: ${f.message}", f.fix.clone()], " "))
         c.open("public static final class ${f.id} extends ApiException {")
         c.line("private static final long serialVersionUID = 1L;")
         c.line("")

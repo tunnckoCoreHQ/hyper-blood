@@ -761,7 +761,7 @@ priv fn c_declare(p: Plan, mut c: Code, t: PlanType) {
             }
             c.close("} hyapi_${t.id}_kind;")
             c.line("")
-            c.doc(std.text.join([x.clone() for x in [t.doc.clone(), "`kind` says which member of `as` is set."] if !x.is_empty()], "\n"))
+            c.doc(joined([t.doc.clone(), "`kind` says which member of `as` is set."], "\n"))
             c.open("struct hyapi_${t.id} {")
             c.line("hyapi_${t.id}_kind kind;")
             if variants.any({ v => v.fields.len() > 0 }) {
@@ -1006,7 +1006,7 @@ priv fn c_body(p: Plan, mut c: Code, op: PlanOp, a: PlanArg, write: str) {
     match op.body {
         "application/json" => c.line("json_body(&c, $write);"),
         "application/x-www-form-urlencoded" => {
-            for f in p.fields_of(a.ty) {
+            for f in p.form_args(a.ty) {
                 c.line("${if f.optional { "if (${a.id}->${f.id}) " } else { "" }}add(&c, &c.form, ${lit(f.wire)}, write_${c_name(p, c_slot(p, f.ty, f.optional))}(c.doc, &${a.id}->${f.id}), ${if f.ty is .List { .. } { "true" } else { "false" }});")
             }
             c.line("form_body(&c);")
@@ -1066,7 +1066,7 @@ priv fn c_codes(p: Plan, mut h: Code) {
     h.open("typedef enum {")
     h.line("HYAPI_OK = 0,")
     for f in p.failures {
-        h.doc(std.text.join([x.clone() for x in [f.message.clone(), f.fix.clone()] if !x.is_empty()], " "))
+        h.doc(joined([f.message.clone(), f.fix.clone()], " "))
         h.line("HYAPI_ERROR_${std.text.ascii_upper_str(f.id)},")
     }
     for (name, doc) in [("UNKNOWN", "The server answered with a failure that the spec does not name."), ("TRANSPORT", "There is no answer."), ("ARGUMENT", "An argument can't be sent. Nothing left the client."), ("RESPONSE", "The answer is not what the spec says."), ("MEMORY", "There is no memory.")] {
@@ -1140,7 +1140,7 @@ priv fn c_prototype(p: Plan, mut h: Code, op: PlanOp) {
 
 priv fn c_header(p: Plan, kinds: Vec<hyper.Type>) -> Code {
     let h = Code {}
-    h.doc(std.text.join([x.clone() for x in [p.banner(), p.description.clone()] if !x.is_empty()], "\n\n"))
+    h.doc(p.head())
     h.line("#ifndef HYAPI_H")
     h.line("#define HYAPI_H")
     h.line("")

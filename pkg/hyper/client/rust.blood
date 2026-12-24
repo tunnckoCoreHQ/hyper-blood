@@ -394,8 +394,8 @@ priv fn rust_add(mut c: Code, to: str, wire: str, at: str, list: bool) {
 }
 
 priv fn rust_method(p: Plan, mut c: Code, op: PlanOp) {
-    let need = [a.clone() for a in op.args if !a.optional]
-    let may = [a.clone() for a in op.args if a.optional]
+    let need = needed(op.args)
+    let may = optional(op.args)
     rust_method_doc(mut c, op)
 
     let params: Vec<str> = ["&self"]
@@ -454,7 +454,7 @@ priv fn rust_body(p: Plan, mut c: Code, op: PlanOp, a: PlanArg) {
         "application/json" => c.line("call.body = serde_json::to_vec(${rust_ref(p, a)}).map_err(argument)?;"),
         "application/x-www-form-urlencoded" => {
             c.line("let mut form = Vec::new();")
-            for f in p.fields_of(a.ty) {
+            for f in p.form_args(a.ty) {
                 let many: bool = f.ty is .List { .. }
                 rust_add(mut c, "form", f.wire, if many && f.optional { "${a.id}.${f.id}.iter().flatten()" } else { "&${a.id}.${f.id}" }, many)
             }
@@ -472,7 +472,7 @@ pub fn rust(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
         args_taken: "call options item form text pairs escape argument add failure base64", failure: "", failures_apart: "Unknown",
     })
     let c = Code {}
-    c.lines("//! ", "//! ", std.text.join([x.clone() for x in [p.banner(), p.description.clone()] if !x.is_empty()], "\n\n"))
+    c.lines("//! ", "//! ", p.head())
     c.line("")
     c.line("use std::collections::BTreeMap;")
     c.line("use std::time::Duration;")
@@ -485,7 +485,7 @@ pub fn rust(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
     c.line("#[non_exhaustive]")
     c.open("pub enum Code {")
     for f in p.failures {
-        rust_doc(mut c, std.text.join([x.clone() for x in [f.message.clone(), f.fix.clone()] if !x.is_empty()], " "))
+        rust_doc(mut c, joined([f.message.clone(), f.fix.clone()], " "))
         c.line("${f.id},")
     }
     c.line("/// A code that the spec does not name.")

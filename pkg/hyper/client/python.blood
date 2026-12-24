@@ -426,7 +426,7 @@ priv fn py_method(p: Plan, mut c: Code, op: PlanOp, b: str) {
     }
     let args = [":param ${a.id}: ${a.doc.replace("\n", " ")}" for a in op.args if !a.doc.is_empty()]
     let fails = [":raises ${f.id}: ${f.message.replace("\n", " ")}" for f in op.failures]
-    py_doc(mut c, std.text.join([x.clone() for x in [op.doc.clone(), if op.deprecated { "Deprecated." } else { "" }, std.text.join(args, "\n"), std.text.join(fails, "\n")] if !x.is_empty()], "\n\n"))
+    py_doc(mut c, joined([op.doc.clone(), if op.deprecated { "Deprecated." } else { "" }, std.text.join(args, "\n"), std.text.join(fails, "\n")], "\n\n"))
 
     let path: Vec<str> = []
     for part in op.parts {
@@ -471,13 +471,13 @@ pub fn python(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
         reserved: PY_RESERVED, types_taken: PY_TYPES, args_taken: "float reply result",
     })
     let c = Code {}
-    py_doc(mut c, std.text.join([x.clone() for x in [p.banner(), p.description.clone()] if !x.is_empty()], "\n\n"))
+    py_doc(mut c, p.head())
     c.block(PY_HEAD)
     c.block(PY_RUNTIME)
     for f in p.failures {
         c.block("\n\n")
         c.open("class ${f.id}(ApiError):")
-        py_doc(mut c, std.text.join([x.clone() for x in ["``${f.code}``: ${f.message}", f.fix.clone()] if !x.is_empty()], " "))
+        py_doc(mut c, joined(["``${f.code}``: ${f.message}", f.fix.clone()], " "))
         c.depth -= 1
     }
     c.block("\n\n")

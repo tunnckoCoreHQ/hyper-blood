@@ -391,7 +391,7 @@ pub fn dart(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
         fields_taken: "hashCode toString runtimeType noSuchMethod v json", methods_taken: "hashCode toString runtimeType noSuchMethod",
     })
     let c = Code { unit: "  " }
-    dart_doc(mut c, std.text.join([x.clone() for x in [p.banner(), p.description.clone()] if !x.is_empty()], "\n\n"))
+    dart_doc(mut c, p.head())
     c.line("library;")
     c.line("")
     for used in ["dart:async", "dart:convert", "dart:typed_data"] { c.line("import '$used';") }
@@ -400,7 +400,7 @@ pub fn dart(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
     c.block(DART_RUNTIME)
     for f in p.failures {
         c.line("")
-        dart_doc(mut c, std.text.join([x.clone() for x in ["`${f.code}`: ${f.message}", f.fix.clone()] if !x.is_empty()], " "))
+        dart_doc(mut c, joined(["`${f.code}`: ${f.message}", f.fix.clone()], " "))
         c.open("class ${f.id} extends ApiException {")
         c.line("const ${f.id}(super.status, super.code, super.message, super.fix, super.issues, super.body);")
         c.close("}")

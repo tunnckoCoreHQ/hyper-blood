@@ -243,8 +243,8 @@ priv fn blood_add(mut c: Code, to: str, a: PlanArg, at: str) {
 }
 
 priv fn blood_method(p: Plan, mut c: Code, op: PlanOp) {
-    let need = [a.clone() for a in op.args if !a.optional]
-    let may = [a.clone() for a in op.args if a.optional]
+    let need = needed(op.args)
+    let may = optional(op.args)
     if may.len() > 0 {
         c.line("")
         c.line("/// What [[Client.${op.id}]] takes and can be left out.")
@@ -304,10 +304,7 @@ priv fn blood_body(p: Plan, mut c: Code, op: PlanOp, a: PlanArg) {
         "application/json" => c.line("call.body = std.bytes.of_str(std.json.encode(${a.id}))"),
         "application/x-www-form-urlencoded" => {
             c.line("let form: Vec<(str, str)> = []")
-            for f in p.fields_of(a.ty) {
-                let field = PlanArg { id: f.id.clone(), field: f.id.clone(), wire: f.wire.clone(), place: .Body, ty: f.ty.clone(), optional: f.optional, doc: "" }
-                blood_add(mut c, "form", field, "${a.id}.${f.id}")
-            }
+            for f in p.form_args(a.ty) { blood_add(mut c, "form", f, "${a.id}.${f.id}") }
             c.line("call.body = std.bytes.of_str(pairs(form))")
         },
         _ => c.line("call.body = ${a.id}.clone()"),
@@ -322,7 +319,7 @@ pub fn blood(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
         args_taken: "c call options form x add segment rest pairs send read read_text http std", failure: "", failures_apart: "Other Refused Request Unexpected", joined: true,
     })
     let c = Code {}
-    blood_doc(mut c, std.text.join([x.clone() for x in [p.banner(), p.description.clone()] if !x.is_empty()], "\n\n"))
+    blood_doc(mut c, p.head())
     c.line("namespace ${p.package}")
     c.line("")
     c.line("priv const DEFAULT_BASE_URL: str = ${blood_lit(p.base_url)}")

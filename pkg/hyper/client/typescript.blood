@@ -256,7 +256,7 @@ priv fn ts_declare(p: Plan, mut c: Code, t: PlanType) {
         },
         .Choice { values } => {
             let docs = [ "- `${v.wire}`: ${v.doc}" for v in values if !v.doc.is_empty()]
-            c.doc(std.text.join([x.clone() for x in [t.doc.clone(), std.text.join(docs, "\n")] if !x.is_empty()], "\n\n"))
+            c.doc(joined([t.doc.clone(), std.text.join(docs, "\n")], "\n\n"))
             c.line("export type ${t.id} = ${std.text.join([lit(v.wire) for v in values], " | ")}")
         },
         .Union { tag, variants } => {
@@ -329,7 +329,7 @@ priv fn ts_pairs(op: PlanOp, place: Place) -> str {
 priv fn ts_method(p: Plan, mut c: Code, op: PlanOp) {
     let required: bool = op.args.any { a => !a.optional }
     let fails = ["@throws {${f.id}} ${f.message}" for f in op.failures]
-    let doc = std.text.join([x.clone() for x in [op.doc.clone(), if op.deprecated { "@deprecated" } else { "" }, std.text.join(fails, "\n")] if !x.is_empty()], "\n\n")
+    let doc = joined([op.doc.clone(), if op.deprecated { "@deprecated" } else { "" }, std.text.join(fails, "\n")], "\n\n")
     let result = if op.reply == "*/*" { "Response" } else { ts_type(p, op.reply_ty) }
     c.line("")
     c.doc(doc)
@@ -392,14 +392,14 @@ pub fn typescript(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> 
     })
     let c = Code { unit: "  " }
     c.line("/* eslint-disable */")
-    c.doc(std.text.join([x.clone() for x in [p.banner(), p.description.clone()] if !x.is_empty()], "\n\n"))
+    c.doc(p.head())
     c.line("")
     c.line("const DEFAULT_BASE_URL = ${lit(p.base_url)}")
     for t in p.types { ts_declare(p, mut c, t) }
     c.block(TS_RUNTIME)
     for f in p.failures {
         c.line("")
-        c.doc(std.text.join([x.clone() for x in ["`${f.code}`: ${f.message}", f.fix.clone()] if !x.is_empty()], " "))
+        c.doc(joined(["`${f.code}`: ${f.message}", f.fix.clone()], " "))
         c.line("export class ${f.id} extends ApiError {}")
     }
     c.line("")

@@ -509,7 +509,7 @@ priv fn php_declare(p: Plan, mut c: Code, t: PlanType) {
         },
         .Union { tag, variants } => {
             c.line("")
-            c.doc(std.text.join([x.clone() for x in [t.doc.clone(), "One of ${std.text.join([v.type_id.clone() for v in variants], ", ")}."] if !x.is_empty()], "\n"))
+            c.doc(joined([t.doc.clone(), "One of ${std.text.join([v.type_id.clone() for v in variants], ", ")}."], "\n"))
             c.line("abstract readonly class ${t.id}")
             c.open("{")
             c.line("public static function read(mixed $$v): self")
@@ -599,7 +599,7 @@ pub fn php(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
     let c = Code {}
     c.line("<?php")
     c.line("")
-    c.doc(std.text.join([x.clone() for x in [p.banner(), p.description.clone()] if !x.is_empty()], "\n\n"))
+    c.doc(p.head())
     c.line("")
     c.line("declare(strict_types=1);")
     c.line("")
@@ -607,7 +607,7 @@ pub fn php(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
     c.block(PHP_RUNTIME)
     for f in p.failures {
         c.line("")
-        c.doc(std.text.join([x.clone() for x in ["`${f.code}`: ${f.message}", f.fix.clone()] if !x.is_empty()], " "))
+        c.doc(joined(["`${f.code}`: ${f.message}", f.fix.clone()], " "))
         c.line("final class ${f.id} extends ApiException")
         c.open("{")
         c.close("}")
