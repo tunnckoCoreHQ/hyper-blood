@@ -6,22 +6,39 @@
   outputs = { nixpkgs, ... }:
     let
       pkgs = nixpkgs.legacyPackages.x86_64-linux;
-      # workspace.blood has the version and the checksum. Its text goes on one line, because `.` does not match a newline.
+      # workspace.blood has the version, the checksum, and the commit. Its text goes on one line, because `.` does not match a newline.
       workspace = builtins.replaceStrings [ "\n" ] [ " " ] (builtins.readFile ./workspace.blood);
-      pin = builtins.match ".*// sha256: ([0-9a-f]+) +toolchain: \"([0-9.]+)\".*" workspace;
-      blood = pkgs.stdenv.mkDerivation rec {
+      pin = builtins.match ".*// sha256: ([0-9a-f]+) +// commit: ([0-9a-f]+) +toolchain: \"([0-9.]+)\".*" workspace;
+      # The way to seal the standard library again is from https://github.com/grisetio/blood-nix, see THIRD-PARTY-NOTICES.md.
+      blood = pkgs.stdenvNoCC.mkDerivation rec {
         pname = "blood";
-        version = builtins.elemAt pin 1;
+        version = builtins.elemAt pin 2;
         src = pkgs.fetchurl {
           url = "https://github.com/anomalyco/blood/releases/download/v${version}/blood-${version}-linux-x86_64.tar.gz";
           sha256 = builtins.elemAt pin 0;
         };
-        sourceRoot = ".";
-        # Blood refuses a std-store that another binary built, and patchelf makes it another binary.
-        # So the binary stays as released, and NixOS runs it through programs.nix-ld.
+        source = builtins.fetchGit {
+          url = "https://github.com/anomalyco/blood.git";
+          ref = "refs/tags/v${version}";
+          rev = builtins.elemAt pin 1;
+          shallow = true;
+        };
+        nativeBuildInputs = [ pkgs.autoPatchelfHook pkgs.clang pkgs.lld ];
+        dontUnpack = true;
         dontFixup = true;
-        # std-store has to stay beside the binary.
-        installPhase = "mkdir -p $out/bin && cp -r blood std-store share $out/bin/";
+        # Blood takes a std-store only from the binary that built it, and the patch makes it another
+        # binary. So the patched one builds its own from the source of the same release. It has to
+        # stay beside the binary.
+        installPhase = ''
+          mkdir -p $out/bin
+          tar -xzf $src -C $out/bin --no-same-owner --exclude=std-store --exclude=./std-store
+          chmod +w $out/bin/blood
+          autoPatchelf $out/bin/blood
+          cp -r --no-preserve=mode $source source
+          cd source
+          HOME=$NIX_BUILD_TOP BLOOD_CC=clang BLOOD_JOBS=4 BLOOD_TOOLCHAIN=local BLOOD_STD_STORE=0 BLOOD_OBJ_CACHE=0 \
+            $out/bin/blood build --std-store $out/bin/std-store
+        '';
       };
     in
     {

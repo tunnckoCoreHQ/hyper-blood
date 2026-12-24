@@ -1,0 +1,126 @@
+name: blood
+
+# Moves the repo to a new release of Blood, with nobody in between. See the page
+# lat.md/development.md.
+#
+#   find     the newest release. When the repo has it, only `report` still runs.
+#   verify   makes the move and runs what ci.yml runs. It is the only job that
+#            runs something from the new release, so it can only read.
+#   land     opens the pull request, turns on auto-merge, approves it, and waits
+#            until it is merged. It makes the move again itself, and takes only
+#            the two files from `verify` that need the new Blood.
+#   report   one issue about a move that failed, closed when a later run passes.
+#
+# It never makes a release of hyper-blood.
+
+on:
+  schedule:
+    - cron: "23 5,17 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: blood
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  find:
+    runs-on: depot-ubuntu-24.04
+    outputs:
+      version: ${{ steps.find.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(bash tools/move-blood.sh next)
+          echo "version=$version" | tee -a "$GITHUB_OUTPUT"
+
+  verify:
+    needs: find
+    if: needs.find.outputs.version != ''
+    runs-on: depot-ubuntu-24.04-8
+    timeout-minutes: 30
+    outputs:
+      lock: ${{ steps.files.outputs.lock }}
+      rsa: ${{ steps.files.outputs.rsa }}
+      failure: ${{ steps.failure.outputs.failure }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Pin the new release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.find.outputs.version }}
+        run: bash .depot/run.sh bash tools/move-blood.sh pin "$VERSION"
+      - uses: ./.depot/actions/setup
+        with:
+          lock: "true"
+      - uses: ./.depot/actions/check
+      - uses: ./.depot/actions/test
+      - id: files
+        run: |
+          echo "lock=$(gzip -c package.lock | base64 -w 0)" >> "$GITHUB_OUTPUT"
+          echo "rsa=$(gzip -c pkg/hyper/jose/rsa/taken.blood | base64 -w 0)" >> "$GITHUB_OUTPUT"
+      - id: failure
+        if: failure()
+        run: bash .depot/run.sh failure
+
+  land:
+    needs: [find, verify]
+    runs-on: depot-ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      checks: read
+      contents: write
+      pull-requests: write
+    outputs:
+      failure: ${{ steps.failure.outputs.failure }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Open or update the pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.find.outputs.version }}
+          LOCK: ${{ needs.verify.outputs.lock }}
+          RSA: ${{ needs.verify.outputs.rsa }}
+        run: bash .depot/run.sh bash .depot/blood.sh open
+      - name: Approve the pull request
+        id: approve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVER_TOKEN: ${{ secrets.OLSTENLARCK_HQ_PAT }}
+          PR: ${{ steps.pr.outputs.pr }}
+          COMMIT: ${{ steps.pr.outputs.commit }}
+        run: bash .depot/run.sh bash .depot/blood.sh approve
+      - name: Wait for the merge
+        if: steps.approve.outputs.approved == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ steps.pr.outputs.pr }}
+        run: bash .depot/run.sh bash .depot/land.sh wait "$PR"
+      - id: failure
+        if: failure()
+        run: bash .depot/run.sh failure
+
+  report:
+    needs: [find, verify, land]
+    if: ${{ !cancelled() && needs.find.result == 'success' }}
+    runs-on: depot-ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.find.outputs.version }}
+          VERIFY: ${{ needs.verify.result }}
+          LAND: ${{ needs.land.result }}
+          FAILURE: ${{ needs.verify.outputs.failure || needs.land.outputs.failure }}
+        run: bash .depot/blood.sh report

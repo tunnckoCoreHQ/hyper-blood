@@ -1,0 +1,17 @@
+name: Check
+description: Types, lints, the knowledge base, and the examples of the docs. Needs the action setup first.
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: bash .depot/run.sh blood check
+    - shell: bash
+      run: bash .depot/run.sh blood lint
+    - uses: ./.depot/actions/setup-site
+    - name: Check the knowledge base
+      shell: bash
+      run: bash .depot/run.sh pnpm --dir site lat
+    - name: Compile the examples of the docs
+      shell: bash
+      run: bash .depot/run.sh node tools/check-docs/check.mjs
