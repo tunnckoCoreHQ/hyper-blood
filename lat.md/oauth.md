@@ -57,7 +57,7 @@ The plugin [[pkg/hyper/oauth/client/login.blood]] starts a session of `hyper.ses
 
 ### One refresh
 
-A provider that rotates refresh tokens takes a second use for theft and ends the grant. The first request marks the hash of the token in the store, and the others wait for the result.
+A provider that rotates refresh tokens takes a second use for theft and ends the grant. The first request takes [[store#The lock|the lock]] of the hash of the token, and the others wait for the result.
 
 The result stays there for ten minutes. A request whose session was not written, because the operation failed with `500`, finds it and does not send the old token again.
 

@@ -93,24 +93,19 @@ pub fn Plan.next(p: Plan, after_ns: i64) -> Option<i64> {
     }
 }
 
+priv fn left_out(p: Plan, why: str) -> Outcome needs { std.Log } {
+    std.Log.error("a job did not run", [std.log.Field.Str("job", p.name), std.log.Field.Str("reason", why)])
+    .NoStore
+}
+
 /// Runs the job now, unless it runs already.
 pub fn trigger(p: Plan) -> Outcome needs { Jobs, hyper.store.Store, std.sys.Random, std.Log } {
-    let lock = hyper.store.key("cron", ["run", p.name.clone()])
-    let held = try {
-        let mine = std.enc.hex_str(std.sys.Random.bytes(16)?)
-        if !hyper.store.Store.add(lock, mine, p.hold_ms)? { return .Busy }
-        mine
-    } catch {
-        hyper.store.Unavailable { why } => {
-            std.Log.error("a job did not run", [std.log.Field.Str("job", p.name), std.log.Field.Str("reason", why)])
-            return .NoStore
-        },
-        std.os.Errno { .. } => return .NoStore,
+    let held = hyper.store.lock(hyper.store.key("cron", ["run", p.name.clone()]), p.hold_ms) catch {
+        hyper.store.Unavailable { why } => return left_out(p, why),
+        hyper.store.Taken { .. } => return .Busy,
     }
-
     let done = try Jobs.run(p.name)
-    // Only the lock of this run. After `max_run` it can be the one of the next run.
-    let _ = (try hyper.store.Store.swap(lock, .Some(held), "", 1)).ok()
+    held.release()
     match done {
         .Ok(_) => .Ran,
         .Err(e) => {
@@ -123,12 +118,7 @@ pub fn trigger(p: Plan) -> Outcome needs { Jobs, hyper.store.Store, std.sys.Rand
 /// Runs the tick `at_ns` of the job, when no other process has it.
 pub fn tick(p: Plan, at_ns: i64) -> Outcome needs { Jobs, hyper.store.Store, std.sys.Random, std.Log } {
     let claim = hyper.store.key("cron", ["tick", p.name.clone(), "$at_ns"])
-    let mine = try { hyper.store.Store.add(claim, "1", CLAIM_MS)? } catch {
-        hyper.store.Unavailable { why } => {
-            std.Log.error("a job did not run", [std.log.Field.Str("job", p.name), std.log.Field.Str("reason", why)])
-            return .NoStore
-        },
-    }
+    let mine = try { hyper.store.Store.add(claim, "1", CLAIM_MS)? } catch { hyper.store.Unavailable { why } => return left_out(p, why) }
     if mine { trigger(p) } else { .Elsewhere }
 }
 

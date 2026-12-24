@@ -144,6 +144,19 @@ priv fn keep(c: hyper.Ctx, rule: Rule, f: Found, r: http.Response, from: u64, at
     hyper.store.Store.set(key, std.json.encode(Entry { at, tags: f.tags.clone(), answer: .Some(hyper.store.Answer.of(c, r, from)) }), ttl)?
 }
 
+/// Runs the operation, and keeps its answer when it may.
+priv fn make(mut c: hyper.Ctx, rule: Rule, found: Found, now: u64, max_bytes: u64) -> http.Response needs { hyper.App, hyper.store.Store } {
+    let before = c.reply_headers.len()
+    let stranger = c.principal is .None
+    let answer = hyper.App.handle(mut c)
+    // An auth plugin on the inside: the key did not hold who calls.
+    let named_inside = stranger && c.principal is .Some(_)
+    if named_inside || !may_keep(c, answer, before, max_bytes) { return answer }
+
+    let _ = (try keep(c, rule, found, answer, before, now)).ok()
+    if c.reply_header(answer, "Cache-Control").is_some() { answer.with_header("X-Cache", "miss") } else { marked(move answer, rule, "miss", 0) }
+}
+
 /// Keeps the answers of an operation with `@hyper.meta(cache: "60s")`, apart for each caller and URL. `cache_stale: "5m"` also gives an old answer while one request makes a new one, and `cache_tags: "books"` names what [[purge]] drops.
 ///
 /// In `provide` it comes before the auth plugin, which then runs first. When the store is down, every request runs its operation.
@@ -163,29 +176,20 @@ pub layer Plugin(move config: Config): hyper.App needs { hyper.App, hyper.store.
             .Some(x) => match x.answer { .Some(a) => .Some((a.response(), now.saturating_sub(x.at))), .None => .None },
             .None => .None,
         }
-        let lock = "${found.key}:refresh"
-        if old is .Some(o) {
-            if o.1 < rule.fresh_ms { return marked(o.0.clone(), rule, "hit", o.1) }
-            // One request makes the new answer. The others do not wait for it.
-            let mine = hyper.store.Store.add(lock, "1", rules.refresh_ms) ?? false
-            if !mine { return marked(o.0.clone(), rule, "stale", o.1) }
-        }
+        let .Some((kept, age)) = old else { return make(mut c, rule, found, now, config.max_bytes) }
+        if age < rule.fresh_ms { return marked(kept, rule, "hit", age) }
 
+        // One request makes the new answer. The others do not wait for it.
+        let held = hyper.store.lock("${found.key}:refresh", rules.refresh_ms) catch { hyper.store.Taken { .. } | hyper.store.Unavailable { .. } => return marked(kept, rule, "stale", age) }
         let before = c.reply_headers.len()
-        let stranger = c.principal is .None
-        let answer = hyper.App.handle(mut c)
-        if old is .Some(o) && answer.status >= 500 {
-            // The lock stays, so the next try comes after `refresh`.
+        let answer = make(mut c, rule, found, now, config.max_bytes)
+        if answer.status >= 500 {
+            // The next try comes after `refresh`.
+            held.leave()
             c.reply_headers.truncate(before)
-            return marked(o.0.clone(), rule, "stale", o.1)
+            return marked(kept, rule, "stale", age)
         }
-        // An auth plugin on the inside: the key did not hold who calls.
-        let named_inside = stranger && c.principal is .Some(_)
-        if !named_inside && may_keep(c, answer, before, config.max_bytes) {
-            let _ = (try keep(c, rule, found, answer, before, now)).ok()
-            answer = if c.reply_header(answer, "Cache-Control").is_some() { answer.with_header("X-Cache", "miss") } else { marked(move answer, rule, "miss", 0) }
-        }
-        if old is .Some(_) { let _ = (try hyper.store.Store.delete(lock)).ok() }
+        held.release()
         answer
     }
     ..

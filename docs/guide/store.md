@@ -66,6 +66,33 @@ Stop the server and start it again, and the book is still there.
 
 The store finds an entry by its key only. For a search or a sort, use a database such as Blood's `bsqlite` in your layer.
 
+## Work that runs once
+
+A user clicks twice, or two processes start the same report. `hyper.store.lock(key, hold_ms)` gives the lock to one of them:
+
+```rust
+pub layer ReportsInStore: Reports needs { hyper.store.Store, std.sys.Random } {
+    fn report(day: str) -> str fails { hyper.store.Unavailable } {
+        let held = hyper.store.lock("report:$day", 300_000) catch {
+            hyper.store.Unavailable { why } => fail hyper.store.Unavailable { why: why.clone() },
+            hyper.store.Taken { kept, .. } => return kept ?? "Another request makes the report.",
+        }
+        let made = "The report of $day"
+        held.finish(made, 86_400_000)
+        made
+    }
+}
+```
+
+- `Taken` says that another run has the lock. Its `kept` is what that run left, or `.None` while it still runs.
+- End the lock in one of three ways. The compiler refuses a path that forgets it.
+  - `finish(text, keep_ms)` leaves a result for the others.
+  - `release()` lets the next run start at once, for work that failed.
+  - `leave()` keeps the lock until its time is over.
+- Set `hold_ms` longer than the slowest run. A run that takes longer, or whose process dies, loses the lock, and then the next one starts.
+- The end of a lock never fails. When the store dies while the work runs, the lock stays until its time is over.
+- A third argument is a note for the others, such as a hash of what the run works on. They find it in `Taken.note`.
+
 ## When the store is down
 
 Each operation can fail with `hyper.store.Unavailable`. It is a failure, so an operation that names it in `fails` answers `503` with the code `store_unavailable`. The reason in `why` is for your log, and the caller never sees it.

@@ -257,17 +257,8 @@ test "the provider ends a session with a logout token, and with nothing else" {
     }
 }
 
-/// A store that loses the first write of the end of a session.
-layer Stumbles: hyper.store.Store needs { hyper.store.Store } {
-    fn set(key: str, value: str, ttl_ms: u64) fails { hyper.store.Unavailable } {
-        if key.starts_with("oauth-ended:") && hyper.store.Store.add("stumbled", "1", 0)? { fail hyper.store.Unavailable { why: "down" } }
-        hyper.store.Store.set(key, value, ttl_ms)?
-    }
-    ..
-}
-
 test "a logout token works again when the store failed the first time" {
-    provide { World, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), Stumbles, SiteLive, Site.App, Accounts.Direct, Login(Client { backchannel_logout: true, ..idp() }), hyper.session.Sessions(.{}) } {
+    provide { World, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), hyper.testing.StoreSwitch, SiteLive, Site.App, Accounts.Direct, Login(Client { backchannel_logout: true, ..idp() }), hyper.session.Sessions(.{}) } {
         let s = new_key()?
         defer hyper.jose.Signer.wipe(move s)
         let f = start()?
@@ -275,7 +266,10 @@ test "a logout token works again when the store failed the first time" {
         let session = cookie_of(back(f))
         let body = "logout_token=${logout_token(s, "1")?}"
         let form = "Content-Type: application/x-www-form-urlencoded\r\n"
-        assert hyper.call(.Post, "/auth/idp/backchannel", form, body).status == 503 && me(session).status == 200
+        hyper.testing.store_down("oauth-ended:")?
+        assert hyper.call(.Post, "/auth/idp/backchannel", form, body).status == 503
+        hyper.testing.store_up()?
+        assert me(session).status == 200
         assert hyper.call(.Post, "/auth/idp/backchannel", form, body).status == 204 && me(session).status == 401
         assert hyper.call(.Post, "/auth/idp/backchannel", form, body).status == 400
     }

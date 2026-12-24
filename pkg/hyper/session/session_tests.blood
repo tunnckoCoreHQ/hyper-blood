@@ -396,7 +396,8 @@ test "a form sends the token as a field" {
 }
 
 test "without a store there is no session, and nobody gets in" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, Broken, SiteLive, Site.App, Sessions(Config {}) } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), hyper.testing.StoreSwitch, SiteLive, Site.App, Sessions(Config {}) } {
+        hyper.testing.store_down()?
         let jar = Jar { session: std.text.repeat("A", 43) }
         let refused = send(mut jar, .Get, "/me")
         assert refused.status == 503 && refused.header("Retry-After") == .Some("1")
@@ -405,16 +406,6 @@ test "without a store there is no session, and nobody gets in" {
         let r = send(mut visitor, .Post, "/login", "{\"name\":\"ada\"}")
         assert r.status == 503 && cookies(r).is_empty() && r.header("Retry-After") == .Some("1")
     }
-}
-
-layer Broken: hyper.store.Store {
-    fn get(_key: str) -> Option<str> fails { hyper.store.Unavailable } { fail hyper.store.Unavailable { why: "down" } }
-    fn set(_key: str, _value: str, _ttl_ms: u64) fails { hyper.store.Unavailable } { fail hyper.store.Unavailable { why: "down" } }
-    fn add(_key: str, _value: str, _ttl_ms: u64) -> bool fails { hyper.store.Unavailable } { fail hyper.store.Unavailable { why: "down" } }
-    fn swap(_key: str, _old: Option<str>, _new: str, _ttl_ms: u64) -> bool fails { hyper.store.Unavailable } { fail hyper.store.Unavailable { why: "down" } }
-    fn incr(_key: str, _by: u64, _ttl_ms: u64) -> (u64, u64) fails { hyper.store.Unavailable } { fail hyper.store.Unavailable { why: "down" } }
-    fn meter(_key: str, _limit: u64, _window_ms: u64) -> hyper.store.Metered fails { hyper.store.Unavailable } { fail hyper.store.Unavailable { why: "down" } }
-    fn delete(_key: str) -> bool fails { hyper.store.Unavailable } { fail hyper.store.Unavailable { why: "down" } }
 }
 
 test "a config that cannot work is refused at boot" {

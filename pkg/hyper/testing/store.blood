@@ -1,0 +1,31 @@
+/// A store that a test turns off and on, to see what an app does without it.
+namespace hyper.testing
+
+priv const DOWN: str = "hyper.testing.down"
+
+priv fn answers(key: str) needs { hyper.store.Store } fails { hyper.store.Unavailable } {
+    if hyper.store.Store.get(DOWN)? is .Some(keys) && key.starts_with(keys) { fail hyper.store.Unavailable { why: "down" } }
+}
+
+/// Goes right after a store in `provide`. The store works until [[store_down]].
+pub layer StoreSwitch: hyper.store.Store needs { hyper.store.Store } {
+    fn get(key: str) -> Option<str> fails { hyper.store.Unavailable } { answers(key)?; hyper.store.Store.get(key)? }
+    fn set(key: str, value: str, ttl_ms: u64) fails { hyper.store.Unavailable } {
+        if key != DOWN { answers(key)? }
+        hyper.store.Store.set(key, value, ttl_ms)?
+    }
+    fn add(key: str, value: str, ttl_ms: u64) -> bool fails { hyper.store.Unavailable } { answers(key)?; hyper.store.Store.add(key, value, ttl_ms)? }
+    fn swap(key: str, old: Option<str>, new: str, ttl_ms: u64) -> bool fails { hyper.store.Unavailable } { answers(key)?; hyper.store.Store.swap(key, old, new, ttl_ms)? }
+    fn incr(key: str, by: u64, ttl_ms: u64) -> (u64, u64) fails { hyper.store.Unavailable } { answers(key)?; hyper.store.Store.incr(key, by, ttl_ms)? }
+    fn meter(key: str, limit: u64, window_ms: u64) -> hyper.store.Metered fails { hyper.store.Unavailable } { answers(key)?; hyper.store.Store.meter(key, limit, window_ms)? }
+    fn delete(key: str) -> bool fails { hyper.store.Unavailable } {
+        if key != DOWN { answers(key)? }
+        hyper.store.Store.delete(key)?
+    }
+    ..
+}
+
+/// From now on every call for a key that starts with `keys` fails, and so every call without it. An operation can call it, for a store that dies while the operation runs.
+pub fn store_down(keys: str = "") needs { hyper.store.Store } fails { hyper.store.Unavailable } { hyper.store.Store.set(DOWN, keys, 0)? }
+
+pub fn store_up() needs { hyper.store.Store } fails { hyper.store.Unavailable } { let _ = hyper.store.Store.delete(DOWN)? }

@@ -4,9 +4,21 @@ One service holds what plugins keep between requests. It is in [[pkg/hyper/store
 
 ## Why these operations
 
-A plugin that reads and then writes loses updates when two requests run at the same time. So the store has `add`, `swap` and `incr`, which each layer does in one step, and no plugin needs a lock of its own.
+A plugin that reads and then writes loses updates when two requests run at the same time. So the store has `add`, `swap` and `incr`, which each layer does in one step.
 
 The error has one type. A plugin has one decision to make, open or closed, and the reason does not change it.
+
+## The lock
+
+Work that must not run twice at the same time takes a lock of [[pkg/hyper/store/lock.blood]]. The idempotency, the webhooks, cron, the refresh of a token and the refresh of the cache use it.
+
+- The lock is a linear value, so the compiler finds the path that forgets to end it. A closure around the work was the other design. It cannot answer from inside, and cron and the cache keep no result.
+- The end of a lock has no error. The work ran, so its answer counts more than a failed write: a webhook that answered `503` then ran twice.
+- An entry holds a random run id, so a run that took too long never ends the lock of the next one.
+- A released lock is an empty entry for a millisecond, because a store has no "delete when it is still this". Every run reads it as free.
+- An entry that is no lock is `Unavailable`. So the entries of an older format refuse, and a payment does not run again after an update.
+
+The circuit breaker does not use it. Its trial is one of four entries that `trip` and `reset` clear together, and with a dead store it lets the call run, where a lock refuses.
 
 ## The memory layer
 
@@ -50,7 +62,7 @@ The rate limit and the idempotency each decide what a dead store means. Both clo
 Every plugin that closes answers with `hyper.store.down()`, so a caller learns in one way that it can try again.
 
 - [[pkg/hyper/rate_limit/rate_limit.blood]] fills a bucket with one `meter`, or counts in a fixed window with one `incr`. The bucket is the default, because it has no burst at the end of a window for the same cost.
-- [[pkg/hyper/idempotency/idempotency.blood]] keeps the lock and the answer in one entry, and `swap` turns the first into the second. With two entries, a retry could arrive between them.
+- [[pkg/hyper/idempotency/idempotency.blood]] gives the lock a hash of the request as its note, so the same key with another body is refused also while the first request runs.
 - An auth plugin on the inside names the caller too late for the key. The idempotency plugin sees that and keeps nothing, so no caller gets the answer of another.
 - [[pkg/hyper/cache/cache.blood]] and [[pkg/hyper/circuit/circuit.blood]] open when the store is down, because they save work and guard nothing.
 
@@ -58,7 +70,7 @@ Every plugin that closes answers with `hyper.store.down()`, so a caller learns i
 
 Hyper refreshes an old answer after it has answered. The server of `pkg/http` has no work after an answer, so the request that finds the old answer makes the new one and waits.
 
-A lock in the store picks that request. After a failure the lock stays, so the next try comes only when it ends.
+The lock picks that request. After a failure it stays, so the next try comes only when its time is over.
 
 ### Purge changes a version
 
@@ -76,4 +88,4 @@ Each plugin that would then count or remember wrongly notes its name in `Spec.ow
 
 Each process computes the same ticks, and [[pkg/hyper_cron/cron.blood]] claims a tick with `add` on its time. So no process is the leader, and a process that dies takes no job with it.
 
-A second entry says that a run goes on, because a run can be longer than the time between two ticks. Without the store no job runs: a job that is left out has a next tick, and a job that ran everywhere cannot be taken back.
+The lock says that a run goes on, because a run can be longer than the time between two ticks. Without the store no job runs: a job that is left out has a next tick, and a job that ran everywhere cannot be taken back.

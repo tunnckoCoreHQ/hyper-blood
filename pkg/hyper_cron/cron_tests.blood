@@ -16,16 +16,6 @@ layer Work: Jobs needs { Runs, std.sys.Clock } {
     }
 }
 
-layer Down: hyper.store.Store {
-    fn get(key: str) -> Option<str> fails { hyper.store.Unavailable } { fail hyper.store.Unavailable { why: "down" } }
-    fn set(key: str, value: str, ttl_ms: u64) fails { hyper.store.Unavailable } { fail hyper.store.Unavailable { why: "down" } }
-    fn add(key: str, value: str, ttl_ms: u64) -> bool fails { hyper.store.Unavailable } { fail hyper.store.Unavailable { why: "down" } }
-    fn swap(key: str, old: Option<str>, new: str, ttl_ms: u64) -> bool fails { hyper.store.Unavailable } { fail hyper.store.Unavailable { why: "down" } }
-    fn incr(key: str, by: u64, ttl_ms: u64) -> (u64, u64) fails { hyper.store.Unavailable } { fail hyper.store.Unavailable { why: "down" } }
-    fn meter(key: str, limit: u64, window_ms: u64) -> hyper.store.Metered fails { hyper.store.Unavailable } { fail hyper.store.Unavailable { why: "down" } }
-    fn delete(key: str) -> bool fails { hyper.store.Unavailable } { fail hyper.store.Unavailable { why: "down" } }
-}
-
 const S: i64 = 1_000_000_000
 
 fn one(schedule: str) -> Plan needs { std.sys.Fs } fails { hyper.BadConfig } { plans([Job { name: "j", schedule: schedule.clone() }])?[0].clone() }
@@ -55,22 +45,22 @@ test "a tick runs once, a run never overlaps, and a failure frees the job" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Fs.Empty, std.Log.Null, hyper.store.Memory(100000), RunsLive, Work } {
         let p = one("@daily")?
         assert tick(p, 1) is .Ran && tick(p, 1) is .Elsewhere
-        std.sys.Clock.TestControl.advance(std.time.millis(5))
         assert tick(p, 2) is .Ran
-        std.sys.Clock.TestControl.advance(std.time.millis(5))
         assert trigger(p) is .Ran
-        std.sys.Clock.TestControl.advance(std.time.millis(5))
-        hyper.store.Store.set(hyper.store.key("cron", ["run", "j"]), "other", 60000)?
+        // A run of another process.
+        let other = hyper.store.lock(hyper.store.key("cron", ["run", "j"]), 60000)?
         assert trigger(p) is .Busy
+        other.release()
+        assert trigger(p) is .Ran
         let bad = plans([Job { name: "bad", schedule: "@daily" }])?[0].clone()
         assert trigger(bad) is .Broke
-        std.sys.Clock.TestControl.advance(std.time.millis(5))
-        assert trigger(bad) is .Broke && Runs.seen() == ["j", "j", "j", "bad", "bad"]
+        assert trigger(bad) is .Broke && Runs.seen() == ["j", "j", "j", "j", "bad", "bad"]
     }
 }
 
 test "without the store no job runs" {
-    provide { Down, std.sys.Random.Live, std.sys.Fs.Empty, std.Log.Null, std.sys.Clock.Live, RunsLive, Work } {
+    provide { std.sys.Random.Live, std.sys.Fs.Empty, std.Log.Null, std.sys.Clock.Live, hyper.store.Memory(100000), hyper.testing.StoreSwitch, RunsLive, Work } {
+        hyper.testing.store_down()?
         assert tick(one("@daily")?, 1) is .NoStore && trigger(one("@daily")?) is .NoStore && Runs.seen().is_empty()
     }
 }
