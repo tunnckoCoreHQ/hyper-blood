@@ -11,6 +11,7 @@ name: ci
 # The branch rules require check and test. The queue tests the commit that
 # lands, so no check runs again on master. The workflow preview.yml waits for
 # these jobs, then deploys the preview of a pull request that changes the site.
+# The steps are in the actions check and test, because blood.yml runs them too.
 
 on:
   pull_request:
@@ -61,14 +62,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.depot/actions/setup
-      - run: blood check
-      - run: blood lint
-      - uses: ./.depot/actions/setup-site
-      - name: Check the knowledge base
-        working-directory: site
-        run: pnpm lat
-      - name: Compile the examples of the docs
-        run: node tools/check-docs/check.mjs
+      - uses: ./.depot/actions/check
 
   test:
     needs: scope
@@ -77,11 +71,4 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.depot/actions/setup
-      - name: Start Redis
-        run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq redis-server > /dev/null
-          redis-server --port 6399 --save "" --daemonize yes
-          timeout 10 sh -c "until redis-cli -p 6399 ping; do sleep 0.2; done"
-      - run: blood test
-        env:
-          HYPER_REDIS_URL: redis://127.0.0.1:6399/9
+      - uses: ./.depot/actions/test

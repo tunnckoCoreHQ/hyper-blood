@@ -26,17 +26,47 @@ The file [[workspace.blood]] is the only place that decides the version. The fla
 
 The README and the install page name the version as text, and the check of the docs fails when one of them names another. The benchmarks keep the version that they were measured with.
 
-A move also runs `blood pkg lock`, because the packages of Blood come from the tag of its release, and `take.ts` of [[jose]], which copies RSA code from them.
+### The move to a new release
+
+The script [[tools/move-blood.sh]] makes a move, for a person and for CI. It writes the pin, then the lock of the packages, because the packages of Blood come from the tag of its release. Then `take.ts` of [[jose]] copies the RSA code again.
+
+A person runs it in two steps, because the second one needs the new Blood:
+
+```sh
+tools/move-blood.sh pin
+nix develop -c tools/move-blood.sh lock
+```
+
+It removes the sentence of the install page about an older version, because nobody tried that version with the new pin.
+
+### The workflow that keeps up
+
+[[.depot/workflows/blood.yml]] looks for a new release every 12 hours. A move that passes every check of `ci` merges by itself, and makes no release of hyper-blood.
+
+The checks run code of the new release, so their job can only read. Another job opens the pull request from the branch `blood/update`. It makes the pin itself, and takes only `package.lock` and the copied RSA code from the checks. The next run writes that branch again, so nobody pushes to it.
+
+That job then approves the pull request as `olstenlarck` with [[development#Merging#The approval of the release PR|the secret of the release PR]]. It does so only for the commit that it made, and only when no other file changed. Without the secret, the pull request waits with auto-merge on, and the run warns.
+
+The job then waits for the merge, because nobody else looks at a pull request that a check or the queue refused.
+
+A move that fails opens one issue with the failed step and its first errors. Every run updates it, and a run that passes closes it. The workflow writes nothing to the tracker of Blood, because it cannot tell a bug from a wanted change.
+
+### Blood on NixOS
+
+NixOS cannot run the released binary, and a patched one refuses the released standard library. So the flake patches the binary and lets it build that library from the source of the same release.
+
+It takes about a minute for each version, and Nix keeps the result for every checkout. CI uses the released binary as it is.
 
 ## Workflows
 
-Four workflows run on Depot CI. Each lists only its own jobs, and a check is named `<workflow> / <job>`.
+Five workflows run on Depot CI. Each lists only its own jobs, and a check is named `<workflow> / <job>`.
 
 | Workflow | On | Does |
 | --- | --- | --- |
 | [[.depot/workflows/ci.yml]] | A pull request and the queue | The checks |
 | [[.depot/workflows/preview.yml]] | A pull request | Deploys the preview, updates it on each push, and deletes it on close |
 | [[.depot/workflows/release.yml]] | A push to `master` | Ships the nightly or prod |
+| [[.depot/workflows/blood.yml]] | Every 12 hours, and by hand | Moves the repo to a new release of Blood |
 | [[.depot/workflows/hold.yml]] | A pull request and the queue | Holds a pull request with the label "do not merge" |
 
 A new name of a workflow or a job changes the name of its check, and the branch rules require some of them by name. The required checks are:
@@ -67,9 +97,9 @@ A new job of the checks copies the `needs` and the `if` of `check`, and its name
 
 ### The approval of the release PR
 
-The Depot CI secret `OLSTENLARCK_HQ_PAT` is a GitHub token of `olstenlarck`, the other account of the org. The release job approves the release PR with it, because the branch rules want an approval.
+The Depot CI secret `OLSTENLARCK_HQ_PAT` is a GitHub token of `olstenlarck`, the other account of the org. The release job approves the release PR with it, and the workflow `blood` its own pull request, because the branch rules want an approval.
 
-Without the secret, the job skips the approval with a warning. This command asks for the value. Only the branch `master` gets it:
+Without the secret, both skip the approval with a warning. This command asks for the value. Only the branch `master` gets it:
 
 ```sh
 depot ci secrets set OLSTENLARCK_HQ_PAT hyper-blood --repo tunnckoCoreHQ/hyper-blood --branch master

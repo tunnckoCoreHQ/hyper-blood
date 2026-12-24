@@ -1,0 +1,16 @@
+name: Test
+description: Every test, with a Redis server. Needs the action setup first.
+
+runs:
+  using: composite
+  steps:
+    - name: Start Redis
+      shell: bash
+      run: |
+        sudo apt-get update -qq && sudo apt-get install -y -qq redis-server > /dev/null
+        redis-server --port 6399 --save "" --daemonize yes
+        timeout 10 sh -c "until redis-cli -p 6399 ping; do sleep 0.2; done"
+    - shell: bash
+      env:
+        HYPER_REDIS_URL: redis://127.0.0.1:6399/9
+      run: bash .depot/run.sh blood test
