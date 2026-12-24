@@ -40,12 +40,12 @@ test "the agent changes a draft, and only the person merges it" {
         merge_as(PERSON, 2).expect_problem(409, "draft_changed")
         merge_as(PERSON, 3).expect_status(200)
         hyper.testing.get("/books").send().expect_text(r#"[{"id":1,"title":"Dune","read":true},{"id":2,"title":"Emma","read":false}]"#)
-        hyper.testing.get("/draft").send().expect_json(r#"{"changes":[]}"#)
+        assert hyper.testing.get("/draft").send().json<Diff>()?.changes.is_empty()
 
         let _ = tool("books_remove", r#"{"id":1}"#)
         hyper.testing.get("/draft").send().expect_json(r#"{"changes":[{"id":1,"before":{"title":"Dune"}}]}"#)
         let _ = tool("books_discard", "{}")
-        hyper.testing.get("/draft").send().expect_json(r#"{"changes":[]}"#)
+        assert hyper.testing.get("/draft").send().json<Diff>()?.changes.is_empty()
     }
 }
 
@@ -56,7 +56,7 @@ test "merge is no tool, and every tool that changes something needs a caller" {
 }
 
 test "the API keeps its spec" (seed: u64) {
-    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1024 * 1024), BooksInStore, Books.App, hyper.testing.Callers } {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1024 * 1024), BooksInStore, Books.App } {
         hyper.testing.fuzz(seed).expect_clean()
     }
 }

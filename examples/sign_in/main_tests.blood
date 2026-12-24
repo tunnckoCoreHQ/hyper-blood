@@ -1,0 +1,36 @@
+namespace sign_in
+
+fn sign_in(mut browser: hyper.testing.Visitor) needs { hyper.App, std.test.Asserts } {
+    browser.send(hyper.testing.post("/login").form("name", "ada").form("password", "correct horse")).expect_status(303)
+}
+
+test "ada signs in, counts, and signs out on both of her browsers" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), SiteLive, Site.App, hyper.session.Sessions(hyper.session.Config {}) } {
+        let (laptop, phone) = (hyper.testing.Visitor {}, hyper.testing.Visitor {})
+        laptop.send(hyper.testing.post("/login").form("name", "ada").form("password", "guess")).expect_problem(401, "wrong_password")
+        laptop.send(hyper.testing.get("/me")).expect_problem(401, "unauthorized")
+
+        sign_in(mut laptop)
+        sign_in(mut phone)
+        laptop.send(hyper.testing.get("/me")).expect_text("ada (session)")
+        laptop.send(hyper.testing.post("/count")).expect_text("1")
+        laptop.send(hyper.testing.post("/count")).expect_text("2")
+        phone.send(hyper.testing.post("/count")).expect_text("1")
+        assert laptop.send(hyper.testing.get("/sessions")).json<Vec<hyper.session.Info>>()?.len() == 2
+        laptop.send(hyper.testing.get("/staff")).expect_problem(403, "forbidden")
+
+        laptop.send(hyper.testing.post("/logout/everywhere")).expect_status(204)
+        phone.send(hyper.testing.get("/me")).expect_problem(401, "unauthorized")
+    }
+}
+
+test "a page of another site cannot count for ada" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), SiteLive, Site.App, hyper.session.Sessions(hyper.session.Config {}) } {
+        let ada = hyper.testing.Visitor {}
+        sign_in(mut ada)
+        ada.send(hyper.testing.post("/count").header("Origin", "https://evil.example")).expect_problem(403, "cross_site_request")
+        // Its form has the cookies of ada and not her token.
+        ada.csrf = ""
+        ada.send(hyper.testing.post("/count")).expect_problem(403, "csrf_token_mismatch")
+    }
+}

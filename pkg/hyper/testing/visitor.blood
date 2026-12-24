@@ -1,0 +1,68 @@
+/// Who sends the requests of a test: a browser that keeps its cookies, a program with a key, or a caller that no auth plugin has to find.
+namespace hyper.testing
+
+/// One person or program. Two of them share nothing, and `.clone()` is a thief with the same cookies.
+///
+///     let ada = hyper.testing.Visitor {}
+///     ada.send(post("/login").form("name", "ada")).expect_status(303)
+///     ada.send(get("/me")).expect_text("ada")
+pub struct Visitor {
+    /// The caller, as if an auth plugin around the app had found it. See [[known]].
+    pub caller: Option<hyper.Principal> = .None,
+    /// The address of the socket.
+    pub peer: str = "",
+    /// Header lines of each request, such as `"Authorization: Bearer t\r\n"`.
+    pub headers: str = "",
+    pub cookies: Map<str, str> = Map.new(),
+    /// The cookie whose value goes back in the header `X-CSRF-Token` of a request that changes something. `""` sends none.
+    pub csrf: str = "__Host-csrf",
+}
+
+/// A visitor that the app knows as `subject`, with the scopes in `scopes`, one space between them.
+pub fn known(subject: str, scopes: str = "") -> Visitor {
+    Visitor { caller: .Some(hyper.Principal { subject: subject.clone(), scopes: hyper.internal.words(scopes, " "), scheme: "test" }) }
+}
+
+/// Sends the request, and keeps the cookies of the reply. What the request says by itself wins over the visitor.
+///
+/// It keeps no time, so an old cookie still goes out, and the server has to refuse it.
+pub fn Visitor.send(mut v: Visitor, move r: Request) -> Reply needs { hyper.App } {
+    let lines = r.lines.concat(v.headers)
+    let jar = r.jar.clone()
+    for name in v.cookies.keys_view() {
+        if jar.split(";").any({ c => c.trim().starts_with("$name=") }) { continue }
+        jar.push("${if jar.is_empty() { "" } else { "; " }}$name=${v.cookies.lookup(name) ?? ""}")
+    }
+    if !jar.is_empty() { lines.push("Cookie: $jar\r\n") }
+
+    let unsafe_one = !(r.method is .Get | .Head | .Options | .Query)
+    if unsafe_one && values(lines, "X-CSRF-Token").is_empty() && v.cookies.lookup(v.csrf) is .Some(token) { lines.push("X-CSRF-Token: $token\r\n") }
+    if !r.fields.is_empty() { lines.push("Content-Type: application/x-www-form-urlencoded\r\n") }
+
+    let reply = Reply { response: ask(if r.caller.is_some() { r.caller } else { v.caller }, v.peer, r.method, r.target, lines, if r.fields.is_empty() { r.payload } else { r.fields }), asked: "${http.method_name(r.method)} ${r.target}" }
+    for line in reply.headers("Set-Cookie") {
+        let pair: str = line[0..line.find(";") ?? line.len()].clone()
+        let at: u64 = pair.find("=") ?? continue
+        if line.contains("Max-Age=0") { let _ = v.cookies.remove(pair[0..at].clone()) } else { v.cookies.insert(pair[0..at].clone(), pair[at + 1..].clone()) }
+    }
+    reply
+}
+
+/// Stands around the app of a test, and gives a request what a socket and an auth plugin would have found.
+priv layer Planted(caller: Option<hyper.Principal>, peer: str): hyper.App needs { hyper.App } {
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        if caller.is_some() { c.principal = caller.clone() }
+        hyper.App.handle(mut c)
+    }
+    fn peer() -> str { if peer.is_empty() { hyper.App.peer() } else { peer.clone() } }
+    ..
+}
+
+priv fn ask(caller: Option<hyper.Principal>, peer: str, method: http.Method, target: str, lines: str, body: str) -> http.Response needs { hyper.App } {
+    provide { Planted(caller, peer) } { hyper.call(method, target, lines, body) }
+}
+
+/// Every value of `name` in header lines.
+priv fn values(lines: str, name: str) -> Vec<str> {
+    [l[name.len() + 1..].trim().clone() for l in lines.split("\r\n") if l.len() > name.len() && l.byte(name.len()) == ':' && l[0..name.len()].eq_ignore_ascii_case(name)]
+}

@@ -33,30 +33,60 @@ test "a new book can be read back" {
 | `.json(value)` | A JSON body from any type with a JSON codec |
 | `.form(key, value)` | A field of a form body |
 | `.text(media, body)` | Any other body |
-| `.as_caller(subject, scopes)` | A caller, for the layer `hyper.testing.Callers` |
+| `.as_caller(subject, scopes)` | A caller, as if an auth plugin had found it |
 
 ## Replies
 
-A reply has `status()`, `header(name)`, `text()` and `json<T>()`. A failed check ends the test and prints the request and the reply.
+A reply has `status()`, `header(name)`, `headers(name)` for a header that comes more than once, `text()` and `json<T>()`. A failed check ends the test and prints the request and the reply.
 
 | Check | It passes when |
 | --- | --- |
 | `expect_status(200)` | The status is the same |
 | `expect_header(name, value)` | The header has this value |
 | `expect_text(text)` | The body is this text |
-| `expect_json(part)` | The JSON body holds every key and item of `part` |
+| `expect_json(part)` | The JSON body holds every key and item of `part`. It may hold more, so `[]` fits every list |
 | `expect_problem(404, "book_missing")` | The reply is a problem with this status and code |
 | `expect_issue("body.title", "too_short")` | The reply is `400 validation_failed` with this issue |
 
 ## Callers
 
-`hyper.testing.Callers` stands in for an auth plugin. It believes the caller that `as_caller` names, so use it in tests only:
+A test of an operation needs no password. `as_caller` names the caller of one request:
 
 ```rust
-provide { BooksInMemory, Books.App, hyper.testing.Callers } {
+provide { BooksInMemory, Books.App } {
     hyper.testing.delete("/books/1").as_caller("ada", "books:write").send().expect_status(204)
 }
 ```
+
+## Visitors
+
+A `hyper.testing.Visitor` is one browser or program that sends many requests. It keeps the cookies of each reply, and sends the CSRF token as a page of your site would:
+
+```rust
+test "ada signs in and stays signed in" {
+    provide { std.sys.Host, hyper.store.Memory(1024 * 1024), SiteLive, Site.App, hyper.session.Sessions(hyper.session.Config {}) } {
+        let ada = hyper.testing.Visitor {}
+        ada.send(hyper.testing.post("/login").form("name", "ada").form("password", "correct horse")).expect_status(303)
+        ada.send(hyper.testing.get("/me")).expect_text("ada")
+
+        let thief = ada.clone()
+        ada.send(hyper.testing.post("/logout")).expect_status(204)
+        thief.send(hyper.testing.get("/me")).expect_status(401)
+    }
+}
+```
+
+| Field | What it does |
+| --- | --- |
+| `caller` | Who calls, as if an auth plugin had found it. `hyper.testing.known("ada", "books:write")` makes such a visitor |
+| `peer` | The address of the socket, for a rate limit or an IP filter |
+| `headers` | Header lines of each request, such as `"Authorization: Bearer t\r\n"` |
+| `cookies` | The cookies that it holds |
+| `csrf` | The cookie with the CSRF token. `""` sends no token, as a page of another site does |
+
+What a request says by itself wins over its visitor. Two visitors share nothing, so a test can have as many as it wants.
+
+[`examples/sign_in`](https://github.com/tunnckoCoreHQ/hyper-blood/blob/master/examples/sign_in/main_tests.blood) has a whole test of a sign-in.
 
 ## A store that is down
 
@@ -104,9 +134,12 @@ A test with `(seed: u64)` runs with eight seeds, and `blood test --seeds 500` ru
 - a reply that is not in the spec
 - valid input that is refused, and broken input that is accepted
 - an operation with `auth` that answers without credentials
+- an operation that no request got into, because every one got `401` or `403`
 
 A trap ends the test by itself, because no code can catch it.
 
-`FuzzOptions` has `runs` for each operation, `headers` for credentials, `skip` for operation ids, and `allow` for statuses that a plugin adds, such as `429`. The fuzzer calls your operations for real, so give it an app over a store in memory.
+Each operation gets a caller with the scopes that it asks for, so an API with `auth` needs no setup. When a plugin has to find the caller by itself, give `FuzzOptions` a visitor in `who`. A webhook needs a signature that nobody here can make, so put it into `skip`.
+
+`FuzzOptions` also has `runs` for each operation, `skip` for operation ids, and `allow` for statuses that a plugin adds, such as `429`. The fuzzer calls your operations for real, so give it an app over a store in memory.
 
 It cannot make a text for a `pattern`, for a `format` that is not checked, or for a rule that is a function (`valid`). Give a field with a `pattern` an `example`, and it uses that. Else it does not report that such input is refused.

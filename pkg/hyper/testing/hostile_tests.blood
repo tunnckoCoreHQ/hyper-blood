@@ -42,6 +42,38 @@ test "no header traps the plugins that find the caller" (seed: u64) {
     } { hyper.testing.fuzz(seed, hyper.testing.FuzzOptions { allow: [400, 401, 403, 409, 422, 429] }).expect_clean() }
 }
 
+@derive(hyper.Api)
+shareable service Guarded {
+    @hyper.get(path: "/guarded", auth: true)
+    fn read() -> str
+    @hyper.post(path: "/hooks/github", auth: true)
+    @hyper.meta(webhook: "github")
+    @hyper.raw_body(event)
+    fn pushed(event: Vec<u8>) -> str
+}
+layer GuardedLive: Guarded {
+    fn read() -> str { "ok" }
+    fn pushed(event: Vec<u8>) -> str { "ok" }
+}
+
+test "no header traps the plugins that check a credential, and none opens the door" (seed: u64) {
+    let ci = hyper.api_key.Key.of("ci", "0123456789abcdef0123456789abcdef")?
+    let ada = hyper.basic.User.of("ada", "correct horse battery")?
+    let github = hyper.webhook.Source { name: "github", scheme: .GitHub, secrets: ["0123456789abcdef"] }
+    provide {
+        std.sys.Host, hyper.store.Memory(1_000_000), GuardedLive, Guarded.App
+        hyper.webhook.Webhooks([github])
+        hyper.api_key.Static([ci]), hyper.api_key.Auth(hyper.api_key.Config {})
+        hyper.basic.Static([ada]), hyper.basic.Auth(hyper.basic.Config {})
+        hyper.jose.Keys.Fixed(hyper.jose.KeySet.new()), hyper.jwt.Bearer(hyper.jwt.Options { expect: hyper.jose.Expect { issuer: .Some("https://id.example"), audience: .Some("api") } })
+    } {
+        // Nobody can sign a delivery here, so the run says that it did not get into that operation.
+        let r = hyper.testing.fuzz(seed)
+        for f in r.findings { assert f.operation == "guarded_pushed" && f.what.starts_with("no request got into") }
+        hyper.testing.fuzz(seed, hyper.testing.FuzzOptions { skip: ["guarded_pushed"] }).expect_clean()
+    }
+}
+
 test "no bytes trap the reader of WebSocket frames" (seed: u64) {
     let tape = std.tape.fresh_biased(seed)
     for _ in 0..300 {

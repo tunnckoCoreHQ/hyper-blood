@@ -8,7 +8,7 @@
 ///     }
 namespace hyper.testing
 
-/// A request that [[Request.send]] answers in memory, through every plugin.
+/// A request that [[Request.send]] or [[Visitor.send]] answers in memory, through every plugin.
 pub struct Request {
     priv method: http.Method,
     priv target: str,
@@ -16,6 +16,7 @@ pub struct Request {
     priv jar: str = "",
     priv fields: str = "",
     priv payload: str = "",
+    priv caller: Option<hyper.Principal> = .None,
 }
 
 pub fn request(method: http.Method, path: str) -> Request { Request { method, target: path.clone() } }
@@ -63,30 +64,14 @@ pub fn Request.form(move r: Request, key: str, value: str) -> Request {
     r
 }
 
-/// Sends the request as the caller `subject`. It needs the layer [[Callers]] in the app.
+/// Sends the request as the caller `subject`, as if an auth plugin around the app had found it.
 pub fn Request.as_caller(move r: Request, subject: str, scopes: str = "") -> Request {
-    r.header("X-Test-Caller", subject).header("X-Test-Scopes", scopes)
+    r.caller = known(subject, scopes).caller
+    r
 }
 
+/// Sends the request from nobody in particular. A [[Visitor]] keeps cookies between two of them.
 pub fn Request.send(move r: Request) -> Reply needs { hyper.App } {
-    if !r.jar.is_empty() { r.lines.push("Cookie: ${r.jar}\r\n") }
-    if !r.fields.is_empty() {
-        r.lines.push("Content-Type: application/x-www-form-urlencoded\r\n")
-        r.payload = r.fields.clone()
-    }
-    let answer = hyper.call(r.method, r.target, r.lines, r.payload)
-    Reply { response: answer, asked: "${http.method_name(r.method)} ${r.target}" }
-}
-
-/// Stands in for an auth plugin in a test: it believes the caller that [[Request.as_caller]] names.
-/// Never provide it in an app that serves requests from others.
-pub layer Callers: hyper.App needs { hyper.App } {
-    fn handle(mut c: hyper.Ctx) -> http.Response {
-        if c.header("X-Test-Caller") is .Some(subject) {
-            let scopes = hyper.internal.words(c.header("X-Test-Scopes") ?? "", " ")
-            c.principal = .Some(hyper.Principal { subject, scopes, scheme: "test" })
-        }
-        hyper.App.handle(mut c)
-    }
-    ..
+    let nobody = Visitor { caller: r.caller.clone() }
+    nobody.send(move r)
 }

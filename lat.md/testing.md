@@ -9,11 +9,19 @@ One function, `breaches`, says whether a reply is one that the spec promises. Th
 - `hyper.App.spec` describes the API and not its plugins. So `SpecCheck` belongs right after the API, and the fuzzer has the option `allow` for the statuses of plugins.
 - The refusals of the core, such as `401 unauthorized`, are in no operation. [[pkg/hyper/testing/spec_check.blood]] lists them, and a new one in the core needs its line there.
 
+## The visitor
+
+[[pkg/hyper/testing/visitor.blood]] stands around the app of a test and gives a request the caller and the address that a plugin and a socket would have found. So no app needs a layer for tests that believes a header, and nobody can provide one by mistake.
+
+It keeps no time for its cookies. A test that moves the clock then sees whether the server refuses the old session, and not whether the browser forgot it.
+
 ## The fuzzer
 
 It makes input from the description, and the server reads it with the codec and the checks. So it also proves that the derive writes a description that agrees with the code.
 
 - Valid input that is refused is a finding only when the generator is sure. A pattern without an example, an unknown format and a rule that is a function make it unsure.
+- The spec says which scopes an operation asks for, so the fuzzer makes its caller. Before that, a run without credentials got `401` everywhere and was clean. An operation that no request got into is therefore a finding.
+- The hostile headers go out without that caller, because the auth plugins read no credential when somebody is known already.
 - A runtime trap ends the process, so no code can report it. The test runner names the place of the trap, and the seed sends the same requests again.
 - It also sends hostile headers, because the plugins read those and no spec describes them. Only a `5xx` or a trap is a finding there. [[pkg/hyper/testing/hostile.blood]] lists the headers, and a plugin that reads a new one adds it.
 - The number of the seed decides every request, so a finding comes back with `--seed`.

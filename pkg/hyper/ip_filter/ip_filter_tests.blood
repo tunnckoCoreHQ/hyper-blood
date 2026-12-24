@@ -7,12 +7,6 @@ priv shareable service Hi {
 }
 priv layer HiLive: Hi { fn hi() -> str { "hi" } }
 
-/// The socket of a test, from the header `X-Peer`.
-priv layer Peer: hyper.App needs { hyper.App } {
-    fn handle(mut c: hyper.Ctx) -> http.Response { c.peer = c.header("X-Peer") ?? ""; hyper.App.handle(mut c) }
-    ..
-}
-
 priv fn hit(rule: str, ip: str) -> bool fails { hyper.BadConfig } {
     let .Some(addr) = http.parse_ip(ip) else { return false }
     has([network(rule)?], addr)
@@ -39,25 +33,26 @@ test "a rule that is not exact is refused at boot" {
     assert (try compile(Config {})).is_err()
 }
 
-priv fn status(peer: str, forwarded: str) -> u16 needs { hyper.App } {
-    hyper.call(.Get, "/", "X-Peer: $peer\r\nX-Forwarded-For: $forwarded\r\nX-Real-IP: 10.0.0.1\r\n").status
+priv fn status(peer: str, forwarded: str, path: str = "/") -> u16 needs { hyper.App } {
+    let v = hyper.testing.Visitor { peer: peer.clone(), headers: "X-Forwarded-For: $forwarded\r\nX-Real-IP: 10.0.0.1\r\n" }
+    v.send(hyper.testing.get(path)).status()
 }
 
 test "deny wins, an unknown address is out, and a header changes nothing" {
-    provide { HiLive, Hi.App, Plugin(Config { allow: .Some(["10.0.0.0/8"]), deny: ["10.0.0.66"] }), Peer } {
+    provide { HiLive, Hi.App, Plugin(Config { allow: .Some(["10.0.0.0/8"]), deny: ["10.0.0.66"] }) } {
         assert status("10.0.0.1", "8.8.8.8") == 200 && status("10.0.0.66", "10.0.0.1") == 403
         assert status("11.0.0.1", "10.0.0.1") == 403 && status("", "10.0.0.1") == 403
-        assert hyper.call(.Get, "/missing", "X-Peer: 11.0.0.1\r\n").status == 403
+        assert status("11.0.0.1", "10.0.0.1", "/missing") == 403
         assert hyper.App.spec().endpoints[0].failures.any({ f => f.code == "ip_denied" })
     }
-    provide { HiLive, Hi.App, Plugin(Config { deny: ["10.0.0.66"] }), Peer } {
+    provide { HiLive, Hi.App, Plugin(Config { deny: ["10.0.0.66"] }) } {
         assert status("8.8.8.8", "") == 200 && status("::ffff:10.0.0.66", "") == 403 && status("", "") == 403
     }
-    provide { HiLive, Hi.App, Plugin(Config { allow: .Some([]) }), Peer } { assert status("10.0.0.1", "") == 403 }
+    provide { HiLive, Hi.App, Plugin(Config { allow: .Some([]) }) } { assert status("10.0.0.1", "") == 403 }
 }
 
 test "behind one proxy the last entry counts" {
-    provide { HiLive, Hi.App, Plugin(Config { allow: .Some(["10.0.0.0/8"]) }), hyper.TrustedProxies(1), Peer } {
+    provide { HiLive, Hi.App, Plugin(Config { allow: .Some(["10.0.0.0/8"]) }), hyper.TrustedProxies(1) } {
         assert status("192.0.2.1", "1.2.3.4, 10.0.0.5") == 200 && status("192.0.2.1", "10.0.0.5, 203.0.113.10") == 403
     }
 }
