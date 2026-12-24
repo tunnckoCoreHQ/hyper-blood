@@ -1,0 +1,362 @@
+/// The threads behind a server with workers on a port. They are all alike, and one of them has the
+/// sockets at a time, the lead.
+///
+/// The lead reads the requests, and runs an operation that has been fast so far by itself, because
+/// waking another thread for it costs many times more than the operation. While it runs one, it
+/// has let go of the sockets. A watcher looks every millisecond whether such an operation takes too
+/// long, and then a waiting thread becomes the lead. So a wrong guess holds up the other callers for
+/// about two milliseconds, once, and the operation itself runs on. An operation that is new or was
+/// slow goes to a waiting thread at once.
+namespace hyper
+
+/// A run from here on counts as slow. Waking a thread costs about as much.
+const CR_SLOW_NS: u64 = 50_000
+/// How often the watcher looks. An operation of the lead that it sees twice took longer than this.
+const CR_LOOK_NS: u64 = 1_000_000
+/// How often the watcher looks for a signal, and at all when the lead runs no operation.
+const CR_REST_NS: u64 = 100_000_000
+/// How many looks without an operation of the lead until the watcher rests.
+const CR_LOOKS: u64 = 50
+/// What a route owes before the lead runs it. A new one owes the first number, a slow run adds the second
+/// one, up to the last one, and a fast run pays 1. A thread that has to wait for a CPU looks slow too, so
+/// one slow run must not count for long. An operation that is slow in more than 1 of 65 runs stays away.
+const CR_NEW: u64 = 32
+const CR_FINE: u64 = 64
+const CR_FINE_MAX: u64 = 4_096
+/// How many operations the lead runs before it looks at the sockets again.
+const CR_BATCH: u64 = 64
+/// The lead times one run in so many, because reading the clock can cost more than the operation.
+const CR_SAMPLE: u64 = 8
+/// What [[CrCrew.busy]] holds after the watcher gave the sockets to another thread.
+const CR_TAKEN: u64 = std.u64.MAX
+
+priv struct CrJob { conn: http.ConnId, meta: http.RequestMeta, req: http.Request, body: http.CompletedBody }
+
+/// What a route owes after a run of `ns` nanoseconds.
+priv fn cr_owes(before: u64, ns: u64) -> u64 {
+    if ns >= CR_SLOW_NS { std.num.min<u64>(before + CR_FINE, CR_FINE_MAX) } else { before.saturating_sub(1) }
+}
+
+priv struct CrState {
+    /// What the lead runs by itself, and what waits for another thread.
+    here: std.VecDeque<CrJob> = std.VecDeque.new(),
+    away: std.VecDeque<CrJob> = std.VecDeque.new(),
+    done: Vec<http.OffloadResult<http.Outcome>> = [],
+    /// The requests from their arrival until the lead took their answer.
+    in_flight: u64 = 0,
+    /// The threads that sleep, the last one on top.
+    idle: std.VecDeque<u64> = std.VecDeque.new(),
+    /// Whether nobody has the sockets.
+    vacant: bool = true,
+    /// Whether the lead may be asleep in the kernel, so that an answer has to wake it.
+    polling: bool = false,
+    closed: bool = false,
+    failed: Option<std.sys.IoError> = .None,
+    /// What each route owes. The lead runs one that owes nothing.
+    owed: Map<u32, u64> = Map.new(),
+}
+
+priv struct CrCrew {
+    limit: u64,
+    state: std.sync.Mutex<CrState>,
+    /// One for each thread, so that a job wakes one thread and not all. A semaphore would wake each of them
+    /// 20 times a second for nothing.
+    bells: Vec<std.sync.Channel<bool>>,
+    /// Wakes the watcher.
+    watch: std.sync.Channel<bool>,
+    watching: std.sync.Atomic<bool>,
+    /// The number of the operation that the lead runs now, or 0, or [[CR_TAKEN]].
+    busy: std.sync.Atomic<u64>,
+    runs: std.sync.Atomic<u64>,
+    route: std.sync.Atomic<u32>,
+    stopping: std.sync.Atomic<bool>,
+    wake: std.sys.Waker,
+}
+
+/// What only the lead touches.
+priv struct CrDesk { reactor: http.Reactor, dates: http.DateCache, now_ms: u64 }
+
+priv enum CrTurn { Lead, Run { job: CrJob }, Sleep, Leave }
+
+priv fn cr_crew(threads: u64, queue: u64, move wake: std.sys.Waker) -> CrCrew {
+    let bells: Vec<std.sync.Channel<bool>> = Vec.new_linear()
+    for _ in 0..threads + 1 { bells.push_linear(std.sync.Channel.new<bool>(1)) }
+    CrCrew {
+        limit: threads.saturating_add(queue),
+        state: std.sync.Mutex.new(CrState {}),
+        bells: move bells,
+        watch: std.sync.Channel.new<bool>(1),
+        watching: std.sync.Atomic.new<bool>(false),
+        busy: std.sync.Atomic.new<u64>(0),
+        runs: std.sync.Atomic.new<u64>(0),
+        route: std.sync.Atomic.new<u32>(0),
+        stopping: std.sync.Atomic.new<bool>(false),
+        wake: move wake,
+    }
+}
+
+/// Lets go of what the crew holds, and says why it ended when that was a failure.
+priv fn cr_end(move crew: CrCrew) -> Option<std.sys.IoError> {
+    let CrCrew { state, bells, watch, wake, .. } = move crew
+    for bell in move bells { bell.release() }
+    watch.release()
+    wake.release()
+    let CrState { here, away, done, failed, .. } = std.sync.Mutex.into_inner(move state)
+    while here.pop_front() is .Some(job) { job.req.rx.zeroize() }
+    while away.pop_front() is .Some(job) { job.req.rx.zeroize() }
+    for left in move done { cr_wipe(move left.value) }
+    failed
+}
+
+/// An answer that no caller gets may hold a secret, like a request.
+priv fn cr_wipe(move answer: http.Outcome) {
+    let .Reply(reply) = move answer else { return }
+    std.text.zeroize(mut reply.headers)
+    match move std.mem.replace(mut reply.body, .Empty) {
+        .Text(text) => std.text.zeroize(mut text),
+        .Bytes(bytes) => std.crypto.Wipe.wipe_in_place(mut bytes),
+        _ => (),
+    }
+}
+
+/// Rings the bell of a thread that [[CrState]] had on its list of sleeping ones.
+priv fn CrCrew.ring(crew: CrCrew, thread: Option<u64>) { if thread is .Some(id) { let _ = crew.bells[id].try_send(true) } }
+
+/// Ends the crew, with the first failure when there is one.
+priv fn CrCrew.close(crew: CrCrew, move why: Option<std.sys.IoError>) {
+    crew.state.with { mut s =>
+        s.closed = true
+        if s.failed is .None { s.failed = why }
+        s.idle.clear()
+    }
+    for id in 0..crew.bells.len() { let _ = crew.bells[id].try_send(true) }
+    let _ = crew.watch.try_send(true)
+}
+
+/// Takes a request from the lead. A fast one waits for the lead itself, and another one wakes a thread.
+priv fn CrCrew.admit(crew: CrCrew, move job: CrJob) -> Result<(), (http.Overloaded, http.Request)> {
+    let offered: Option<CrJob> = .Some(move job)
+    let (full, thread): (u64, Option<u64>) = crew.state.with { mut s =>
+        if s.in_flight >= crew.limit { return (s.in_flight, .None) }
+        s.in_flight += 1
+        let .Some(taken) = std.mem.replace(mut offered, .None) else { return (0, .None) }
+        if cr_fast(s, taken.meta.route_id) { s.here.push_back(move taken); return (0, .None) }
+        s.away.push_back(move taken)
+        (0, s.idle.pop_back())
+    }
+    crew.ring(thread)
+    match move offered {
+        .None => .Ok(()),
+        .Some(back) => .Err((http.Overloaded { in_flight: full, max_in_flight: crew.limit, retry_after_secs: .Some(1) }, back.req)),
+    }
+}
+
+/// Whether the lead may run this route by itself. It needs a thread that can take the sockets meanwhile.
+priv fn cr_fast(s: CrState, route: u32) -> bool {
+    !s.idle.is_empty() && s.owed.get_cloned(route) == .Some(0)
+}
+
+/// The next operation for the lead. What is not fast any more goes to the other threads.
+priv fn CrCrew.next_here(crew: CrCrew) -> Option<CrJob> {
+    loop {
+        let (job, thread): (Option<CrJob>, Option<u64>) = crew.state.with { mut s =>
+            let .Some(job) = s.here.pop_front() else { return (.None, .None) }
+            if cr_fast(s, job.meta.route_id) { return (.Some(move job), .None) }
+            s.away.push_back(move job)
+            (.None, s.idle.pop_back())
+        }
+        if job is .Some(found) { return .Some(move found) }
+        if thread is .None { return .None }
+        crew.ring(thread)
+    }
+}
+
+/// Leaves the answer of an operation for the lead, and notes how long it took when somebody read the clock.
+priv fn CrCrew.finish(crew: CrCrew, conn: http.ConnId, route: u32, move answer: http.Outcome, ns: Option<u64>) {
+    let asleep: bool = crew.state.with { mut s =>
+        s.done.push(http.OffloadResult { conn, value: move answer })
+        if ns is .Some(took) { s.owed.insert(route, cr_owes(s.owed.get_cloned(route) ?? CR_NEW, took)) }
+        std.mem.replace(mut s.polling, false)
+    }
+    if asleep { crew.wake.wake() }
+}
+
+/// The lane of `pkg/http` to the crew. The lead calls it while it has the sockets.
+priv layer CrLane(crew: view CrCrew): http.WorkerLane {
+    fn is_active() -> bool { true }
+    fn is_closed() -> bool { false }
+    fn max_response_bytes() -> u64 { http.DEFAULT_WORKER_MAX_RESPONSE_BYTES }
+    fn claim_reactor(_reactor: u64, move wake: http.OffloadWake) -> bool { wake.release(); true }
+    fn release_reactor(_reactor: u64) {}
+    fn try_submit(_reactor: u64, conn: http.ConnId, meta: http.RequestMeta, move req: http.Request, move body: http.CompletedBody) -> Result<(), (http.Overloaded, http.Request)> {
+        crew.admit(CrJob { conn, meta, req: move req, body: move body })
+    }
+    fn drain_into(_reactor: u64, mut out: Vec<http.OffloadResult<http.Outcome>>) -> u64 {
+        crew.state.with { mut s =>
+            let count = s.done.len()
+            s.in_flight -= count
+            if count > 0 { std.mem.swap(mut out, mut s.done) }
+            count
+        }
+    }
+    fn in_flight() -> u64 { crew.state.with { mut s => s.in_flight } }
+}
+
+/// The life of one thread: it takes the sockets when nobody has them, else an operation, else it sleeps.
+priv fn cr_stay(crew: CrCrew, id: u64, desk: std.sync.Mutex<CrDesk>, session: http.ExchangeSession, router: http.Router, plan: WkPlan, sockets: http.SocketTransport, drain_ms: u64) needs { App, WkPeers, std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    loop {
+        let turn: CrTurn = crew.state.with { mut s =>
+            if s.closed { return .Leave }
+            if s.vacant { s.vacant = false; return .Lead }
+            if s.away.pop_front() is .Some(job) { return .Run { job: move job } }
+            s.idle.push_back(id)
+            .Sleep
+        }
+        match move turn {
+            .Leave => return,
+            // Without a ring, somebody cancelled the task that runs the server.
+            .Sleep => if !(crew.bells[id].recv() ?? false) { crew.close(move .None) },
+            .Run { job } => {
+                let (conn, route) = (job.conn, job.meta.route_id)
+                let began = std.sys.Clock.now()
+                let answer = cr_answer(plan, move job)
+                crew.finish(conn, route, move answer, .Some(std.sys.Clock.now() - began))
+            },
+            .Lead => {
+                provide { Http, http.Exchange.FromApp, WkFront(plan), CrLane(crew), http.SseHub.None, http.PipeLane.None } {
+                    try { cr_lead(crew, desk, session, router, plan, sockets, drain_ms)? } catch { e => crew.close(.Some(e)) }
+                }
+            },
+        }
+    }
+}
+
+priv fn cr_answer(plan: WkPlan, move job: CrJob) -> http.Outcome needs { App, WkPeers } {
+    let CrJob { meta, req, .. } = move job
+    let answer = wk_answer(plan.own, meta, mut req)
+    if req.rx.cap() > 0 { req.rx.zeroize() }
+    answer
+}
+
+/// Has the sockets until the server ends or an operation takes too long.
+priv fn cr_lead(crew: CrCrew, desk: std.sync.Mutex<CrDesk>, session: http.ExchangeSession, router: http.Router, plan: WkPlan, sockets: http.SocketTransport, drain_ms: u64) needs { App, WkPeers, http.Exchange, http.SseHub, http.WorkerLane, http.PipeLane, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    loop {
+        let turned: Result<bool, std.sys.IoError> = desk.with { mut d => (try cr_turn(crew, mut d, session, router, sockets, drain_ms)) }
+        let more = turned?
+        if !more { crew.close(move .None); return }
+
+        for _ in 0..CR_BATCH {
+            let .Some(job) = crew.next_here() else { break }
+            let (conn, route) = (job.conn, job.meta.route_id)
+            let run = crew.runs.fetch_add(1, .SeqCst) + 1
+            crew.route.store(route, .SeqCst)
+            crew.busy.store(run, .SeqCst)
+            if !crew.watching.load(.SeqCst) { crew.watching.store(true, .SeqCst); let _ = crew.watch.try_send(true) }
+
+            let began: Option<u64> = if run % CR_SAMPLE == 0 { .Some(std.sys.Clock.now()) } else { .None }
+            let answer = cr_answer(plan, move job)
+            let took: Option<u64> = if began is .Some(at) { .Some(std.sys.Clock.now() - at) } else { .None }
+            let (_, still_lead) = crew.busy.compare_exchange(run, 0, .SeqCst, .SeqCst)
+            crew.finish(conn, route, move answer, took)
+            if !still_lead { return }
+        }
+    }
+}
+
+/// One look at the sockets: it reads what came, and sends the answers that are ready.
+priv fn cr_turn(crew: CrCrew, mut d: CrDesk, session: http.ExchangeSession, router: http.Router, sockets: http.SocketTransport, drain_ms: u64) -> bool needs { http.Exchange, http.SseHub, http.WorkerLane, http.PipeLane, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    if crew.stopping.load(.SeqCst) && !d.reactor.is_draining() { d.reactor.begin_drain_sockets(sockets, d.now_ms, drain_ms) }
+    if d.reactor.is_drained() || std.tasks.scope_cancelled() { return false }
+
+    let ready: bool = crew.state.with { mut s =>
+        s.polling = s.done.is_empty() && s.here.is_empty()
+        !s.polling
+    }
+    d.reactor.wait_until(d.now_ms, .Some(if ready { 0 } else { SV_TICK_MS }))?
+    if !ready { crew.state.with { mut s => s.polling = false } }
+
+    let now = d.dates.now()
+    d.now_ms = now.ms
+    d.reactor.dispatch_exchange_sockets(sockets, router, session, now)?
+    !d.reactor.is_drained()
+}
+
+/// Watches the lead, the signals and the parent of [[supervise]] until the crew ends. It runs on the thread that opened the signals.
+priv fn cr_watch(crew: CrCrew, signals: std.sys.SignalWatcher, child: Child) needs { std.sys.Poll, std.sys.Signals } {
+    let looks: u64 = 0
+    let calm: u64 = 0
+    let seen: u64 = 0
+    loop {
+        let watching = crew.watching.load(.SeqCst)
+        let _ = crew.watch.recv_timeout(if watching { CR_LOOK_NS } else { CR_REST_NS })
+        if crew.state.with({ mut s => s.closed }) { return }
+
+        looks += 1
+        if !watching || looks >= CR_REST_NS / CR_LOOK_NS {
+            looks = 0
+            if sv_stopped(signals) || (child.count > 0 && hyper.internal.sp_orphan()) { crew.stopping.store(true, .SeqCst); crew.wake.wake() }
+        }
+
+        let run = crew.busy.load(.SeqCst)
+        if run != 0 && run != CR_TAKEN {
+            if run == seen { crew.take_over(run) }
+            seen = run
+            calm = 0
+            continue
+        }
+        calm += 1
+        if calm < CR_LOOKS { continue }
+        calm = 0
+        crew.watching.store(false, .SeqCst)
+        // The lead may have begun one right before that, and then it rang no bell.
+        if crew.busy.load(.SeqCst) != 0 { crew.watching.store(true, .SeqCst) }
+    }
+}
+
+/// Gives the sockets to a waiting thread, unless the operation `run` just ended.
+priv fn CrCrew.take_over(crew: CrCrew, run: u64) {
+    let route = crew.route.load(.SeqCst)
+    let (_, taken) = crew.busy.compare_exchange(run, CR_TAKEN, .SeqCst, .SeqCst)
+    if !taken { return }
+    let thread: Option<u64> = crew.state.with { mut s =>
+        s.vacant = true
+        // The next request to this route must not hold up the new lead too.
+        s.owed.insert(route, cr_owes(s.owed.get_cloned(route) ?? CR_NEW, CR_SLOW_NS))
+        s.idle.pop_back()
+    }
+    crew.ring(thread)
+}
+
+/// Serves the port with `options.workers` threads beside the one that has the sockets.
+priv fn cr_serve(options: Serve, signals: std.sys.SignalWatcher) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
+    let plan = WkPlan { own: wk_router()?, quick: wk_quick() }
+    let router: http.Router = provide { WkPeersLive, Http, http.Exchange.FromApp, WkFront(plan) } { http.compile_exchange()? }
+    let limit = http.WorkerPool.max_workers()
+    let workers = std.num.min<u64>(options.workers, limit)
+
+    let addr = if options.public { http.ANY_ADDR } else { http.LOOPBACK }
+    let listener = if options.child.count > 1 { http.listen_reuseport_on(addr, options.port)? } else { http.listen_on(addr, options.port)? }
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+    let sockets = http.SocketTransport { listener: listener.borrow().raw_fd() }
+
+    // The other servers of `pkg/http` read 0 as this number too.
+    let max_conns: u64 = if options.max_conns == 0 { 10_000 } else { options.max_conns }
+    let reactor = http.Reactor.open(sv_config(options), sockets.listener, max_conns)?
+    let wake = try { reactor.waker()? } catch { e => { reactor.close_sockets(sockets); fail e } }
+    let session = http.ExchangeSession.new()
+    let desk = std.sync.Mutex.new(CrDesk { reactor: move reactor, dates: http.DateCache.new(), now_ms: std.sys.Clock.now() / 1_000_000 })
+    let crew = cr_crew(workers, options.queue, move wake)
+    provide { WkPeersLive } {
+        scope {
+            let threads: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+            for id in 0..workers + 1 { threads.push_linear(fork { cr_stay(crew, id, desk, session, router, plan, sockets, options.drain_ms) }) }
+            cr_watch(crew, signals, options.child)
+            for t in move threads { t.join_ok() }
+        }
+    }
+    let CrDesk { reactor: used, .. } = std.sync.Mutex.into_inner(move desk)
+    used.close_sockets(sockets)
+    session.close()
+    if cr_end(move crew) is .Some(e) { fail e }
+}

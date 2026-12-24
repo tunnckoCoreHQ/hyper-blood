@@ -38,7 +38,7 @@ The core is small, and every output and plugin reads it. The decision is in [[00
 - [[pkg/hyper/env.blood]] reads the configuration of an app from the environment.
 - [[pkg/hyper/reply.blood]] is what holds for every answer. [[pkg/hyper/server.blood]] listens and stops.
 - [[pkg/hyper/supervisor.blood]] runs the server in child processes. The decision is in [[0003-a-child-serves]].
-- [[pkg/hyper/workers.blood]] runs the operations on threads beside the one that has the sockets.
+- [[pkg/hyper/crew.blood]] runs the threads behind a port, and [[pkg/hyper/workers.blood]] has what a worker does with a request.
 - [[pkg/hyper/live.blood]] keeps an answer open, for events and for a body in parts.
 - [[pkg/hyper/socket.blood]] runs the WebSockets in a task beside the server, because a connection that `pkg/http` hands over leaves its loop.
 
@@ -54,22 +54,34 @@ Outside this repo, `pkg/hyper` gets only what its `caps` and the app both name, 
 
 Blood refuses a library that provides `std.os.Libc` by itself, so the app grants it. Without that grant the address is unknown, and never a guess from a header.
 
-### Two ways to serve
+### Three ways to serve
 
-A port without workers goes through `http.serve_with`, which uses `io_uring` on Linux. Workers, a Unix socket and answers that stay open go through `http.BoundServer`, because only that one has them.
+What the server has to do decides which loop of `pkg/http` turns it.
 
-The first way was about 1.7 times as fast as the `epoll` way with signal support in a rough measurement. It does not watch signals, so `hyper.run` looks for one every 100 ms.
+- A port without workers goes through `http.serve_with`, which uses `io_uring` on Linux.
+- A port with workers goes through [[pkg/hyper/crew.blood]], which turns a `http.Reactor` by itself, so that the threads can pass it on.
+- TLS, a Unix socket and answers that stay open go through `http.BoundServer`, because only that one has them. `hyper.Source` belongs to one thread, and `pkg/http` keeps the TLS side of a reactor to itself. So these cannot pass on their sockets.
+
+The first way was about 1.7 times as fast as the `epoll` way with signal support in a rough measurement. It does not watch signals, so `hyper.run` looks for one every 100 ms. Workers cannot use `io_uring`: that loop of `pkg/http` waits inside itself for each answer of the app, and has no place to hand a request over.
 
 ### Operations on workers
 
-One thread has the sockets and a `http.WorkerPool` runs the operations, so a slow one does not stop the server.
+A slow operation must not stop the server, and a fast one must not pay for a second thread. On a port, all threads are alike and one of them has the sockets, the lead.
+
+- The lead reads what came, lets go of the sockets, and runs the operations that were fast so far. Then it takes the sockets again and sends the answers.
+- A watcher looks every millisecond. When the lead is in the same operation at two looks, a sleeping thread becomes the lead. The lead runs an operation only while such a thread is there.
+- A route owes 32 fast runs before the lead takes it, and a slow run adds 64 to that. A thread that waits for a CPU looks like a slow operation. With a harder rule, three of seven servers on a busy machine went back to workers for most requests.
+- The lead reads the clock for one run in eight. Where the kernel does not trust the TSC, reading it is a system call of more than a microsecond, and doing it for each run took back most of the gain in requests per second.
+- An operation cannot run inside a turn of the reactor, because then nobody could take the sockets. So requests that a client sends at once on one connection are answered one per turn, and `quick: true` stays much faster for them.
+
+Behind TLS, a Unix socket and answers that stay open, a `http.WorkerPool` runs the operations, and each one wakes two threads.
 
 Blood lets only a `shareable service` cross to a thread, and every layer of it must have state that two threads can use. So `hyper.App`, each API and each service that a plugin needs are shareable. The compiler then finds a layer with unsafe state, and no test has to.
 
 - One server for each core on the same port was the other way. It keeps a layer on one thread, but a slow operation still stops the connections of its server, and each server would have its own `store.Memory`.
 - A worker cannot upgrade a connection, and an event can get lost when a worker subscribes. So a route with `stream: true` stays on the thread of the sockets.
 - A route of a plugin without `hyper.worker_route()` would run on the thread of the sockets. The builder of `pkg/http` does not list its routes, so the start cannot name it. The server answers `500` there instead, also to the first request that a developer sends.
-- A request to a worker wakes two threads, which costs several times as much as a small operation. The library cannot know which operation waits, so workers are the default and `quick: true` on a route is the promise of the app.
+- `quick: true` is the promise of the app that an operation never waits. It runs inside the turn, so nobody can take over.
 - A path without a route also goes to a worker, because a plugin such as the proxy can answer it slowly. `WkFront` adds a route for every path, and the worker then finds out again whether it is `404` or `405`.
 - An app provides `std.tasks.PoolTasks` itself, because Blood refuses a library that starts threads on its own. `hyper.serve` stays without it, for the shortest start.
 

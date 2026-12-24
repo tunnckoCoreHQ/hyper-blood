@@ -1,9 +1,9 @@
-/// Runs the operations on threads of their own, so that a slow one holds up nobody.
+/// What a worker does with a request, and the server that gives each request to one.
 ///
-/// One thread, the reactor, reads and writes every socket. It gives each request to a worker, and
-/// the workers call the app at the same time. That is why [[App]] is a `shareable service`. A route
-/// with `stream: true` stays on the reactor, because only the reactor can keep an answer open. One with
-/// `quick: true` stays there too, because the way to a worker and back takes longer than the operation.
+/// One thread, the reactor, reads and writes every socket, and the workers call the app at the same
+/// time. That is why [[App]] is a `shareable service`. A route with `stream: true` stays on the reactor,
+/// because only the reactor can keep an answer open. One with `quick: true` stays there too, because the
+/// way to a worker and back takes longer than the operation. On a port, crew.blood runs the threads.
 namespace hyper
 
 /// The first of the routes that take every path that no other route has, one for each method. A
@@ -43,11 +43,11 @@ priv layer WkPeersLive: WkPeers needs { App } {
     }
 }
 
-/// The side of the reactor. It gives the paths without a route to the workers too, and it notes who connected.
-priv layer WkFront: http.Exchange needs { http.Exchange, App, WkPeers } fails { http.RouteConflict } {
-    let own: http.Router = wk_router()?
-    let quick: Vec<u32> = wk_quick()
+/// The routes as the app has them, without the ones of [[WkFront]], and the ones with `quick: true`.
+priv struct WkPlan { own: http.Router, quick: Vec<u32> }
 
+/// The side of the reactor. It gives the paths without a route to the workers too, and it notes who connected.
+priv layer WkFront(plan: view WkPlan): http.Exchange needs { http.Exchange, App, WkPeers } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.Exchange.routes(mut b)?
         for i in 0..WK_METHODS.len() {
@@ -65,7 +65,7 @@ priv layer WkFront: http.Exchange needs { http.Exchange, App, WkPeers } fails { 
     }
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
-        if wk_forgot(own, meta.route_id) && !quick.contains(meta.route_id) {
+        if wk_forgot(plan.own, meta.route_id) && !plan.quick.contains(meta.route_id) {
             return .Reply(problem(500, "route_not_on_worker", "This path runs on the thread of the sockets, where a slow answer holds up everybody.", "Add the route with the policy `hyper.worker_route()`."))
         }
         http.Exchange.handle(meta, mut req, body)
@@ -93,23 +93,24 @@ priv fn wk_router() -> http.Router needs { App } fails { http.RouteConflict } {
 
 /// The side of the workers.
 priv layer WkHandler: http.WorkerHandler needs { App, WkPeers } fails { http.RouteConflict } {
-    /// The routes without the ones of [[WkFront]], which know `404` from `405`.
     let own: http.Router = wk_router()?
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome { wk_answer(own, meta, mut req) }
+}
 
-    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        if meta.route_id >= WK_REST && meta.route_id != http.NO_ROUTE { wk_unmatch(own, mut req) }
-        let c = Ctx.new(move req)
-        c.peer = WkPeers.of(meta.conn_id)
-        let answer = hyper.internal.answer(mut c)
+/// Runs one operation, on whatever thread.
+priv fn wk_answer(own: http.Router, meta: http.RequestMeta, mut req: http.Request) -> http.Outcome needs { App, WkPeers } {
+    if meta.route_id >= WK_REST && meta.route_id != http.NO_ROUTE { wk_unmatch(own, mut req) }
+    let c = Ctx.new(move req)
+    c.peer = WkPeers.of(meta.conn_id)
+    let answer = hyper.internal.answer(mut c)
 
-        let open: bool = match c.live { .None => false, .Events { topics, .. } => !topics.is_empty(), _ => true }
-        let Ctx { req: back, .. } = move c
-        req = move back
-        if open && (answer.status == 200 || answer.status == 101) {
-            return .Reply(problem(500, "stream_not_declared", "This answer stays open, but its route does not say so.", "Write `stream: true` on the route."))
-        }
-        .Reply(answer)
+    let open: bool = match c.live { .None => false, .Events { topics, .. } => !topics.is_empty(), _ => true }
+    let Ctx { req: back, .. } = move c
+    req = move back
+    if open && (answer.status == 200 || answer.status == 101) {
+        return .Reply(problem(500, "stream_not_declared", "This answer stays open, but its route does not say so.", "Write `stream: true` on the route."))
     }
+    .Reply(answer)
 }
 
 /// Makes `req` what it is on a server without the routes of [[WkFront]].
@@ -126,9 +127,10 @@ priv fn wk_unmatch(own: http.Router, mut req: http.Request) {
     req.pattern = ""
 }
 
-/// Serves with `options.workers` threads for the operations beside this one.
+/// Serves TLS, a Unix socket or answers that stay open, with `options.workers` threads beside this one.
 priv fn wk_serve(options: Serve, signals: std.sys.SignalWatcher) needs { App, http.Exchange, http.SseHub, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
-    provide { WkPeersLive, WkFront, WkHandler } {
+    let plan = WkPlan { own: wk_router()?, quick: wk_quick() }
+    provide { WkPeersLive, WkFront(plan), WkHandler } {
         let workers = std.num.min<u64>(options.workers, http.WorkerPool.max_workers())
         let pool = try { http.WorkerPool.new(http.WorkerConfig {
             workers,

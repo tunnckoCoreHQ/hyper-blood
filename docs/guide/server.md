@@ -86,7 +86,7 @@ With one child, two of three lost requests were refused while the new child star
 
 ## Slow operations
 
-`hyper.run` reads and writes the sockets on one thread and runs the operations on 8 others, the workers. A slow query or a call to another server holds one worker, and the other requests go on. This needs `std.tasks.PoolTasks` in `provide`.
+`hyper.run` has one thread with the sockets and 8 others, the workers. A slow query or a call to another server holds one worker, and the other requests go on. This needs `std.tasks.PoolTasks` in `provide`.
 
 Two operations can therefore run at the same moment. That is why an API is a `shareable service`: the compiler refuses a layer whose state two threads could break. Keep the state in `std.sync.Atomic`, or in a `std.sync.Mutex` as `BooksInMemory` does:
 
@@ -109,7 +109,9 @@ When every worker is busy, `queue` requests wait, and the next one gets `503` wi
 
 A route with `stream: true` runs on the thread of the sockets, because only that thread can keep an answer open. Such an operation must return quickly.
 
-The way to a worker and back takes longer than a very small operation. For one that never waits, such as a lookup in memory, write `quick: true` on the route. It then runs on the thread of the sockets too:
+The way to a worker and back takes longer than a very small operation. So `hyper.run` measures each route. After 32 runs below 0.05 ms, the thread of the sockets runs the operation itself. When a run then takes more than about a millisecond, a worker takes over the sockets, so the others wait for 1 to 2 milliseconds and not for the operation. The route goes to the workers again until it is fast for a while. You have nothing to declare.
+
+This holds for a port without HTTPS. With HTTPS, a Unix socket, `hyper.run_live` or `hyper.run_sockets`, every operation goes to a worker. There, `quick: true` on a route keeps an operation that never waits on the thread of the sockets:
 
 ```rust
 @derive(hyper.Api)
@@ -119,16 +121,11 @@ pub shareable service Health {
 }
 ```
 
-While a quick operation runs, nobody else gets an answer. So it must not call a database, a file or another server. The plugins of the app run on the same thread for this route, so leave it out when one of them waits, such as sessions in Redis.
+On a port, `quick: true` still saves some CPU time for each request, and more when a client sends several requests at once on one connection. But it is a promise: while a quick operation runs, nobody else gets an answer. So it must not call a database, a file or another server. The plugins of the app run on the same thread for this route, so leave it out when one of them waits, such as sessions in Redis.
 
 With `workers: 0` every operation runs on the thread of the sockets, one after the other. That suits an app whose operations are very short and never wait. `hyper.serve` always works like this.
 
-The page [Benchmarks](benchmarks.md) has the numbers for small operations. A rough measurement on a laptop with 12 threads that was busy with other work, in requests per second:
-
-| Operation | `workers: 0` | `workers: 8` |
-| --- | --- | --- |
-| Returns a text | 55k | 41k |
-| Computes for about 0.2 ms | 5.5k | 21.9k |
+The page [Benchmarks](benchmarks.md) has the numbers for small operations. For one that computes for about 0.2 ms, a rough measurement on a laptop with 12 threads gave 5.5k requests per second with `workers: 0` and 21.9k with `workers: 8`.
 
 ## HTTPS
 

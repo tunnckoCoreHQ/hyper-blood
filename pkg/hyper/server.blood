@@ -50,6 +50,7 @@ pub fn run(options: Serve) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll
     sv_ready(options)?
     let signals = std.sys.Signals.open([.Int, .Term])?
     defer signals.close() ?? ()
+    if options.workers > 0 && options.unix.is_empty() && options.cert.is_empty() { cr_serve(options, signals)?; return }
     if options.workers > 0 || !options.unix.is_empty() || !options.cert.is_empty() {
         sv_plain(options, signals)?
         return

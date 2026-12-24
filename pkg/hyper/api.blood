@@ -28,7 +28,7 @@ namespace hyper
 pub trait api {}
 /// A route. Keys: `path`, `status`, `summary`, `description`, `tags: "a, b"`, `auth: true`, `public: true`,
 /// `scopes: "a b"`, `deprecated: true`, `tool: true`, `hidden: true`, `stream: true` for an answer that stays open, `max_body` in bytes,
-/// and `quick: true` for an operation that never waits, so that no worker has to run it.
+/// and `quick: true` for an operation that never waits: the thread of the sockets runs it, and nobody can take over.
 pub trait get {}
 /// See [[get]].
 pub trait post {}
