@@ -1,0 +1,51 @@
+/// The paths that a plugin answers by itself, beside those of the operations.
+namespace hyper
+
+pub struct OwnPath {
+    /// What [[OwnPaths.at]] gives for a request to this path. Two paths can share one.
+    pub at: u32,
+    pub method: http.Method,
+    /// With an empty path there is no route, for one that a setting turns off.
+    pub path: str,
+    /// The largest body in bytes. `0` leaves the limit of the server, and a `GET` takes no body.
+    pub max_body: u64 = 0,
+}
+
+/// The paths of one plugin. A layer keeps it.
+///
+///     let paths: hyper.OwnPaths = own_paths()
+///     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { hyper.App.routes(mut b)?; paths.add(mut b)? }
+///     fn handle(mut c: hyper.Ctx) -> http.Response {
+///         let .Some(at) = paths.at(c) else { return hyper.App.handle(mut c) }
+///         ..
+///     }
+pub struct OwnPaths { priv first: u32, priv all: Vec<OwnPath> }
+
+/// `owner` is a name that no other plugin has, such as the namespace of the plugin.
+pub fn OwnPaths.new(owner: str, move all: Vec<OwnPath>) -> OwnPaths {
+    // A plugin can stand in an app twice. Its paths differ then, and the ids have to differ too.
+    let named = owner.clone()
+    for p in all { if !p.path.is_empty() { named.push(" ${p.path}") } }
+    OwnPaths { first: route_id(named, 0), all }
+}
+
+/// Adds the paths to the router. Call it after `App.routes`. A worker answers them, so a slow one holds up nobody.
+pub fn OwnPaths.add(p: OwnPaths, mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    for i in 0..p.all.len() {
+        let one = p.all[i]
+        if one.path.is_empty() { continue }
+        let bodiless = one.method is .Get | .Head
+        let most: Option<u64> = if bodiless { .Some(0) } else if one.max_body > 0 { .Some(one.max_body) } else { .None }
+        b.add(one.method, one.path, p.first + i.to_u32(), http.RoutePolicy {
+            max_body: if bodiless { .None } else { most }, body_plan: if bodiless { .Worker { max_bytes: .Some(0) } } else { .Worker {} },
+        })?
+    }
+}
+
+/// Which of the paths the request is for, or `None` when it belongs to somebody else.
+@inline
+pub fn OwnPaths.at(p: OwnPaths, c: Ctx) -> Option<u32> {
+    let id = c.req.route_id
+    if id == http.NO_ROUTE || id < p.first { return .None }
+    match p.all.get_view((id - p.first).to_u64()) { .Some(one) => .Some(one.at), .None => .None }
+}

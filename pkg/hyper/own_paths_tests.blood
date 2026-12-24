@@ -1,0 +1,47 @@
+namespace hyper.own_paths_tests
+
+@derive(hyper.Api)
+shareable service Home {
+    @hyper.get(path: "/")
+    fn home() -> str
+}
+layer HomeLive: Home { fn home() -> str { "home" } }
+
+fn paths_of(prefix: str) -> hyper.OwnPaths {
+    hyper.OwnPaths.new("a plugin", [
+        hyper.OwnPath { at: 7, method: .Get, path: "$prefix/read" },
+        hyper.OwnPath { at: 8, method: .Post, path: "" },
+        hyper.OwnPath { at: 9, method: .Post, path: "$prefix/write", max_body: 4 },
+        hyper.OwnPath { at: 7, method: .Get, path: "$prefix/read/too" },
+    ])
+}
+
+/// Answers with its prefix and what [[hyper.OwnPaths.at]] gave.
+layer Named(prefix: str): hyper.App needs { hyper.App } {
+    let paths: hyper.OwnPaths = paths_of(prefix)
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { hyper.App.routes(mut b)?; paths.add(mut b)? }
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        let .Some(at) = paths.at(c) else { return hyper.App.handle(mut c) }
+        http.Response.text(200, "$prefix $at")
+    }
+    ..
+}
+
+test "a plugin finds its own paths, and the app and the other plugins keep theirs" {
+    // The same plugin two times, each with its paths.
+    provide { HomeLive, Home.App, Named("/a"), Named("/b") } {
+        for prefix in ["/a", "/b"] {
+            hyper.testing.get("$prefix/read").send().expect_text("$prefix 7")
+            hyper.testing.get("$prefix/read/too").send().expect_text("$prefix 7")
+            hyper.testing.post("$prefix/write").send().expect_text("$prefix 9")
+            hyper.testing.post("$prefix/read").send().expect_problem(405, "method_not_allowed")
+        }
+        hyper.testing.get("/").send().expect_text("home")
+        hyper.testing.get("/none").send().expect_problem(404, "not_found")
+    }
+}
+
+test "the same path two times is a clash" {
+    provide { HomeLive, Home.App, Named("/a"), Named("/a"), hyper.Http } { assert (try http.compile_app()).is_err() }
+}

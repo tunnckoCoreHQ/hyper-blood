@@ -26,8 +26,9 @@ pub fn Fixed.answer(f: Fixed, c: hyper.Ctx) -> http.Response {
     answer.with_added_header("ETag", f.etag).with_added_header("Cache-Control", "no-cache").with_added_header("X-Content-Type-Options", "nosniff")
 }
 
-priv const OWNER: str = "hyper.openapi.Serve"
-priv const FIRST_ID: u32 = hyper.route_id(OWNER, 0)
+priv fn own_paths(o: Options) -> hyper.OwnPaths {
+    hyper.OwnPaths.new("hyper.openapi", [hyper.OwnPath { at: 0, method: .Get, path: o.json_path.clone() }, hyper.OwnPath { at: 1, method: .Get, path: o.docs_path.clone() }])
+}
 
 priv fn json_of(options: Options) -> Fixed needs { hyper.App } { Fixed.new(document(hyper.App.spec(), options), "application/json") }
 priv fn page_of(options: Options) -> Fixed needs { hyper.App } { Fixed.new(docs_page(hyper.App.spec(), options), "text/html; charset=utf-8", page_policy()) }
@@ -37,18 +38,17 @@ priv fn page_of(options: Options) -> Fixed needs { hyper.App } { Fixed.new(docs_
 pub layer Serve(options: Options): hyper.App needs { hyper.App } {
     let json: Fixed = json_of(options)
     let page: Fixed = page_of(options)
+    let paths: hyper.OwnPaths = own_paths(options)
 
-    fn spec() -> hyper.Spec { hyper.App.spec() }
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         hyper.App.routes(mut b)?
-        hyper.internal.register(mut b, "", OWNER, 0, .Get, options.json_path, false, 0)?
-        if !options.docs_path.is_empty() { hyper.internal.register(mut b, "", OWNER, 1, .Get, options.docs_path, false, 0)? }
+        paths.add(mut b)?
     }
     fn handle(mut c: hyper.Ctx) -> http.Response {
-        match hyper.internal.index_of(c, FIRST_ID, 2) {
-            0 => json.answer(c),
-            1 => page.answer(c),
-            _ => hyper.App.handle(mut c),
+        match paths.at(c) {
+            .None => hyper.App.handle(mut c),
+            .Some(at) => if at == 0 { json.answer(c) } else { page.answer(c) },
         }
     }
+    ..
 }

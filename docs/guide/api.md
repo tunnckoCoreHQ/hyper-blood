@@ -152,7 +152,27 @@ layer Languages: hyper.App needs { hyper.App } {
 
 ### Paths, settings and failures of a plugin
 
-A plugin with a path of its own adds it in `routes` with the policy `hyper.worker_route()`. Without that policy the path would run on the thread of the sockets, where a slow answer [holds up everybody](server.md#slow-operations). So a server with workers answers `500` with the code `route_not_on_worker` there.
+A plugin with a path of its own lists it in a `hyper.OwnPaths`:
+
+```rust
+fn status_path() -> hyper.OwnPaths { hyper.OwnPaths.new("shelf.status", [hyper.OwnPath { at: 0, method: .Get, path: "/status" }]) }
+
+layer Status: hyper.App needs { hyper.App } {
+    let paths: hyper.OwnPaths = status_path()
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { hyper.App.routes(mut b)?; paths.add(mut b)? }
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        if paths.at(c) is .None { return hyper.App.handle(mut c) }
+        http.Response.text(200, "fine")
+    }
+    ..
+}
+```
+
+- `at` is what `paths.at(c)` gives, so a plugin with many paths can match on it. Two paths can share one.
+- The first argument is a name that no other plugin has.
+- `max_body` limits the body of a path. A `GET` takes none.
+- A worker answers these paths, so a slow one holds up nobody. A route that you add to the router by yourself runs on the thread of the sockets, and a server with workers answers `500` with the code `route_not_on_worker` there.
 
 A plugin can have settings for one operation, such as `@hyper.meta(max_size: "10")`. `hyper.settings` reads them once at the start, by route:
 

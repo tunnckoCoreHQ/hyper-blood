@@ -53,12 +53,15 @@ fn up(port: u16) needs { http.Client, std.sys.Clock } {
     }
 }
 
-/// A plugin with one path that forgot `worker_route`, and one that did not.
+/// A plugin that adds one path by itself and forgets the policy, and one with [[OwnPaths]].
+fn right_path() -> OwnPaths { OwnPaths.new("forgetful", [OwnPath { at: 0, method: .Get, path: "/plugin/right" }]) }
 layer Forgetful: App needs { App } {
+    let paths: OwnPaths = right_path()
+
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         App.routes(mut b)?
         b.add(.Get, "/plugin/forgot", route_id("forgetful", 0))?
-        b.add(.Get, "/plugin/right", route_id("forgetful", 1), worker_route())?
+        paths.add(mut b)?
     }
     fn handle(mut c: Ctx) -> http.Response { if c.path().starts_with("/plugin/") { http.Response.text(200, "plugin") } else { App.handle(mut c) } }
     ..
@@ -184,10 +187,9 @@ test "a full server answers 503 at once" {
     }
 }
 
-test "the operations and the paths of plugins go to the workers, and a stream or a quick one does not" {
-    provide { std.sys.Host, hyper.store.Memory(1000), MillLive, Mill.App, hyper.mcp.Mcp(hyper.mcp.Options {}) } {
+test "the operations go to the workers, and a stream or a quick one does not" {
+    provide { std.sys.Host, hyper.store.Memory(1000), MillLive, Mill.App } {
         let router = wk_router()?
-        assert goes_to_worker(router, route_id("hyper.mcp", 0))
         let own = App.spec().endpoints
         assert own.len() == 7
         for e in own { assert goes_to_worker(router, e.route) != (e.path == "/live" || e.path == "/quick") }

@@ -28,18 +28,21 @@ pub struct Options {
 /// speaks first, so a `GET` for a stream answers `405`.
 pub layer Mcp(move options: Options): hyper.App needs { hyper.App } {
     let server: Option<Server> = open_for(options)
+    let paths: hyper.OwnPaths = own_paths(options)
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         hyper.App.routes(mut b)?
-        b.add(.Post, options.path, hyper.route_id("hyper.mcp", 0), hyper.worker_route(options.max_body))?
+        paths.add(mut b)?
     }
     fn handle(mut c: hyper.Ctx) -> http.Response {
-        if c.route() != hyper.route_id("hyper.mcp", 0) { return hyper.App.handle(mut c) }
+        if paths.at(c) is .None { return hyper.App.handle(mut c) }
         let .Some(s) = server else { return hyper.problem(500, "internal", "Something went wrong.") }
         try { post(s, options, c)? } catch { http.Answered { answer } => answer }
     }
     ..
 }
+
+priv fn own_paths(o: Options) -> hyper.OwnPaths { hyper.OwnPaths.new("hyper.mcp", [hyper.OwnPath { at: 0, method: .Post, path: o.path.clone(), max_body: o.max_body }]) }
 
 priv fn post(server: Server, options: Options, c: hyper.Ctx) -> http.Response needs { hyper.App } fails { http.Answered } {
     check_transport(c, options.allowed_origins)?

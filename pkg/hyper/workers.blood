@@ -11,12 +11,6 @@ namespace hyper
 const WK_REST: u32 = 0xffff_fff0
 const WK_METHODS: [http.Method; 9] = [.Get, .Head, .Post, .Put, .Delete, .Patch, .Options, .Trace, .Query]
 
-/// The policy for a route that a plugin adds by itself in `routes`, so that a worker answers it. A
-/// `max_body` of 0 leaves the limit of the server.
-pub fn worker_route(max_body: u64 = 0) -> http.RoutePolicy {
-    http.RoutePolicy { max_body: if max_body == 0 { .None } else { .Some(max_body) }, body_plan: .Worker {} }
-}
-
 /// The address behind each connection. The reactor asks for it when the first request of a
 /// connection arrives, because later it may work on many sockets before it answers one of them.
 priv shareable service WkPeers {
@@ -66,7 +60,7 @@ priv layer WkFront(plan: view WkPlan): http.Exchange needs { http.Exchange, App,
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
         if wk_forgot(plan.own, meta.route_id) && !plan.quick.contains(meta.route_id) {
-            return .Reply(problem(500, "route_not_on_worker", "This path runs on the thread of the sockets, where a slow answer holds up everybody.", "Add the route with the policy `hyper.worker_route()`."))
+            return .Reply(problem(500, "route_not_on_worker", "This path runs on the thread of the sockets, where a slow answer holds up everybody.", "Add the path with `hyper.OwnPaths`."))
         }
         http.Exchange.handle(meta, mut req, body)
     }
@@ -76,7 +70,7 @@ priv layer WkFront(plan: view WkPlan): http.Exchange needs { http.Exchange, App,
 /// The routes with `quick: true`, which stay on the reactor on purpose.
 priv fn wk_quick() -> Vec<u32> needs { App } { [e.route for e in App.spec().endpoints if e.quick] }
 
-/// Whether a plugin added the route without [[worker_route]]. A route for a stream has to stay on the reactor.
+/// Whether a plugin added the route without [[OwnPaths]]. A route for a stream has to stay on the reactor.
 priv fn wk_forgot(own: http.Router, id: u32) -> bool {
     match own.policy(id) { .Some(p) => !(p.body_plan is .Worker { .. }) && !(p.route_kind is .Sse), .None => false }
 }

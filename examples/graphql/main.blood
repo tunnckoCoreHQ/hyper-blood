@@ -108,17 +108,19 @@ layer RunGraph: graphql.HttpHandler needs { Graph } {
     }
 }
 
-const GRAPHQL: str = "bookshop.graphql"
+fn graphql_path() -> hyper.OwnPaths { hyper.OwnPaths.new("bookshop.graphql", [hyper.OwnPath { at: 0, method: .Post, path: "/graphql", max_body: 1_048_576 }]) }
 
 /// Adds `POST /graphql` to the app. It calls `Books` and not the operations of `Books.App`, so `auth`, `scopes`
 /// and the limits of a route do not hold here. Plugins see one request, whatever it asks for.
 pub layer GraphQL: hyper.App needs { hyper.App, Books } {
+    let paths: hyper.OwnPaths = graphql_path()
+
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         hyper.App.routes(mut b)?
-        b.add(.Post, "/graphql", hyper.route_id(GRAPHQL, 0), hyper.worker_route(1048576))?
+        paths.add(mut b)?
     }
     fn handle(mut c: hyper.Ctx) -> http.Response {
-        if c.route() != hyper.route_id(GRAPHQL, 0) { return hyper.App.handle(mut c) }
+        if paths.at(c) is .None { return hyper.App.handle(mut c) }
         provide { GraphOfBooks, RunGraph, graphql.HttpHandler.App } { http.App.handle(mut c.req) }
     }
     ..
