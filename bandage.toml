@@ -8,6 +8,7 @@ ignore = [
     "bench/http/api.blood",
     # The same book API as `examples/shelf`, because each example can be read and copied alone.
     "examples/shelf_file/main.blood",
+    "examples/shelf_mcp/main.blood",
 ]
 
 # Apps outside this repo call these packages, so a public item without a caller here is not dead.
