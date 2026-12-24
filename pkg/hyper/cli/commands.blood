@@ -33,8 +33,7 @@ priv fn option(name: str, short: str, value: str) -> cli.ArgRole {
 /// because no other command of an app talks to a server.
 priv fn grow(mut out: cli.Spec, s: hyper.Spec, name: str, url: str) -> Vec<Command> {
     let commands: Vec<Command> = []
-    for e in s.endpoints {
-        if e.hidden { continue }
+    for e in s.shown() {
         let group = api_word(e)
         let api = out.find_child(cli.ROOT_CMD, group) ?? {
             let made = cli.sub(mut out, cli.ROOT_CMD, group.clone(), "The operations of ${e.api}")

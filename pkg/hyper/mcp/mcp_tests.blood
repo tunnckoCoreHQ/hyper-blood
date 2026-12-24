@@ -115,11 +115,11 @@ test "the handshake takes the version of the client or gives the latest one" {
 }
 
 test "only the operations that say so are tools" {
-    let names: Vec<str> = [e.id() for e in tools_of(Orders.spec())]
+    let names: Vec<str> = [e.id() for e in Orders.spec().tools()]
     assert names == ["orders_get", "orders_list", "orders_add", "orders_remove", "orders_whoami", "orders_blob", "orders_file"]
     let s = Orders.spec()
     s.endpoints[0].stream = true
-    assert !tools_of(s).any({ e => e.id() == "orders_get" })
+    assert !s.tools().any({ e => e.id() == "orders_get" })
 }
 
 test "a tool says its input, its output and what it does" {

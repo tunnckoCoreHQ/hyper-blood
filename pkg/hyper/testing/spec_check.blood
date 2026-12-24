@@ -10,20 +10,8 @@ pub fn breaches(s: hyper.Spec, e: hyper.Endpoint, answer: http.Response) -> Vec<
     let read = try std.json.decode_bytes<hyper.Problem>(answer.body.as_bytes())
     let .Ok(p) = read else { return ["the failure ${answer.status} is not a problem document"] }
     if p.status != answer.status { return ["the problem says ${p.status} and the response ${answer.status}"] }
-    if e.failures.any({ f => f.status == answer.status && f.code == p.code }) || is_own(e, answer.status, p.code) { return [] }
+    if e.all_failures().any({ f => f.status == answer.status && f.code == p.code }) { return [] }
     ["the spec has no failure ${answer.status} ${p.code} for this operation"]
-}
-
-/// The refusals that Hyper answers by itself, so no operation declares them.
-priv fn is_own(e: hyper.Endpoint, status: u16, code: str) -> bool {
-    match code {
-        "validation_failed" => status == 400,
-        "invalid_json" | "json_too_deep" => status == 400 && e.body.media == "application/json",
-        "unauthorized" => status == 401 && e.auth,
-        "forbidden" => status == 403 && e.scopes.len() > 0,
-        "unsupported_media_type" => status == 415 && !e.body.media.is_empty(),
-        _ => false,
-    }
 }
 
 priv fn reply_breaches(s: hyper.Spec, e: hyper.Endpoint, answer: http.Response) -> Vec<str> {

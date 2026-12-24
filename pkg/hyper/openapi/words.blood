@@ -53,8 +53,7 @@ pub struct Group { pub name: str, pub endpoints: Vec<hyper.Endpoint> }
 /// The operations that are not hidden, by their first tag.
 pub fn groups_of(spec: hyper.Spec) -> Vec<Group> {
     let out: Vec<Group> = []
-    for e in spec.endpoints {
-        if e.hidden { continue }
+    for e in spec.shown() {
         let name = e.tags.get_cloned(0) ?? "Operations"
         let at: u64 = out.len()
         for i in 0..out.len() { if out[i].name == name { at = i } }
@@ -67,8 +66,7 @@ pub fn groups_of(spec: hyper.Spec) -> Vec<Group> {
 /// Each named type that an operation uses, without the ones that only a hidden operation uses.
 pub fn defs_of(spec: hyper.Spec) -> Vec<hyper.Def> {
     let types: Vec<hyper.Type> = []
-    for e in spec.endpoints {
-        if e.hidden { continue }
+    for e in spec.shown() {
         for p in e.params { types.push(p.ty.clone()) }
         types.push(e.body.ty.clone())
         types.push(e.reply.ty.clone())

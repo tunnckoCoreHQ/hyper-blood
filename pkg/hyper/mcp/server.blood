@@ -47,7 +47,7 @@ priv fn compile() -> http.Router needs { hyper.App } fails { http.RouteConflict 
 
 pub fn Server.open(instructions: str, resource_metadata: str) -> Server needs { hyper.App } fails { http.RouteConflict } {
     let spec = hyper.App.spec()
-    let tools = tools_of(spec)
+    let tools = spec.tools()
     let hello = Hello {
         name: if spec.title.is_empty() { "hyper" } else { spec.title.clone() }, version: spec.version.clone(),
         instructions: if instructions.is_empty() { spec.description.clone() } else { instructions.clone() },

@@ -380,3 +380,21 @@ pub fn hyper.internal.principal(c: Ctx) -> Principal fails { http.Answered } {
     match c.principal { .Some(p) => p.clone(), .None => Principal { subject: "" } }
 }
 pub fn hyper.internal.principal_opt(c: Ctx) -> Option<Principal> { c.principal.clone() }
+
+/// How the derived dispatcher refuses a request for `e` by itself, before the operation runs. A new refusal in this file or in [[guard]] needs its line here, and a test holds the two together.
+pub fn Endpoint.refusals(e: Endpoint) -> Vec<FailureSpec> {
+    let out: Vec<FailureSpec> = []
+    let json = e.body.media == "application/json"
+    let typed = json || e.body.media == "application/x-www-form-urlencoded"
+    if typed || !e.params.is_empty() {
+        out.push(FailureSpec { status: 400, code: "validation_failed", message: "The request does not match the schema.", fix: "Correct the fields in `issues`." })
+    }
+    if json {
+        out.push(FailureSpec { status: 400, code: "invalid_json", message: "The body is not valid JSON.", fix: "Send one JSON value." })
+        out.push(FailureSpec { status: 400, code: "json_too_deep", message: "The JSON nests deeper than ${std.json.MAX_DEPTH} levels.", fix: "Flatten it." })
+    }
+    if e.auth { out.push(FailureSpec { status: 401, code: "unauthorized", message: "This needs a known caller.", fix: "Send valid credentials." }) }
+    if !e.scopes.is_empty() { out.push(FailureSpec { status: 403, code: "forbidden", message: "The caller needs the scopes: ${std.text.join(e.scopes, ", ")}." }) }
+    if typed { out.push(FailureSpec { status: 415, code: "unsupported_media_type", message: "The body must be ${e.body.media}." }) }
+    out
+}

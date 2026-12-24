@@ -402,7 +402,7 @@ priv fn plan_groups(spec: hyper.Spec, shown: Vec<hyper.Endpoint>, style: Style, 
 }
 
 priv fn plan(spec: hyper.Spec, options: Options, style: Style) -> Plan {
-    let shown: Vec<hyper.Endpoint> = [e.clone() for e in spec.endpoints if !e.hidden]
+    let shown: Vec<hyper.Endpoint> = spec.shown()
     let names = Names.new(style.types_taken)
 
     let types = plan_types(spec, shown, style, mut names)

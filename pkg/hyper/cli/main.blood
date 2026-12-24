@@ -60,8 +60,7 @@ priv const APP_COMMANDS: [str; 6] = ["serve", "mcp", "routes", "openapi", "clien
 
 /// What to rename when an API has the name of a command of the app.
 priv fn clash(s: hyper.Spec) -> Option<str> {
-    for e in s.endpoints {
-        if e.hidden { continue }
+    for e in s.shown() {
         let word = api_word(e)
         for taken in APP_COMMANDS {
             if word == taken { return .Some("the service `${e.api}` and the command `$taken` of the app have the same name. Rename the service, such as `${e.api}Api`.") }
@@ -119,7 +118,7 @@ priv fn serve_tools(given: Vec<str>, token: str, dev: bool) -> u8 needs { hyper.
 
 priv fn list_routes(s: hyper.Spec, json: bool) -> u8 needs { std.sys.Stdio } {
     let all = [Route {
-        method: http.method_name(e.method).clone(), path: e.path.clone(), operation: e.id(), auth: e.auth, scopes: e.scopes.clone(), tool: e.tool, hidden: e.hidden,
+        method: http.method_name(e.method).clone(), path: e.path.clone(), operation: e.id(), auth: e.auth, scopes: e.scopes.clone(), tool: e.is_tool(), hidden: e.hidden,
     } for e in s.endpoints]
     if json { return if write("${std.json.encode(all)}\n") { EXIT_OK } else { EXIT_FAILED } }
 

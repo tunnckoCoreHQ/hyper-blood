@@ -28,6 +28,8 @@ The page adds its policy to its own response only, and it never removes one. A p
 
 ## What the document adds
 
-The dispatcher answers some requests before the operation runs: bad input, an unknown caller, a missing scope or the wrong media type. The function `failures_of` in [[pkg/hyper/openapi/document.blood]] adds them, because the spec holds only the failures of the operation.
+The dispatcher answers some requests before the operation runs: bad input, an unknown caller, a missing scope or the wrong media type. The spec holds only the failures of the operation, so `Endpoint.refusals` in [[pkg/hyper/api.blood]] says which ones those are.
+
+It stands beside the code that refuses, and every output asks `Endpoint.all_failures`. A test sends each kind of operation everything that can be refused, and compares.
 
 Two templates that differ only in the names of their parameters are one path in OpenAPI. The document then uses the names of the first one.

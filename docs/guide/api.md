@@ -113,7 +113,7 @@ pub enum BookError {
 
 ## Access
 
-`auth: true` on a route, or on `@hyper.api(..)` for all of them, needs a known caller. `scopes: "books:read books:write"` needs a caller with every scope. Without an auth plugin such a route answers `401`, so a plugin that you forget never opens a route.
+`auth: true` on a route, or on `@hyper.api(..)` for all of them, needs a known caller. So does a parameter of the type `hyper.Principal`, also without `auth: true`. `scopes: "books:read books:write"` needs a caller with every scope. Without an auth plugin such a route answers `401`, so a plugin that you forget never opens a route.
 
 ## Plugins
 

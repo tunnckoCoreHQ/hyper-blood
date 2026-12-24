@@ -178,3 +178,31 @@ pub fn Spec.by_route(s: Spec, route: u32) -> Option<Endpoint> {
     }
     .None
 }
+
+/// The operations that the public outputs show, so not the ones with `hidden: true`.
+pub fn Spec.shown(s: Spec) -> Vec<Endpoint> { s.endpoints.filter({ e => !e.hidden }) }
+
+/// The operations that models can call, each id once.
+pub fn Spec.tools(s: Spec) -> Vec<Endpoint> {
+    let out: Vec<Endpoint> = []
+    for e in s.endpoints {
+        if e.is_tool() && !out.any({ t => t.id() == e.id() }) { out.push(e.clone()) }
+    }
+    out
+}
+
+/// Whether models can call the operation. A hidden one is no tool, and neither is a stream, because a tool call has one whole answer.
+pub fn Endpoint.is_tool(e: Endpoint) -> bool { e.tool && !e.hidden && !e.stream }
+
+/// Whether a success has a body. `HEAD` has none, whatever the operation returns.
+pub fn Endpoint.sends_body(e: Endpoint) -> bool { !e.reply.media.is_empty() && !(e.method is .Head) }
+
+/// Every way in which a caller can be refused: what the operation and the plugins declare, each once, and then the [[Endpoint.refusals]].
+pub fn Endpoint.all_failures(e: Endpoint) -> Vec<FailureSpec> {
+    let out: Vec<FailureSpec> = []
+    for f in e.failures {
+        if !out.any({ x => x.status == f.status && x.code == f.code }) { out.push(f.clone()) }
+    }
+    for f in e.refusals() { out.push(f.clone()) }
+    out
+}
