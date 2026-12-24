@@ -1,0 +1,80 @@
+name: daily
+
+# Releases `master` once a day, with nobody in between. See the page
+# lat.md/release.md.
+#
+# When `master` has commits since the last tag, the job opens the release PR,
+# approves it, and waits until it is merged. The checks and the merge queue run
+# as for any other pull request. The merge changes the version, so release.yml
+# then makes the tag, the GitHub release, and the deploy, and the job waits for
+# them too. Without a commit it does nothing.
+#
+# A failure opens or updates one issue, which the next good run closes.
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: daily
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: depot-ubuntu-24.04
+    timeout-minutes: 75
+    permissions:
+      checks: read
+      contents: write
+      issues: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Find what there is to release
+        id: plan
+        run: bash .depot/run.sh bash .depot/daily.sh plan
+      - name: Open or update the release PR
+        id: pr
+        if: steps.plan.outputs.version != ''
+        env:
+          OLD: ${{ steps.plan.outputs.old }}
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: bash .depot/run.sh bash .depot/daily.sh open
+      - name: Approve the release PR
+        id: approve
+        if: steps.plan.outputs.version != ''
+        env:
+          APPROVER_TOKEN: ${{ secrets.OLSTENLARCK_HQ_PAT }}
+          PR: ${{ steps.pr.outputs.pr }}
+          COMMIT: ${{ steps.pr.outputs.commit }}
+        run: bash .depot/run.sh bash .depot/daily.sh approve
+      - name: Wait for the merge
+        id: merge
+        if: steps.approve.outputs.approved == 'true'
+        env:
+          PR: ${{ steps.pr.outputs.pr }}
+        run: bash .depot/run.sh bash .depot/land.sh wait "$PR"
+      - name: Wait for the release
+        if: steps.merge.outputs.merged == 'true'
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: bash .depot/run.sh bash .depot/daily.sh published
+
+      - name: Close the issue of an earlier failure
+        run: bash .depot/land.sh passed hyper-blood-release
+      - id: failure
+        if: failure()
+        run: bash .depot/run.sh failure
+      - name: Open or update the issue
+        if: failure()
+        env:
+          FAILURE: ${{ steps.failure.outputs.failure }}
+        run: bash .depot/daily.sh report
