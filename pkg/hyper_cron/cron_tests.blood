@@ -52,19 +52,19 @@ test "a wrong job stops the start" {
 }
 
 test "a tick runs once, a run never overlaps, and a failure frees the job" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Fs.Empty, std.Log.Null, hyper.store.Memory(100000), RunsLive, Work } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Fs.Empty, std.Log.Null, hyper.store.Memory(100000), RunsLive, Work } {
         let p = one("@daily")?
         assert tick(p, 1) is .Ran && tick(p, 1) is .Elsewhere
-        std.sys.Clock.sleep(std.time.millis(5))
+        std.sys.Clock.TestControl.advance(std.time.millis(5))
         assert tick(p, 2) is .Ran
-        std.sys.Clock.sleep(std.time.millis(5))
+        std.sys.Clock.TestControl.advance(std.time.millis(5))
         assert trigger(p) is .Ran
-        std.sys.Clock.sleep(std.time.millis(5))
+        std.sys.Clock.TestControl.advance(std.time.millis(5))
         hyper.store.Store.set(hyper.store.key("cron", ["run", "j"]), "other", 60000)?
         assert trigger(p) is .Busy
         let bad = plans([Job { name: "bad", schedule: "@daily" }])?[0].clone()
         assert trigger(bad) is .Broke
-        std.sys.Clock.sleep(std.time.millis(5))
+        std.sys.Clock.TestControl.advance(std.time.millis(5))
         assert trigger(bad) is .Broke && Runs.seen() == ["j", "j", "j", "bad", "bad"]
     }
 }
@@ -116,11 +116,8 @@ test "every job runs at its times, twenty at once, until the task is cancelled" 
         let jobs: Vec<Job> = [Job { name: "fast", schedule: "@every 200ms" }]
         for i in 0..20 { jobs.push(Job { name: "slow$i", schedule: "@every 200ms" }) }
         let all = plans(jobs)?
-        scope {
-            let t = fork { run(all) }
-            std.sys.Clock.sleep(std.time.millis(1500))
-            std.tasks.Task.cancel(move t)
-        }
+        let stopped = try { with_timeout(std.time.millis(1500)) { run(all) }; false } catch { std.tasks.Timeout => true }
+        assert stopped
         let seen = Runs.seen()
         let fast: u64 = 0
         for s in seen { if s == "fast" { fast += 1 } }

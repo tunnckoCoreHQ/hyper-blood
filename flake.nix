@@ -6,12 +6,15 @@
   outputs = { nixpkgs, ... }:
     let
       pkgs = nixpkgs.legacyPackages.x86_64-linux;
+      # workspace.blood has the version and the checksum. Its text goes on one line, because `.` does not match a newline.
+      workspace = builtins.replaceStrings [ "\n" ] [ " " ] (builtins.readFile ./workspace.blood);
+      pin = builtins.match ".*// sha256: ([0-9a-f]+) +toolchain: \"([0-9.]+)\".*" workspace;
       blood = pkgs.stdenv.mkDerivation rec {
         pname = "blood";
-        version = "0.0.19";
+        version = builtins.elemAt pin 1;
         src = pkgs.fetchurl {
           url = "https://github.com/anomalyco/blood/releases/download/v${version}/blood-${version}-linux-x86_64.tar.gz";
-          sha256 = "1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8";
+          sha256 = builtins.elemAt pin 0;
         };
         sourceRoot = ".";
         # Blood refuses a std-store that another binary built, and patchelf makes it another binary.

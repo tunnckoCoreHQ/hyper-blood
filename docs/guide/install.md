@@ -4,7 +4,9 @@ description: How to add Hyper to a Blood project
 
 # Install
 
-You need [Blood](https://blood-lang.org) 0.0.19 and Clang 16 or newer.
+You need [Blood](https://blood-lang.org) 0.0.21 and Clang 16 or newer.
+
+Hyper also compiles and runs on 0.0.19. Do not stay there: 0.0.20 fixed memory-safety bugs in the ownership checker of Blood.
 
 ```sh
 blood new shelf

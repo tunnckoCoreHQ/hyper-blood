@@ -117,10 +117,10 @@ test "the SQLite store does what every store does, in a real file" {
         let path = dir.join("app.db")?
         provide { hyper_sqlite.Store(path) } { check_store("s")? }
         // What was written is there after the file is opened again.
-        provide { hyper_sqlite.Store(path) } {
+        provide { std.sys.Clock.Test, hyper_sqlite.Store(path) } {
             assert Store.get("s:kept")? == .Some("y") && Store.get("s:long")? == .Some("z")
             for i in 0..hyper_sqlite.SWEEP_EVERY { Store.set("s:sweep", "$i", 1)? }
-            std.sys.Clock.sleep(std.time.millis(5))
+            std.sys.Clock.TestControl.advance(std.time.millis(5))
             for i in 0..hyper_sqlite.SWEEP_EVERY { Store.set("s:sweep2", "$i", 0)? }
         }
         let db = bsqlite.Database.open(path)?
