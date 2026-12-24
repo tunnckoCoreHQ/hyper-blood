@@ -15,6 +15,7 @@ It makes input from the description, and the server reads it with the codec and 
 
 - Valid input that is refused is a finding only when the generator is sure. A pattern without an example, an unknown format and a rule that is a function make it unsure.
 - A runtime trap ends the process, so no code can report it. The test runner names the place of the trap, and the seed sends the same requests again.
+- It also sends hostile headers, because the plugins read those and no spec describes them. Only a `5xx` or a trap is a finding there. [[pkg/hyper/testing/hostile.blood]] lists the headers, and a plugin that reads a new one adds it.
 - The number of the seed decides every request, so a finding comes back with `--seed`.
 
 ## The supervisor
