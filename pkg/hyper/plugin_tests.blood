@@ -10,11 +10,3 @@ test "a weight of zero refuses a coding, and part of a name is not the name" {
     assert !hyper.internal.accepts("", "gzip")
     assert !hyper.internal.accepts(";;,;q=,,", "gzip")
 }
-
-test "Vary grows and never repeats a name" {
-    let r = hyper.internal.vary(http.Response.empty(200), "Origin")
-    r = hyper.internal.vary(r, "Accept")
-    r = hyper.internal.vary(r, "origin")
-    assert r.header("Vary") == .Some("Origin, Accept")
-    assert hyper.internal.vary(http.Response.empty(200).with_header("Vary", "*"), "Accept").header("Vary") == .Some("*")
-}

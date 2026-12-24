@@ -47,6 +47,7 @@ layer NewsLive: News needs { Runs, hyper.store.Store, std.sys.Random } {
             "missing" => http.Response.text(404, "${Runs.next()}"),
             "partial" => http.Response.text(206, "${Runs.next()}"),
             "lang" => r.with_header("Vary", "Accept-Language").with_header("Cache-Control", "public, max-age=5"),
+            "two" => { c.set_header("Vary", "Accept-Language"); r.with_header("Vary", "X-Unit") },
             "big" => http.Response.text(200, std.text.repeat("x", 5000)),
             "broken" => if Runs.broken() { http.Response.text(500, "down") } else { r },
             "bytes" => http.Response.bytes(200, [255, 0, Runs.next().to_u8()]),
@@ -115,6 +116,9 @@ test "Vary keeps the answers for two languages apart" {
         assert body("/kinds/lang", "Accept-Language: de\r\n") == "de 1" && body("/kinds/lang", "Accept-Language: fr\r\n") == "fr 2"
         assert body("/kinds/lang", "Accept-Language: de\r\n") == "de 1" && body("/kinds/lang", "Accept-Language: fr\r\n") == "fr 2" && body("/kinds/lang") == "- 3"
         assert hyper.call(.Get, "/kinds/lang").header("Cache-Control") == .Some("public, max-age=5")
+        // One name on the response and one from the context: both keep answers apart.
+        assert body("/kinds/two", "Accept-Language: de\r\nX-Unit: m\r\n") == "de 4" && body("/kinds/two", "Accept-Language: de\r\nX-Unit: ft\r\n") == "de 5"
+        assert body("/kinds/two", "Accept-Language: fr\r\nX-Unit: m\r\n") == "fr 6" && body("/kinds/two", "Accept-Language: de\r\nX-Unit: m\r\n") == "de 4"
     }
 }
 

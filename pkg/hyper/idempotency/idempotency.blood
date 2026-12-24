@@ -102,7 +102,7 @@ pub layer Plugin(move config: Config): hyper.App needs { hyper.App, hyper.store.
             },
         }
 
-        let before = c.reply_headers.len()
+        let before = c.mark()
         let stranger = c.principal is .None
         let answer = hyper.App.handle(mut c)
         // An auth plugin on the inside: the key did not hold who calls, so nobody gets this answer again.

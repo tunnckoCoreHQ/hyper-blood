@@ -19,8 +19,8 @@ pub struct Ctx {
     pub principal: Option<Principal> = .None,
     /// What plugins pass to each other and to the operation.
     pub vars: Map<str, str> = Map.new(),
-    /// Headers that go on the response, whoever makes it.
-    pub reply_headers: Vec<(str, str)> = [],
+    /// What [[Ctx.set_header]] got. An empty name is one that [[Ctx.set_reply]] took away.
+    priv reply_headers: Vec<(str, str)> = [],
     /// The address of the socket, or `""`. [[client_ip]] is the address of the caller.
     pub peer: str = "",
     /// Whether this server speaks TLS with the caller by itself.
@@ -43,7 +43,6 @@ pub fn Ctx.route(c: Ctx) -> u32 { c.req.route_id }
 pub fn Ctx.method(c: Ctx) -> http.Method { c.req.method() }
 pub fn Ctx.path(c: Ctx) -> str { std.bytes.to_str(c.req.path()) ?? "" }
 pub fn Ctx.header(c: Ctx, name: str) -> Option<str> { c.req.header(name) }
-pub fn Ctx.set_header(mut c: Ctx, name: str, value: str) { c.reply_headers.push((name.clone(), value.clone())) }
 pub fn Ctx.set(mut c: Ctx, key: str, value: str) { c.vars.insert(key.clone(), value.clone()) }
 pub fn Ctx.get(c: Ctx, key: str) -> Option<str> { c.vars.lookup(key) }
 

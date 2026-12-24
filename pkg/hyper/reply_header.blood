@@ -1,0 +1,70 @@
+/// The headers of an answer, for plugins.
+///
+/// A header can stand on the response, or an operation or a plugin gave it to [[Ctx.set_header]], and the server puts the two together at the end. These functions know both places, so a plugin asks here and never the response alone.
+namespace hyper
+
+/// Adds the header to the answer, whoever makes it. A second call with the same name adds a second line.
+pub fn Ctx.set_header(mut c: Ctx, name: str, value: str) { c.reply_headers.push((name.clone(), value.clone())) }
+
+/// The header `name` as the caller will get it, or `None`. Several lines come as one with commas, which HTTP says is the same. Only `Set-Cookie` is not made for that.
+pub fn Ctx.reply_header(c: Ctx, r: http.Response, name: str) -> Option<str> {
+    let out: Option<str> = .None
+    if name.eq_ignore_ascii_case("Content-Type") { out = .Some(if r.content_type.is_empty() { "text/plain; charset=utf-8" } else { r.content_type.clone() }) }
+    for value in hyper.internal.header_lines(r.headers, name) { out = rh_joined(out, value) }
+    for (k, v) in c.reply_headers {
+        if k.eq_ignore_ascii_case(name) { out = if name.eq_ignore_ascii_case("Content-Type") { .Some(v.clone()) } else { rh_joined(out, v) } }
+    }
+    out
+}
+
+priv fn rh_joined(all: Option<str>, one: str) -> Option<str> { match all { .Some(a) => .Some("$a, $one"), .None => .Some(one.clone()) } }
+
+/// Gives the answer the header `name` with this value and no other, or takes it away with `None`. Every other header keeps its place.
+pub fn Ctx.set_reply(mut c: Ctx, mut r: http.Response, name: str, value: Option<str>) {
+    // A removed one leaves an empty name, so that a [[Mark]] of a plugin outside still counts right.
+    let left = value.clone()
+    for i in 0..c.reply_headers.len() {
+        if !c.reply_headers[i].0.eq_ignore_ascii_case(name) { continue }
+        c.reply_headers[i] = match left { .Some(v) => (name.clone(), v.clone()), .None => ("", "") }
+        left = .None
+    }
+    if name.eq_ignore_ascii_case("Content-Type") {
+        if left is .Some(v) { r.content_type = v }
+        return
+    }
+    if left is .Some(v) {
+        r = std.mem.replace(mut r, http.Response.empty(200)).with_header(name, v)
+    } else if hyper.internal.has_header(r.headers, name) {
+        r.headers = std.text.join([line.clone() for line in r.headers.split("\r\n") if !hyper.internal.is_header(line, name)], "\r\n")
+    }
+}
+
+/// Puts `name` into `Vary`, so a cache keeps the answers for two values of that request header apart.
+pub fn Ctx.vary(mut c: Ctx, mut r: http.Response, name: str) {
+    let old = c.reply_header(r, "Vary") ?? ""
+    if hyper.internal.list_has(old, "*") || hyper.internal.list_has(old, name) { return }
+    c.set_reply(mut r, "Vary", .Some(if old.is_empty() { name.clone() } else { "$old, $name" }))
+}
+
+/// A moment before the inner app ran, from [[Ctx.mark]].
+@derive(Copy)
+pub struct Mark { priv at: u64 }
+
+/// Call it before the inner app. What [[Ctx.set_header]] gets after it belongs to the inner app, and what it got before to the plugins outside.
+pub fn Ctx.mark(c: Ctx) -> Mark { Mark { at: c.reply_headers.len() } }
+
+/// Every header that [[Ctx.set_header]] got since `m`.
+pub fn Ctx.set_since(c: Ctx, m: Mark) -> Vec<(str, str)> { [(c.reply_headers[i].0.clone(), c.reply_headers[i].1.clone()) for i in m.at..c.reply_headers.len() if !c.reply_headers[i].0.is_empty()] }
+
+/// Forgets every header since `m`, for a plugin that sends another answer than the one of the inner app.
+pub fn Ctx.rewind(mut c: Ctx, m: Mark) { c.reply_headers.truncate(m.at) }
+
+pub fn hyper.internal.is_header(line: str, name: str) -> bool { line.len() > name.len() && line.byte(name.len()) == ':' && line[0..name.len()].eq_ignore_ascii_case(name) }
+
+pub fn hyper.internal.has_header(lines: str, name: str) -> bool { !lines.is_empty() && lines.split("\r\n").any({ line => hyper.internal.is_header(line, name) }) }
+
+/// Every value of `name` in the header lines `lines`.
+pub fn hyper.internal.header_lines(lines: str, name: str) -> Vec<str> {
+    if lines.is_empty() { return [] }
+    [line[name.len() + 1..].trim().clone() for line in lines.split("\r\n") if hyper.internal.is_header(line, name)]
+}

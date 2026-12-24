@@ -425,15 +425,9 @@ priv fn with_cookies(mut c: hyper.Ctx, move answer: http.Response, outcome: Outc
         .Clear => ("", 0u64),
         .Issue { id, max_age_s } => (id.clone(), max_age_s),
     }
-    let others: Vec<(str, str)> = []
-    for (k, v) in c.reply_headers {
-        if !CACHE_HEADERS.any({ h => k.eq_ignore_ascii_case(h) }) { others.push((k.clone(), v.clone())) }
-    }
-    c.reply_headers = others
     for h in CACHE_HEADERS {
-        if answer.header(h) is .Some(_) { answer = answer.with_header(h, if h == "Expires" { "0" } else { "no-store" }) }
+        if h == "Cache-Control" || c.reply_header(answer, h).is_some() { c.set_reply(mut answer, h, .Some(if h == "Expires" { "0" } else { "no-store" })) }
     }
-    answer = answer.with_header("Cache-Control", "no-store")
 
     let token = if id.is_empty() { "" } else { hyper.csrf.token(id) }
     for line in [cookie_line(config, config.cookie, id, max_age, true), cookie_line(config, config.csrf_cookie, token, max_age, false)] {
@@ -444,8 +438,7 @@ priv fn with_cookies(mut c: hyper.Ctx, move answer: http.Response, outcome: Outc
 
 /// An answer to a session is private, unless the operation says how to cache it.
 priv fn private_by_default(c: hyper.Ctx, move answer: http.Response) -> http.Response {
-    let said = answer.header("Cache-Control").is_some() || c.reply_headers.any({ h => h.0.eq_ignore_ascii_case("Cache-Control") })
-    if said { answer } else { answer.with_added_header("Cache-Control", "private, no-cache") }
+    if c.reply_header(answer, "Cache-Control").is_some() { answer } else { answer.with_added_header("Cache-Control", "private, no-cache") }
 }
 
 /// Gives each request its session. Put it after the plugins that cache or compress answers, and

@@ -2,6 +2,14 @@
 
 Each one is a folder of `pkg/hyper` with a layer `Plugin` that takes a `Config`. This page gives the reasons that their code cannot show.
 
+## The headers of an answer
+
+A header stands on the response or in the context, because an operation with a typed answer has no response to put it on. [[pkg/hyper/reply_header.blood]] is the only file that knows both places.
+
+- One place would be simpler. But the inner app would then have to give its headers to the response, and a header of a plugin such as a policy of `csp` would replace the one of the operation. Today both go out, and a browser obeys the stricter one.
+- Several lines of a header read as one, because HTTP says that they mean the same. A plugin that saw only the first `Vary` gave a MessagePack answer to a caller who asked for JSON.
+- A header that is taken away leaves an empty entry, so a mark that a plugin outside set before still counts right.
+
 ## A bad config stops the start
 
 A plugin compiles its config in a step of its layer, and that step fails with `hyper.BadConfig` from [[pkg/hyper/plugin.blood]]. The program then ends before it serves a request, so an unsafe setting never runs.

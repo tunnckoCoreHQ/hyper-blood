@@ -1,4 +1,4 @@
-/// What the plugins share: the refusal of a bad configuration, and the headers of an answer.
+/// What the plugins share: the refusal of a bad configuration, and the headers of a request.
 namespace hyper
 
 /// A plugin refuses its configuration when the program starts, before it serves a request.
@@ -6,18 +6,6 @@ namespace hyper
 pub struct BadConfig {
     pub plugin: str,
     pub reason: str,
-}
-
-/// The first value of the response header `name`, on `r` or from [[Ctx.set_header]].
-pub fn Ctx.reply_header(c: Ctx, r: http.Response, name: str) -> Option<str> {
-    let low = std.text.ascii_lower_str(name)
-    for (k, v) in c.reply_headers {
-        if std.text.ascii_lower_str(k) == low { return .Some(v.clone()) }
-    }
-    if low == "content-type" {
-        return .Some(if r.content_type.is_empty() { "text/plain; charset=utf-8" } else { r.content_type.clone() })
-    }
-    r.header(name)
 }
 
 /// Every value of the request header `name`. A caller can send a header twice, and the first line alone would hide the second.
@@ -48,14 +36,6 @@ pub fn hyper.internal.list_has(list: str, item: str) -> bool {
         if std.text.ascii_lower_str(part.trim()) == want { return true }
     }
     false
-}
-
-/// `r` with `name` in `Vary`, so a cache keeps the answers for two values of that header apart.
-pub fn hyper.internal.vary(move r: http.Response, name: str) -> http.Response {
-    match r.header("Vary") {
-        .None => r.with_header("Vary", name),
-        .Some(old) => if old.trim() == "*" || hyper.internal.list_has(old, name) { r } else { r.with_header("Vary", "$old, $name") },
-    }
 }
 
 /// Whether `Accept` or `Accept-Encoding` names `token` with a weight above zero. A wildcard does

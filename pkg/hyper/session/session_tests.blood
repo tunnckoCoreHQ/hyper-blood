@@ -308,7 +308,7 @@ test "an answer with a cookie is never for a cache, and other answers have no co
         let jar = hyper.testing.Visitor {}
         let r = send(mut jar, .Post, "/public")
         assert cookies(r).len() == 2
-        assert r.header("Cache-Control") == .Some("no-store") && r.header("CDN-Cache-Control").is_none() && r.header("X-Kept") == .Some("1")
+        assert r.header("Cache-Control") == .Some("no-store") && r.header("CDN-Cache-Control") == .Some("no-store") && r.header("X-Kept") == .Some("1")
         assert !std.text.ascii_lower_str(r.response.headers).contains("public")
         let next = send(mut jar, .Get, "/me")
         assert cookies(next).is_empty() && next.header("Cache-Control") == .Some("private, no-cache")

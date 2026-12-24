@@ -1,0 +1,78 @@
+namespace hyper
+
+/// A request on its way, with the headers in `context` from [[Ctx.set_header]].
+fn with_context(context: Vec<(str, str)>) -> Ctx fails { std.NotFound } {
+    let raw = std.bytes.Bytes.new()
+    raw.push_str("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    let scan: u64 = 0
+    let .Whole { req, .. } = http.next_request(raw.view_of(), mut scan, 65536) else { fail std.NotFound {} }
+    let c = Ctx.new(http.Request.from_wire(req, move raw))
+    for (k, v) in context { c.set_header(k, v) }
+    c
+}
+fn with_lines(lines: Vec<(str, str)>) -> http.Response {
+    let r = http.Response.text(200, "")
+    for (k, v) in lines { r = r.with_added_header(k, v) }
+    r
+}
+/// What goes on the wire, in its order.
+fn on_wire(c: Ctx, r: http.Response) -> str {
+    let out = r.headers.clone()
+    for (k, v) in c.set_since(Mark { at: 0 }) { out.push("$k: $v\r\n") }
+    out.replace("\r\n", "|")
+}
+
+test "a plugin reads and changes a header the same way, wherever it stands" {
+    let both: Vec<(Vec<(str, str)>, Vec<(str, str)>)> = [
+        ([("etag", "v1")], []),
+        ([], [("etag", "v1")]),
+    ]
+    for (context, lines) in both {
+        let (c, r) = (with_context(context)?, with_lines(lines))
+        assert c.reply_header(r, "ETag") == .Some("v1") && c.reply_header(r, "Vary") is .None
+        c.set_reply(mut r, "ETag", .Some("W/v1"))
+        assert on_wire(c, r) == "ETag: W/v1|"
+        c.vary(mut r, "Origin")
+        c.vary(mut r, "Accept")
+        c.vary(mut r, "origin")
+        assert c.reply_header(r, "vary") == .Some("Origin, Accept")
+        c.set_reply(mut r, "etag", .None)
+        assert on_wire(c, r) == "Vary: Origin, Accept|" && c.reply_header(r, "ETag") is .None
+    }
+}
+
+test "every line of a header counts, and one takes the place of all" {
+    let c = with_context([("X-Outer", "1"), ("Vary", "Accept-Language"), ("Vary", "Cookie"), ("X-Last", "2")])?
+    let r = with_lines([("Link", "a"), ("Vary", "Origin"), ("Vary", "Accept")])
+    assert c.reply_header(r, "Vary") == .Some("Origin, Accept, Accept-Language, Cookie")
+    c.vary(mut r, "Accept")
+    assert c.reply_header(r, "Vary") == .Some("Origin, Accept, Accept-Language, Cookie")
+    c.vary(mut r, "X-New")
+    // The others keep their place.
+    assert on_wire(c, r) == "Link: a|X-Outer: 1|Vary: Origin, Accept, Accept-Language, Cookie, X-New|X-Last: 2|"
+}
+
+test "nothing joins a star in Vary" {
+    let (c, r) = (with_context([("Vary", "*")])?, with_lines([]))
+    c.vary(mut r, "Accept")
+    assert c.reply_header(r, "Vary") == .Some("*")
+}
+
+test "a mark tells the headers of the inner app from the others, also after one was taken away" {
+    let (c, r) = (with_context([("X-Outer", "1"), ("X-Gone", "2")])?, with_lines([]))
+    let inner = c.mark()
+    c.set_header("X-Inner", "3")
+    c.set_reply(mut r, "X-Gone", .None)
+    assert c.set_since(inner) == [("X-Inner", "3")]
+    c.rewind(inner)
+    assert on_wire(c, r) == "X-Outer: 1|"
+}
+
+test "the media type is one, and the context wins" {
+    let (c, r) = (with_context([])?, with_lines([]).with_content_type("application/json"))
+    assert c.reply_header(r, "content-type") == .Some("application/json")
+    c.set_header("Content-Type", "text/csv")
+    assert c.reply_header(r, "Content-Type") == .Some("text/csv")
+    c.set_reply(mut r, "Content-Type", .Some("text/plain"))
+    assert c.reply_header(r, "Content-Type") == .Some("text/plain")
+}

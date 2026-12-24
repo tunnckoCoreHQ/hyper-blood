@@ -44,7 +44,7 @@ pub layer Plugin(config: Config): hyper.App needs { hyper.App } fails { hyper.Ba
         if c.reply_header(answer, "Content-Encoding").is_some() { return answer }
         if std.text.ascii_lower_str(c.reply_header(answer, "Cache-Control") ?? "").contains("no-transform") { return answer }
 
-        answer = hyper.internal.vary(answer, "Accept-Encoding")
+        c.vary(mut answer, "Accept-Encoding")
         if risky && !always.contains(route) && c.get(PUBLIC) != .Some("yes") { return answer }
         if answer.status == 206 || answer.body.len() < config.min_bytes { return answer }
 
@@ -57,8 +57,9 @@ pub layer Plugin(config: Config): hyper.App needs { hyper.App } fails { hyper.Ba
 
         answer.body = .Bytes(small)
         // A strong tag promises the same bytes, and these are other bytes.
-        if answer.header("ETag") is .Some(tag) && !tag.starts_with("W/") { answer = answer.with_header("ETag", "W/$tag") }
-        answer.with_header("Content-Encoding", name)
+        if c.reply_header(answer, "ETag") is .Some(tag) && !tag.starts_with("W/") { c.set_reply(mut answer, "ETag", .Some("W/$tag")) }
+        c.set_reply(mut answer, "Content-Encoding", .Some(name))
+        answer
     }
     ..
 }

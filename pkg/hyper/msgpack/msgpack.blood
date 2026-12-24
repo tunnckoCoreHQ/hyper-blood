@@ -160,12 +160,15 @@ pub layer Plugin: hyper.App needs { hyper.App } {
         // A problem stays JSON, so a caller reads every error in the same way.
         let kind: str = c.reply_header(answer, "Content-Type") ?? ""
         if kind != "application/json" && !kind.starts_with("application/json;") { return answer }
-        answer = hyper.internal.vary(answer, "Accept")
+        c.vary(mut answer, "Accept")
         if !wants || c.reply_header(answer, "Content-Encoding").is_some() { return answer }
 
         let .Some(bytes) = from_json(answer.body.as_bytes()) else { return answer }
         answer.body = .Bytes(bytes)
-        answer.with_content_type(MEDIA)
+        // A strong tag promises the same bytes, and these are other bytes.
+        if c.reply_header(answer, "ETag") is .Some(tag) && !tag.starts_with("W/") { c.set_reply(mut answer, "ETag", .Some("W/$tag")) }
+        c.set_reply(mut answer, "Content-Type", .Some(MEDIA))
+        answer
     }
     ..
 }

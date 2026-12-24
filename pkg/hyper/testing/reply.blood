@@ -11,7 +11,7 @@ pub struct Reply {
 pub fn Reply.status(r: Reply) -> u16 { r.response.status }
 pub fn Reply.header(r: Reply, name: str) -> Option<str> { r.response.header(name) }
 /// Every value of a header that comes more than once, such as `Set-Cookie`.
-pub fn Reply.headers(r: Reply, name: str) -> Vec<str> { values(r.response.headers, name) }
+pub fn Reply.headers(r: Reply, name: str) -> Vec<str> { hyper.internal.header_lines(r.response.headers, name) }
 pub fn Reply.text(r: Reply) -> str { std.bytes.to_str(r.response.body.as_bytes()) ?? "" }
 pub fn Reply.json<T: std.Json>(r: Reply) -> T fails { std.json.Bad } { std.json.decode_bytes<T>(r.response.body.as_bytes())? }
 
