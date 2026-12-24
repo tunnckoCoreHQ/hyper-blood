@@ -1,0 +1,160 @@
+/// A Hyper API with graphql-blood beside it on `/graphql`. Both read the service `Books`.
+namespace bookshop
+
+@derive(hyper.Schema, graphql.Output, Eq, Show)
+pub struct Book {
+    pub id: i32,
+    pub title: str,
+    pub author_id: i32,
+}
+
+@derive(hyper.Schema, graphql.Output, Eq, Show)
+pub struct Author {
+    pub id: i32,
+    pub name: str,
+}
+
+@derive(hyper.Failure, Copy)
+pub enum BookError {
+    /// There is no book with this id.
+    @hyper.Failure(status: 404) BookMissing,
+    /// There is no author with this id.
+    @hyper.Failure(status: 404) AuthorMissing,
+}
+
+/// GraphQL gives the message and the code of the HTTP answer.
+impl graphql.Error for BookError {
+    fn public_error(e: Self) -> graphql.FieldError {
+        let failure = hyper.Failure.one(e)
+        graphql.FieldError { message: failure.message, code: failure.code }
+    }
+}
+
+@derive(hyper.Api)
+@hyper.api(title: "Books", version: "1.0.0")
+pub shareable service Books {
+    /// Every book, or the ones of one author.
+    @hyper.get(path: "/books")
+    fn list(author_id: Option<i32>) -> Vec<Book>
+
+    /// One book.
+    @hyper.get(path: "/books/{id}")
+    fn get(id: i32) -> Book fails { BookError }
+
+    /// One author.
+    @hyper.get(path: "/authors/{id}")
+    fn author(id: i32) -> Author fails { BookError }
+}
+
+pub layer BooksInMemory: Books {
+    let books: Vec<Book> = [
+        Book { id: 1, title: "Dune", author_id: 1 },
+        Book { id: 2, title: "Emma", author_id: 2 },
+        Book { id: 3, title: "Persuasion", author_id: 2 },
+    ]
+    let authors: Vec<Author> = [Author { id: 1, name: "Frank Herbert" }, Author { id: 2, name: "Jane Austen" }]
+
+    fn list(author_id: Option<i32>) -> Vec<Book> { books.filter({ b => author_id is .None || author_id == .Some(b.author_id) }) }
+    fn get(id: i32) -> Book fails { BookError } { books.find({ b => b.id == id }) ?? fail BookError.BookMissing }
+    fn author(id: i32) -> Author fails { BookError } { authors.find({ a => a.id == id }) ?? fail BookError.AuthorMissing }
+}
+
+/// What GraphQL adds: the walk from a book to its author and back.
+@derive(graphql.Api)
+pub service Graph {
+    @graphql.query
+    fn books() -> Vec<Book> fails { graphql.FieldError }
+
+    @graphql.query
+    fn book(id: i32) -> Option<Book> fails { BookError }
+
+    @graphql.field
+    fn author(parent: Book) -> Author fails { BookError }
+
+    @graphql.field(name: "books")
+    fn books_of(parent: Author) -> Vec<Book> fails { graphql.FieldError }
+}
+
+/// The books that one request may get. A walk in circles, from the books to their authors and to all of their
+/// books, multiplies them at each step, and the limits of graphql-blood count the query and not the answer.
+const MOST_BOOKS: u64 = 200
+
+priv fn take(left: std.sync.Shared<std.sync.Mutex<u64>>, books: Vec<Book>) -> Vec<Book> fails { graphql.FieldError } {
+    let enough = std.sync.Shared.with_mutex(left, { mut n =>
+        let ok = books.len() <= n
+        n = n.saturating_sub(books.len())
+        ok
+    })
+    if !enough { fail graphql.FieldError { message: "The answer has more than $MOST_BOOKS books.", code: "too_many_books" } }
+    books.clone()
+}
+
+/// Lives for one request, so its count starts again with the next one.
+pub layer GraphOfBooks: Graph needs { Books } {
+    let left: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(MOST_BOOKS)
+
+    fn books() -> Vec<Book> fails { graphql.FieldError } { take(left, Books.list(.None))? }
+    fn book(id: i32) -> Option<Book> fails { BookError } { .Some(Books.get(id)?) }
+    fn author(parent: Book) -> Author fails { BookError } { Books.author(parent.author_id)? }
+    fn books_of(parent: Author) -> Vec<Book> fails { graphql.FieldError } { take(left, Books.list(.Some(parent.id)))? }
+}
+
+layer RunGraph: graphql.HttpHandler needs { Graph } {
+    fn run(req: http.Request, operation: graphql.Request) -> graphql.Response {
+        let bounded = operation.clone()
+        // GraphiQL asks for the schema with a depth of up to 16.
+        bounded.settings = graphql.Settings { max_depth: 16 }
+        Graph.execute(bounded)
+    }
+}
+
+const GRAPHQL: str = "bookshop.graphql"
+
+/// Adds `POST /graphql` to the app. It calls `Books` and not the operations of `Books.App`, so `auth`, `scopes`
+/// and the limits of a route do not hold here. Plugins see one request, whatever it asks for.
+pub layer GraphQL: hyper.App needs { hyper.App, Books } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        hyper.App.routes(mut b)?
+        b.add(.Post, "/graphql", hyper.route_id(GRAPHQL, 0), hyper.worker_route(1048576))?
+    }
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        if c.route() != hyper.route_id(GRAPHQL, 0) { return hyper.App.handle(mut c) }
+        provide { GraphOfBooks, RunGraph, graphql.HttpHandler.App } { http.App.handle(mut c.req) }
+    }
+    ..
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { BooksInMemory, Books.App, GraphQL } { hyper.cli.run("bookshop") }
+}
+
+priv fn ask(query: str) -> str needs { hyper.App } {
+    let body = "{\"query\":${std.json.encode(query)}}"
+    std.bytes.to_str(hyper.call(.Post, "/graphql", "Content-Type: application/json\r\n", body).body.as_bytes()) ?? ""
+}
+
+test "one query walks from a book to its author and to the other books" {
+    provide { BooksInMemory, Books.App, GraphQL } {
+        assert ask("{ book(id: 2) { title author { name books { title } } } }")
+            == r#"{"data":{"book":{"title":"Emma","author":{"name":"Jane Austen","books":[{"title":"Emma"},{"title":"Persuasion"}]}}}}"#
+        assert hyper.call(.Get, "/books/2").status == 200
+    }
+}
+
+test "a failure keeps its code, and the other fields still answer" {
+    provide { BooksInMemory, Books.App, GraphQL } {
+        let answer = ask("{ gone: book(id: 9) { title } dune: book(id: 1) { title } }")
+        assert answer.contains(r#""data":{"gone":null,"dune":{"title":"Dune"}}"#)
+        assert answer.contains(r#""message":"There is no book with this id.""#) && answer.contains(r#""code":"book_missing""#)
+    }
+}
+
+test "a walk in circles stops" {
+    provide { BooksInMemory, Books.App, GraphQL } {
+        let walk = "title"
+        for _ in 0..7 { walk = "author { books { $walk } }" }
+        assert ask("{ books { $walk } }").contains(r#""code":"too_many_books""#)
+        assert ask("{ books { author { books { $walk } } } }").contains("Field depth exceeds 16")
+        assert ask("{ books { title } }").contains("Persuasion")
+    }
+}

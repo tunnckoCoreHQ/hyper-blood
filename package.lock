@@ -20,6 +20,24 @@ Lock {
       path: "pkg/cache"
     }
     LockedDep {
+      name: "dataloader"
+      url: "https://github.com/bl42/graphql-blood.git"
+      version: "0.0.1"
+      commit: "8206ffc5c50bb77f91343b3388231e037a81099f"
+      hash: "blake3:e5350f4d1fd8225cb57819c3ba28083609a3d0ca377a3f7d174c8d535c95c4fa"
+      path: "dataloader"
+    }
+    LockedDep {
+      name: "graphql"
+      url: "https://github.com/bl42/graphql-blood.git"
+      version: "0.0.1"
+      commit: "8206ffc5c50bb77f91343b3388231e037a81099f"
+      hash: "blake3:227e86e965668086fc8200525761441ef396995465efec4e23dca759c8310829"
+      path: "graphql"
+      deps: ["dataloader", "http"]
+      caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    }
+    LockedDep {
       name: "http"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
