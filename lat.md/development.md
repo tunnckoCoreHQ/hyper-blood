@@ -68,7 +68,7 @@ Six workflows run on Depot CI. Each lists only its own jobs, and a check is name
 | [[.depot/workflows/ci.yml]] | A pull request and the queue | The checks |
 | [[.depot/workflows/preview.yml]] | A pull request | Deploys the preview, updates it on each push, and deletes it on close |
 | [[.depot/workflows/release.yml]] | A push to `master` | Ships the nightly or prod |
-| [[.depot/workflows/daily.yml]] | Once a day, and by hand | Releases `master` when it has something new |
+| [[.depot/workflows/daily.yml]] | By hand | Releases `master` at the end of a wave |
 | [[.depot/workflows/blood.yml]] | Every 12 hours, and by hand | Moves the repo to a new release of Blood |
 | [[.depot/workflows/hold.yml]] | A pull request and the queue | Holds a pull request with the label "do not merge" |
 

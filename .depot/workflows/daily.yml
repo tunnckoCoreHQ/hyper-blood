@@ -1,6 +1,7 @@
 name: daily
 
-# Releases `master` once a day, with nobody in between. See the page
+# Releases `master` when a person starts it. It has no schedule, because a
+# clock does not know when a wave of changes is done. See the page
 # lat.md/release.md.
 #
 # When `master` has commits since the last tag, the job opens the release PR,
@@ -12,8 +13,6 @@ name: daily
 # A failure opens or updates one issue, which the next good run closes.
 
 on:
-  schedule:
-    - cron: "17 6 * * *"
   workflow_dispatch:
 
 concurrency:

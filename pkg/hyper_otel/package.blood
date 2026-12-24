@@ -2,7 +2,7 @@
 /// an app without tracing does not fetch and approve OpenTelemetry.
 Package {
     name: "hyper_otel"
-    version: "0.3.0"
+    version: "0.2.1"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [
         Dep { name: "hyper", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }

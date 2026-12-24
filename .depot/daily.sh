@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The parts of daily.yml, which releases `master` once a day.
+# The parts of daily.yml, which releases `master` when a person starts it.
 #
 #   plan        Prints the outputs `old` and `version` when master has commits since the last release.
 #               A `feat` or a breaking change raises the minor version, anything else the patch.
@@ -86,9 +86,9 @@ The workflow \`daily\` could not release \`master\`.
 ${errors:-See the log of the run.}
 \`\`\`\`
 
-Fix the cause, then start the workflow \`daily\` by hand, or wait for the next day. It updates this issue, and closes it when a run passes.
+Fix the cause, then start the workflow \`daily\` again. It updates this issue, and closes it when a run passes.
 BODY
-  bash .depot/land.sh issue hyper-blood-release "The daily release failed" "$body"
+  bash .depot/land.sh issue hyper-blood-release "The release failed" "$body"
 }
 
 case "$1" in
