@@ -72,6 +72,15 @@ Blood lets only a `shareable service` cross to a thread, and every layer of it m
 - A path without a route also goes to a worker, because a plugin such as the proxy can answer it slowly. `WkFront` adds a route for every path, and the worker then finds out again whether it is `404` or `405`.
 - An app provides `std.tasks.PoolTasks` itself, because Blood refuses a library that starts threads on its own. `hyper.serve` stays without it, for the shortest start.
 
+## GraphQL is not an output
+
+[[examples/graphql/main.blood]] mounts graphql-blood on one route of an app, and both read the same service. No package of this repo depends on it, so only an app that wants GraphQL fetches it.
+
+- The spec has no relations between types. A GraphQL schema made from it would only pick fields and ask several operations at once. The walk from a book to its author needs a service that says so, and `@derive(graphql.Api)` of graphql-blood already reads one.
+- Its derive knows `i32` and no 64-bit integer. It takes no doc comments and no rules of `hyper.Schema`.
+- A resolver calls the service and not the operation. So `auth`, `scopes` and a rate limit of a route do not hold there, and the app checks the caller in the resolver.
+- Its limits count the query and not the answer. Twenty books of one author, asked in a circle of four steps, made 68 MB from one short query. The example therefore counts the books of a request.
+
 ## Limits of Blood
 
 Blood is pre-alpha, and some of its limits shape this library.

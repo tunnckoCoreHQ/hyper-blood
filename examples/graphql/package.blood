@@ -1,0 +1,11 @@
+/// The dependency on graphql-blood is only here, so an app without GraphQL does not fetch or approve it.
+Package {
+    name: "bookshop"
+    entry: "bookshop.main"
+    deps: [
+        Dep { name: "hyper", source: .Path { path: "../../pkg/hyper" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "graphql", source: .Git { url: "https://github.com/bl42/graphql-blood.git", rev: "8206ffc5c50bb77f91343b3388231e037a81099f", path: "graphql" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "dataloader", source: .Git { url: "https://github.com/bl42/graphql-blood.git", rev: "8206ffc5c50bb77f91343b3388231e037a81099f", path: "dataloader" } }
+    ]
+}
