@@ -18,6 +18,8 @@ The pages of `lat.md/` follow the lat.md format, and `pnpm lat` in `site` runs `
 
 The blocks are in a project outside the workspace, with the `package.blood` that the install page shows and this checkout as a Git dependency. Blood checks the access and the namespace of a package only when it fetched it. So this check finds what `blood check` in the repo cannot: a missing entry in `caps`, a path between two packages, or a namespace of another package.
 
+The check changes no line of a block. Blood checks every `main` as the root of a program, so a rewritten `main` can fail where the one of the page works.
+
 It only compiles the blocks, and runs none of them. The blocks in other languages are not checked here, and `examples/clients` runs the clients.
 
 ## The version of Blood

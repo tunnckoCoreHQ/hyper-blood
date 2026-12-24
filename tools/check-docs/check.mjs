@@ -108,11 +108,8 @@ function program(block, i) {
     before = `test "block" {\n${lets.join("\n")}\n${before}`
     after += "\n}"
   }
-  // Only the entry of the package may provide the whole machine. Another function asks for it.
-  const lines = code.replace(/^(pub fn main\(\)[^{]*?)( needs \{ std\.sys\.Host \})?( fails .*)?( \{)$([\s\S]*?^\})/m, (_, sig, _needs, fails = "", open, body) =>
-    `${sig} needs { std.sys.Host, std.tasks.Tasks }${fails}${open}${body.replace("std.sys.Host }", "std.Log.Null }").replace(/std\.sys\.Host(, |$)/m, "")}`)
   const head = `namespace shelf.block${i}\n\n${top.join("\n\n")}\n\n${before}`
-  return { text: `${head}${lines}${after}\n`, start: head.split("\n").length }
+  return { text: `${head}${code}${after}\n`, start: head.split("\n").length }
 }
 
 const pinned = /^ *toolchain: "(.+)"/m.exec(readFileSync(join(root, "workspace.blood"), "utf8"))[1]
