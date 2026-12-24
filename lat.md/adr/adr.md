@@ -7,3 +7,4 @@ A page is `NNNN-<slug>.md`, and this page lists it with one line. A decision tha
 - [[0001-one-derived-definition]]: why one derive writes the server and the spec, and why the outputs read a value
 - [[0002-pkce-is-required]]: why no client may leave PKCE out, and why there is no basic OpenID certificate
 - [[0003-a-child-serves]]: why the server runs in a child process, and why there is one child by default
+- [[0004-each-way-to-serve-has-its-needs]]: why there are several functions that serve, and not one with options
