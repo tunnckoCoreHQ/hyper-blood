@@ -154,7 +154,34 @@ layer Languages: hyper.App needs { hyper.App } {
 
 A plugin with a path of its own adds it in `routes` with the policy `hyper.worker_route()`. Without that policy the path would run on the thread of the sockets, where a slow answer [holds up everybody](server.md#slow-operations). So a server with workers answers `500` with the code `route_not_on_worker` there.
 
-A plugin reads free keys of an operation, such as `@hyper.meta(cache: 60)`, with `Endpoint.meta_of`.
+A plugin can have settings for one operation, such as `@hyper.meta(max_size: "10")`. `hyper.settings` reads them once at the start, by route:
+
+```rust
+fn size_of(e: hyper.Endpoint) -> Option<u64> fails { hyper.BadSetting } {
+    e.setting<u64>("max_size", "a number", { t => (try std.num.parse_u64(t)).ok() })?
+}
+fn sizes() -> Map<u32, u64> needs { hyper.App } fails { hyper.BadConfig } { hyper.settings<u64>("max_size", { e => try size_of(e) })? }
+
+layer MaxSize: hyper.App needs { hyper.App } fails { hyper.BadConfig } {
+    let limits: Map<u32, u64> = sizes()?
+
+    fn spec() -> hyper.Spec {
+        let s = hyper.App.spec()
+        s.fails_on(limits, [hyper.FailureSpec { status: 413, code: "body_too_large", message: "The body is too large." }])
+        s
+    }
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        let .Some(limit) = limits.lookup(c.route()) else { return hyper.App.handle(mut c) }
+        if c.req.body_bytes().len() > limit { return hyper.problem(413, "body_too_large", "The body is too large.") }
+        hyper.App.handle(mut c)
+    }
+    ..
+}
+```
+
+- A text that makes no sense stops the start, and the reason names the operation, the key and the text.
+- `s.fails_on(limits, ..)` adds the failure to the operations in the map and to no other, so every output says the same as the plugin does.
+- An operation can fail with `hyper.BadSetting` for a rule of its own, such as two keys that need each other.
 
 A plugin that answers by itself, such as with `429`, adds that failure to the operations in its `spec()`, so that every output shows it. An auth plugin adds how callers sign in:
 

@@ -91,22 +91,22 @@ pub fn reset(name: str) needs { hyper.store.Store } fails { hyper.store.Unavaila
     for what in ["open", "failed", "worked", "trial"] { let _ = hyper.store.Store.delete(part(name, what))? }
 }
 
-priv fn read_spec() -> hyper.Spec needs { hyper.App } { hyper.App.spec() }
+priv fn name_of(e: hyper.Endpoint) -> Option<str> fails { hyper.BadSetting } { e.setting<str>("circuit", "a name", { t => if t.is_empty() { .None } else { .Some(t.clone()) } })? }
+priv fn names() -> Map<u32, str> needs { hyper.App } fails { hyper.BadConfig } { hyper.settings<str>("circuit", { e => try name_of(e) })? }
 
 /// Guards the operations with `@hyper.meta(circuit: "payments")`. Those with the same name share a breaker. An answer of `500` or more is a failure.
 pub layer Plugin(config: Config): hyper.App needs { hyper.App, hyper.store.Store, std.sys.Clock } fails { hyper.BadConfig } {
     let times: Times = Config.check(config)?
-    let known: hyper.Spec = read_spec()
+    let guarded: Map<u32, str> = names()?
 
     fn spec() -> hyper.Spec {
-        let s = known.clone()
-        for e in mut s.endpoints { if e.meta_of("circuit").is_some() { e.add_failure(hyper.Failure.one(Open { retry_ms: 0 })) } }
+        let s = hyper.App.spec()
+        s.fails_on(guarded, [hyper.Failure.one(Open { retry_ms: 0 })])
         s
     }
 
     fn handle(mut c: hyper.Ctx) -> http.Response {
-        let name = match known.by_route(c.route()) { .Some(e) => e.meta_of("circuit") ?? "", .None => "" }
-        if name.is_empty() { return hyper.App.handle(mut c) }
+        let .Some(name) = guarded.lookup(c.route()) else { return hyper.App.handle(mut c) }
 
         let permit = try { allow(times, name)? } catch {
             Open { retry_ms } => {

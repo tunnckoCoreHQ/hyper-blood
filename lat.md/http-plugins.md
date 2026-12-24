@@ -14,6 +14,13 @@ A header stands on the response or in the context, because an operation with a t
 
 A plugin compiles its config in a step of its layer, and that step fails with `hyper.BadConfig` from [[pkg/hyper/plugin.blood]]. The program then ends before it serves a request, so an unsafe setting never runs.
 
+### The settings of an operation
+
+[[pkg/hyper/settings.blood]] reads what `@hyper.meta` says, once and for every plugin. The plugin gives a function for one operation, because Blood cannot keep a closure and a plugin has rules between its keys.
+
+- The map of a plugin decides both who is guarded and who says so in the description. With a condition for each, the two had drifted apart: `circuit: ""` promised a failure and had no breaker.
+- A key that no plugin knows is no error, because an app may write keys of its own. So a typo in the key itself is not found.
+
 ## Compression and BREACH
 
 The attack needs a page of another site that makes the browser of a victim send requests with the victim's credentials. Only a cookie and basic auth go along without the page knowing them.

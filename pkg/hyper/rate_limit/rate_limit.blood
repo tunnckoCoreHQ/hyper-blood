@@ -34,23 +34,21 @@ priv fn parse(text: str) -> Option<(u64, u64)> {
     .Some((limit, window))
 }
 
+priv fn rule_of(e: hyper.Endpoint) -> Option<Rule> fails { hyper.BadSetting } {
+    let by = e.setting<bool>("rate_by", "`address`", { t => if t == "address" { .Some(true) } else { .None } })?
+    let .Some((limit, window_ms)) = e.setting<(u64, u64)>("rate_limit", "a limit such as `10/1m`", { t => parse(t) })? else {
+        if by is .Some(_) { fail hyper.BadSetting { why: "`rate_by` needs a `rate_limit` beside it" } }
+        return .None
+    }
+    .Some(Rule { limit, window_ms, name: "${e.id()}", by_address: by is .Some(_) })
+}
+
 /// The rules of each operation by its route, and those of the whole app under `http.NO_ROUTE`.
 priv fn compile(config: Config) -> Map<u32, Rule> needs { hyper.App } fails { hyper.BadConfig } {
-    let out: Map<u32, Rule> = Map.new()
+    let out = hyper.settings<Rule>("rate_limit", { e => try rule_of(e) })?
     if config.limit > 0 {
         let (limit, window_ms) = parse("${config.limit}/${config.window}") ?? fail hyper.BadConfig { plugin: "rate_limit", reason: "the window `${config.window}` is not a time such as `1m`" }
         out.insert(http.NO_ROUTE, Rule { limit, window_ms, name: "app" })
-    }
-    for e in hyper.App.spec().endpoints {
-        let by = e.meta_of("rate_by")
-        if by is .Some(text) {
-            if text != "address" { fail hyper.BadConfig { plugin: "rate_limit", reason: "`$text` in `rate_by` on ${e.id()} is not `address`" } }
-            if e.meta_of("rate_limit") is .None { fail hyper.BadConfig { plugin: "rate_limit", reason: "`rate_by` on ${e.id()} needs a `rate_limit` of its own" } }
-        }
-        if e.meta_of("rate_limit") is .Some(text) {
-            let (limit, window_ms) = parse(text) ?? fail hyper.BadConfig { plugin: "rate_limit", reason: "`$text` on ${e.id()} is not a limit such as `10/1m`" }
-            out.insert(e.route, Rule { limit, window_ms, name: "${e.id()}", by_address: by is .Some(_) })
-        }
     }
     out
 }
@@ -103,11 +101,8 @@ pub layer Plugin(move config: Config): hyper.App needs { hyper.App, hyper.store.
         let s = hyper.App.spec()
         hyper.store.note_memory(mut s, "hyper.rate_limit")
         s.needs_address.push("hyper.rate_limit")
-        for e in mut s.endpoints {
-            if config.limit == 0 && !rules.contains(e.route) { continue }
-            e.add_failure(LIMITED)
-            if !config.open_when_down { e.add_failure(hyper.store.DOWN) }
-        }
+        let failures: Vec<hyper.FailureSpec> = if config.open_when_down { [LIMITED] } else { [LIMITED, hyper.store.DOWN] }
+        if config.limit > 0 { for f in failures { s.add_failure(f) } } else { s.fails_on(rules, failures) }
         s
     }
 

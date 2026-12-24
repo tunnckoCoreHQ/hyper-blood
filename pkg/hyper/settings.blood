@@ -1,0 +1,43 @@
+/// What `@hyper.meta(..)` says about an operation, for the plugin that reads it.
+namespace hyper
+
+/// A setting that makes no sense. [[settings]] turns it into a [[BadConfig]] with the name of the operation.
+@derive(Eq, Show)
+pub struct BadSetting { pub why: str }
+
+/// Asks `read` about every operation, once, when the program starts, and gives what it said by route. `None` leaves the operation out.
+///
+///     priv fn limit_of(e: hyper.Endpoint) -> Option<u64> fails { hyper.BadSetting } {
+///         e.setting<u64>("max_size", "a number", { t => (try std.num.parse_u64(t)).ok() })?
+///     }
+///     priv fn limits() -> Map<u32, u64> needs { hyper.App } fails { hyper.BadConfig } {
+///         hyper.settings<u64>("max_size", { e => try limit_of(e) })?
+///     }
+///
+/// A layer keeps the map. [[Spec.fails_on]] takes the same map, so the operations that say in the description that they can fail are the ones that do.
+pub fn settings<T>(plugin: str, read: |Endpoint| -> Result<Option<T>, BadSetting>) -> Map<u32, T> needs { App } fails { BadConfig } {
+    let out: Map<u32, T> = Map.new()
+    for e in App.spec().endpoints {
+        match move read(e) {
+            .Ok(.Some(value)) => { out.insert(e.route, value) },
+            .Ok(.None) => (),
+            .Err(bad) => fail BadConfig { plugin: plugin.clone(), reason: "${e.id()}: ${bad.why}" },
+        }
+    }
+    out
+}
+
+/// What the operation says for `key`, or `None` when it says nothing. When `parse` gives `None`, the program does not start, and says that the text is not `want`.
+pub fn Endpoint.setting<T>(e: Endpoint, key: str, want: str, parse: |str| -> Option<T>) -> Option<T> fails { BadSetting } {
+    let .Some(text) = e.meta_of(key) else { return .None }
+    let value = parse(text)
+    if value is .None { fail BadSetting { why: "`$text` in `$key` is not $want" } }
+    value
+}
+
+/// Adds the failures to the operations in `at`, and to no other.
+pub fn Spec.fails_on<T>(mut s: Spec, at: Map<u32, T>, failures: Vec<FailureSpec>) {
+    for e in mut s.endpoints {
+        if at.contains(e.route) { for f in failures { e.add_failure(f) } }
+    }
+}

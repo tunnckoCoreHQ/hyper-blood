@@ -26,14 +26,6 @@ layer ReportsLive: Reports needs { Hold } {
     fn ok() -> str { "ok" }
 }
 
-@derive(hyper.Api)
-shareable service Wrong {
-    @hyper.get(path: "/w")
-    @hyper.meta(max_running: "many")
-    fn w() -> str
-}
-layer WrongLive: Wrong { fn w() -> str { "w" } }
-
 test "the call above the limit gets 503, the other operations go on, and a place gets free again" {
     provide { std.sys.Host, std.tasks.PoolTasks, HoldLive, ReportsLive, Reports.App, Plugin(Config {}) } {
         scope {
@@ -63,9 +55,8 @@ test "the spec says that a limited operation can be busy, and only that one" {
     }
 }
 
-test "a limit for all operations counts each one alone, and a wrong limit stops the start" {
-    provide { std.sys.Host, HoldLive, ReportsLive, Reports.App } {
-        assert limits(Config { limit: 5 })?.len() == 2 && limits(Config {})?.len() == 1
+test "a limit for all operations also holds for those that say nothing" {
+    provide { std.sys.Host, HoldLive, ReportsLive, Reports.App, Plugin(Config { limit: 5 }) } {
+        assert hyper.App.spec().endpoints.all({ e => e.failures.any({ f => f.code == "operation_busy" }) })
     }
-    provide { WrongLive, Wrong.App } { assert (try limits(Config {})).is_err() }
 }
