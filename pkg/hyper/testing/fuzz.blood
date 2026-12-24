@@ -73,6 +73,22 @@ pub fn fuzz(seed: u64, options: FuzzOptions = FuzzOptions {}) -> FuzzReport need
     report
 }
 
+/// Gives the request a body, and says whether it is a wrong one. Only JSON can be wrong here.
+priv fn fill_body(mut m: Maker, s: hyper.Spec, e: hyper.Endpoint, wrong: bool, mut d: Draft) -> bool {
+    d.lines.push("Content-Type: ${e.body.media}\r\n")
+    match e.body.media {
+        "application/json" => {
+            let bad: Option<str> = if wrong { broken(mut m, e.body.ty, hyper.Rules {}, s.defs) } else { .None }
+            let refused: bool = bad.is_some()
+            d.body = bad ?? json(mut m, e.body.ty, hyper.Rules {}, s.defs)
+            return refused
+        },
+        "application/x-www-form-urlencoded" => { d.body = form(mut m, e.body.ty, s.defs) },
+        _ => { d.body = plain(mut m, m.tape.pick(64)) },
+    }
+    false
+}
+
 /// A request for `e`. With `wrong` it breaks one parameter or the body, when one of them can break.
 priv fn draft(mut m: Maker, s: hyper.Spec, e: hyper.Endpoint, wrong: bool) -> (Draft, Hope) {
     let typed: bool = e.body.media == "application/json" || e.body.media == "application/x-www-form-urlencoded"
@@ -95,16 +111,7 @@ priv fn draft(mut m: Maker, s: hyper.Spec, e: hyper.Endpoint, wrong: bool) -> (D
         for x in texts(mut m, p, s.defs) { place(mut d, p, x) }
     }
 
-    if e.body.media == "application/json" {
-        let bad: Option<str> = if target == e.params.len() { broken(mut m, e.body.ty, hyper.Rules {}, s.defs) } else { .None }
-        if bad.is_some() { hope = .Refused }
-        d.body = bad ?? json(mut m, e.body.ty, hyper.Rules {}, s.defs)
-    } else if e.body.media == "application/x-www-form-urlencoded" {
-        d.body = form(mut m, e.body.ty, s.defs)
-    } else if !e.body.media.is_empty() {
-        d.body = plain(mut m, m.tape.pick(64))
-    }
-    if !e.body.media.is_empty() { d.lines.push("Content-Type: ${e.body.media}\r\n") }
+    if !e.body.media.is_empty() && fill_body(mut m, s, e, target == e.params.len(), mut d) { hope = .Refused }
     (d, hope)
 }
 

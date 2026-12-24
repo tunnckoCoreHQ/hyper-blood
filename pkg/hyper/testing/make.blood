@@ -177,22 +177,25 @@ priv fn broken(mut m: Maker, ty: hyper.Type, r: hyper.Rules, defs: hyper.Defs) -
                 .Alias { ty: inner } => broken(mut m, inner, r, defs),
                 .Choice { .. } => .Some("\"no such choice\""),
                 .Union { .. } => .Some("\"no such variant\""),
-                .Object { fields, .. } => {
-                    if fields.is_empty() || m.tape.pick(5) == 0 { return .Some("[]") }
-                    let at = m.tape.pick(fields.len())
-                    let out: Vec<str> = []
-                    for i in 0..fields.len() {
-                        let f = fields[i]
-                        if i != at {
-                            if f.required { out.push(member(mut m, f, defs)) }
-                        } else if !(f.required && !(f.ty is .Maybe { .. }) && m.tape.pick(3) == 0) {
-                            let .Some(bad) = broken(mut m, f.ty, f.rules, defs) else { return .Some("[]") }
-                            out.push("${quoted(f.name)}:$bad")
-                        }
-                    }
-                    .Some("{${std.text.join(out, ",")}}")
-                },
+                .Object { fields, .. } => broken_object(mut m, fields, defs),
             }
         },
     }
+}
+
+/// An object that lacks a field, or has one with a wrong value.
+priv fn broken_object(mut m: Maker, fields: Vec<hyper.Field>, defs: hyper.Defs) -> Option<str> {
+    if fields.is_empty() || m.tape.pick(5) == 0 { return .Some("[]") }
+    let at = m.tape.pick(fields.len())
+    let out: Vec<str> = []
+    for i in 0..fields.len() {
+        let f = fields[i]
+        if i != at {
+            if f.required { out.push(member(mut m, f, defs)) }
+        } else if !(f.required && !(f.ty is .Maybe { .. }) && m.tape.pick(3) == 0) {
+            let .Some(bad) = broken(mut m, f.ty, f.rules, defs) else { return .Some("[]") }
+            out.push("${quoted(f.name)}:$bad")
+        }
+    }
+    .Some("{${std.text.join(out, ",")}}")
 }

@@ -198,15 +198,7 @@ priv fn plain(v: std.json.Value) -> str { v.as_str() ?? v.encode() }
 /// because the operation checks them, but an argument that `e` does not have is refused.
 pub fn call_of(e: hyper.Endpoint, args: std.json.Value) -> Call fails { http.Answered } {
     let known = arguments_of(e)
-    match args {
-        .Null => {},
-        .Object { keys, .. } => {
-            for k in keys.view_of() {
-                if !known.any({ a => a.name == k }) { fail broken(k, "unknown", "is not an argument of this tool") }
-            }
-        },
-        _ => fail broken("", "invalid_type", "expected an object with the arguments"),
-    }
+    only_known(args, known)?
 
     let path: str = e.path.clone()
     let query: str = ""
@@ -221,11 +213,7 @@ pub fn call_of(e: hyper.Endpoint, args: std.json.Value) -> Call fails { http.Ans
             }
             continue
         }
-        let .Some(v) = given else {
-            if p.required { fail broken(a.name, "missing", "is required") }
-            continue
-        }
-        if v.is_null() {
+        let .Some(v) = given.filter({ v => !v.is_null() }) else {
             if p.required { fail broken(a.name, "missing", "is required") }
             continue
         }
@@ -233,10 +221,7 @@ pub fn call_of(e: hyper.Endpoint, args: std.json.Value) -> Call fails { http.Ans
             .Path => { path = fill_path(path, p, a.name, plain(v))? },
             .Query => push_query(mut query, p.wire, v),
             .Header => {
-                let text = plain(v)
-                for b in std.bytes.of_str(text) {
-                    if b < 32 || b == 127 { fail broken(a.name, "invalid", "must not hold control characters") }
-                }
+                let text = header_text(a.name, v)?
                 headers.push("${p.wire}: $text\r\n")
             },
             .Cookie => {},
@@ -300,4 +285,24 @@ priv fn body_bytes(media: str, v: std.json.Value) -> Vec<u8> fails { http.Answer
         "text/plain" => std.bytes.of_str(plain(v)),
         _ => std.bytes.of_str(v.encode()),
     }
+}
+
+priv fn only_known(args: std.json.Value, known: Vec<Argument>) fails { http.Answered } {
+    match args {
+        .Null => {},
+        .Object { keys, .. } => {
+            for k in keys.view_of() {
+                if !known.any({ a => a.name == k }) { fail broken(k, "unknown", "is not an argument of this tool") }
+            }
+        },
+        _ => fail broken("", "invalid_type", "expected an object with the arguments"),
+    }
+}
+
+priv fn header_text(name: str, v: std.json.Value) -> str fails { http.Answered } {
+    let text = plain(v)
+    for b in std.bytes.of_str(text) {
+        if b < 32 || b == 127 { fail broken(name, "invalid", "must not hold control characters") }
+    }
+    text
 }
