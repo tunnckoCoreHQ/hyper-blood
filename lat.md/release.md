@@ -10,17 +10,29 @@ The install page and the landing page install the tag of the version, so the pul
 
 The notes of a release start with what hyper-blood is and the warning about production. The list of the merged pull requests follows.
 
-## The release of a wave
+## The automatic release
 
-A release happens once, at the end of a wave of changes. A person decides when that is and starts [[.depot/workflows/daily.yml]]. It has no schedule, because a clock does not know when a wave is done.
+[[.depot/workflows/auto-release.yml]] releases `master` every 6 hours, at 00:17, 06:17, 12:17, and 18:17 UTC. Two of these come 54 minutes after a run of [[.depot/workflows/blood.yml]], so a move to a new Blood is normally merged by then.
 
-It releases `master` when that has commits since the last tag:
+Nobody forces a release in between unless the user asks for one. Then this command starts it:
 
 ```sh
-depot ci dispatch --repo tunnckoCoreHQ/hyper-blood --workflow daily.yml --ref master
+depot ci dispatch --repo tunnckoCoreHQ/hyper-blood --workflow auto-release.yml --ref master
 ```
 
-A `feat` or a breaking change since the tag raises the minor version, and anything else the patch.
+Any run can release what is on `master`. So a pull request that must wait for others keeps the label "do not merge", and half a change never lands there.
+
+### What makes a release
+
+A run releases only when a commit since the last tag changed something that a user gets. Else it ends green, and its log says why.
+
+- These paths count: `pkg`, `examples`, `docs`, `site`, and `README.md`. The version of Blood in `workspace.blood` counts too.
+- Tests do not count, also inside those folders: the files `*_tests.blood` and the folders `testdata`.
+- Nothing else counts, such as CI, `lat.md`, `bench`, and `tools`.
+
+Only the commits that count decide the version. A `feat` or a breaking change raises the minor version, and anything else the patch.
+
+### The release PR
 
 The workflow opens the release PR from the branch `release/master`, approves it with the same step as [[development#The version of Blood#The workflow that keeps up|the move to a new Blood]], and waits for the merge and for the GitHub release. A release PR that is still open gets the new commit, so there is never a second one.
 

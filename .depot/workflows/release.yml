@@ -2,8 +2,8 @@ name: release
 
 # What a push to master ships. See the page lat.md/release.md. The queue already
 # ran the checks on the same commit, so none runs here. The push that changes the
-# version is the merge of the release PR, which daily.yml makes when a person
-# starts it.
+# version is the merge of the release PR, which auto-release.yml makes when
+# there is something to release.
 #
 #   plan      the channel: `prod` when the push changes the version to one that
 #             has no tag yet, else `nightly`.

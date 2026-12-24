@@ -47,4 +47,5 @@ pnpm build
 - A command that needs a secret reads it itself, from the variable or the file, or gets it through a pipe, such as `printf %s "$TOKEN" | tool --from-stdin`. It never goes in an argument, because other programs can see those.
 - To use Blood, prefix the command (`nix develop -c <command>`), or set only `PATH` and `BLOOD_CC`.
 - Never create a branch by hand. Work on the branch that T3 Code made for your thread. When you need another one, its name starts with `t3code/`.
-- Never approve, merge, or push to the release pull request from `release/master`, because its merge ships prod. The workflow `daily` makes it, approves it, and merges it. It starts only by hand, once at the end of a wave, and only the user says when.
+- Never approve, merge, or push to the release pull request from `release/master`, because its merge ships prod. The workflow `auto-release` makes it, approves it, and merges it.
+- The release is automatic every 6 hours. Never start `auto-release` in between unless the user asks. A pull request that must wait for others keeps the label `do not merge`, so half a change never lands on `master`.
