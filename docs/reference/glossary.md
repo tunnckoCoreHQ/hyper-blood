@@ -33,7 +33,7 @@ The service `hyper.App`: a spec, routes, and the function that answers a request
 _Avoid_: Server
 
 **Worker**:
-A thread that runs operations. Another thread has the sockets.
+A thread that runs operations. One thread at a time has the sockets, and on a port it runs the fast operations too.
 _Avoid_: Job, task, process
 
 **Trap**:

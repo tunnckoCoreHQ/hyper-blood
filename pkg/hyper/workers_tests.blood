@@ -4,14 +4,22 @@ namespace hyper
 shareable service Mill {
     @hyper.get(path: "/fast") fn fast() -> str
     @hyper.get(path: "/slow/{ms}") fn slow(ms: u64) -> str
+    /// Fast 1000 times, and then it takes a second and a half once.
+    @hyper.get(path: "/turns") fn turns() -> u64
     @hyper.post(path: "/count") fn count() -> u64
     @hyper.get(path: "/forgot") fn forgot(mut c: Ctx) -> http.Response
     @hyper.get(path: "/quick", quick: true) fn quick() -> str
     @hyper.get(path: "/live", stream: true) fn live(mut c: Ctx) -> http.Response
 }
 layer MillLive: Mill needs { std.sys.Clock, hyper.store.Store } {
+    let turn: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
     fn fast() -> str { "fast" }
     fn slow(ms: u64) -> str { std.sys.Clock.sleep(std.time.millis(ms.to_i64())); "slow" }
+    fn turns() -> u64 {
+        let n = turn.fetch_add(1, .SeqCst) + 1
+        if n == 1001 { std.sys.Clock.sleep(std.time.millis(1500)) }
+        n
+    }
     fn count() -> u64 { let (n, _) = hyper.store.Store.incr("n", 1, 0) ?? (0, 0); n }
     fn forgot(mut c: Ctx) -> http.Response { c.subscribe("t"); events(mut c, []) }
     fn quick() -> str { "quick" }
@@ -59,6 +67,7 @@ layer Forgetful: App needs { App } {
 const PORT_FORGOT: u16 = 18473
 const PORT_FAST: u16 = 18471
 const PORT_FULL: u16 = 18472
+const PORT_TURNS: u16 = 18474
 
 /// How many of 100 counted requests, 4 at a time, came back before a request of 2 seconds did.
 fn before_the_slow_one() -> u64 needs { http.Client, std.sys.Clock, std.tasks.Tasks } {
@@ -73,6 +82,22 @@ fn before_the_slow_one() -> u64 needs { http.Client, std.sys.Clock, std.tasks.Ta
                 if hit(PORT_FAST, .Post, "/count") == 200 && !slow_done.load(.SeqCst) { let _ = early.fetch_add(1, .SeqCst) }
             }
         })
+        assert slow.join_ok() == 200
+    }
+    early.load(.SeqCst)
+}
+
+/// How many of 100 requests came back while an operation that was fast 1000 times took long.
+fn during_the_surprise() -> u64 needs { http.Client, std.sys.Clock, std.tasks.Tasks } {
+    let early = std.sync.Atomic.new<u64>(0)
+    let slow_done = std.sync.Atomic.new<bool>(false)
+    for _ in 0..1000 { let _ = hit(PORT_TURNS, .Get, "/turns") }
+    scope {
+        let slow = fork { let got = hit(PORT_TURNS, .Get, "/turns"); slow_done.store(true, .SeqCst); got }
+        std.sys.Clock.sleep(std.time.millis(20))
+        for _ in 0..100 {
+            if hit(PORT_TURNS, .Get, "/quick") == 200 && !slow_done.load(.SeqCst) { let _ = early.fetch_add(1, .SeqCst) }
+        }
         assert slow.join_ok() == 200
     }
     early.load(.SeqCst)
@@ -101,6 +126,28 @@ test "a slow operation does not hold up the fast ones, and the state is right" {
         }
         assert (hyper.store.Store.get("n")?) == .Some("100")
     }
+}
+
+test "an operation that was fast 1000 times and is then slow holds up nobody" {
+    // With one worker, only one other thread can take the sockets.
+    for workers in [1u64, 8] {
+        provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, StopLive, Signalled, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), hyper.store.Memory(100000), MillLive, Mill.App } {
+            scope {
+                let caller = fork { up(PORT_TURNS); let early = during_the_surprise(); Stop.now(); early }
+                let served: bool = (try sv_test(PORT_TURNS, workers, 100)).is_ok()
+                let early = caller.join_ok()
+                assert served && early == 100
+            }
+        }
+    }
+}
+
+test "a route earns the lead, and a slow run costs it" {
+    let owed = CR_NEW
+    for _ in 0..CR_NEW { assert owed > 0; owed = cr_owes(owed, 1_000) }
+    assert owed == 0 && cr_owes(owed, 1_000) == 0 && cr_owes(owed, CR_SLOW_NS) == CR_FINE
+    for _ in 0..200 { owed = cr_owes(owed, CR_SLOW_NS) }
+    assert owed == CR_FINE_MAX
 }
 
 test "a plugin path that would run on the thread of the sockets is refused" {
@@ -142,7 +189,7 @@ test "the operations and the paths of plugins go to the workers, and a stream or
         let router = wk_router()?
         assert goes_to_worker(router, route_id("hyper.mcp", 0)) && goes_to_worker(router, route_id("hyper.dev_mcp", 0))
         let own = App.spec().endpoints
-        assert own.len() == 6
+        assert own.len() == 7
         for e in own { assert goes_to_worker(router, e.route) != (e.path == "/live" || e.path == "/quick") }
     }
 }
