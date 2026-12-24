@@ -1,0 +1,9 @@
+Package {
+    name: "shelf_file"
+    entry: "shelf_file.main"
+    deps: [
+        Dep { name: "hyper", source: .Path { path: "../../pkg/hyper" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "hyper_sqlite", source: .Path { path: "../../pkg/hyper_sqlite" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}
