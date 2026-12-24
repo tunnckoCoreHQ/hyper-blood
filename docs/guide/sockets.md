@@ -61,6 +61,6 @@ hyper.upgrade(mut c, room, ["https://app.example.com"])
 
 - **`message` must be quick.** One task calls it for every connection, one after the other. A slow call holds up the others, but not HTTP.
 - **Not with `cert`.** On a server that speaks TLS by itself, a WebSocket gets `501`. Put a proxy in front.
-- **One process.** A room does not reach the connections of another server.
+- **One process.** `run_sockets` refuses [more than one child](server.md#more-than-one-child). A room does not reach the connections of another server.
 - **No compression.** The server takes no extension.
 - **Start no task before `run_sockets`.** On Linux, a task thread that runs earlier takes a stop signal for itself, and the process then ends at once.

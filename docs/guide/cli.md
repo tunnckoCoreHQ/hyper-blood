@@ -14,7 +14,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
 
 | Command | What it does |
 | --- | --- |
-| `shelf serve` | Serves the app on `127.0.0.1`. The port comes from `--port`, then `PORT`, then the second argument of `run`, which is 8080. |
+| `shelf serve` | Serves the app on `127.0.0.1`. The port comes from `--port`, then `PORT`, then the second argument of `run`, which is 8080. The server runs in a [child process](server.md#when-an-operation-traps) that starts again after a trap. `--children 0` turns that off. |
 | `shelf mcp` | Serves the [MCP tools](mcp.md) over the standard input and output. `--token` or `SHELF_TOKEN`, and `--header`, go with each call. |
 | `shelf routes` | Lists every operation with its access. `--json` prints JSON. |
 | `shelf openapi` | Prints the [OpenAPI document](openapi.md). `--server URL` names a server in it. |

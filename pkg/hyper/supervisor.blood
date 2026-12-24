@@ -1,0 +1,254 @@
+/// Runs the server in processes of its own and starts one again that ended, because no code can
+/// catch a trap.
+///
+/// The parent starts its own program again with the same arguments and [[SP_MARK]] in the
+/// environment. It holds the standard input of each child open, and a child that finds it closed
+/// has lost its parent and stops. So no child stays behind, also after `kill -9` of the parent.
+namespace hyper
+
+/// Which child of [[supervise]] a server is. An app only reads it.
+@derive(Copy, Eq, Show)
+pub struct Child {
+    /// The first child is 0, also after it was started again. Work that must run once belongs there.
+    pub index: u64 = 0,
+    /// How many children there are, or 0 without a supervisor.
+    pub count: u64 = 0,
+}
+
+/// `index/count` for the child, in its environment.
+priv const SP_MARK: str = "HYPER_CHILD"
+
+/// How often the parent looks at its children, in milliseconds. A dead one is noticed that much later.
+priv const SP_LOOK_MS: u64 = 10
+/// A child that lived for less than this died at once, so the next start waits.
+priv const SP_YOUNG_MS: u64 = 500
+priv const SP_PAUSE_MS: u64 = 50
+priv const SP_MAX_PAUSE_MS: u64 = 1_000
+/// How often a server that never opened its port may trap before the parent gives up.
+priv const SP_TRIES: u64 = 3
+/// The most children, so that a typing error does not fill the machine.
+priv const SP_MOST: u64 = 64
+/// The exit code of a Blood program after a trap.
+priv const SP_TRAP: u8 = 101
+
+/// Runs the program in `children` processes, and starts one again after a trap.
+///
+/// In a child it returns the options at once, for [[run]], [[run_live]] or [[run_sockets]]. In the
+/// parent it returns `None` after a clean stop. When the server cannot start, the program ends with
+/// the exit code of the child.
+///
+///     pub fn main() needs { std.sys.Host } fails { std.sys.IoError, http.RouteConflict } {
+///         let .Some(options) = hyper.supervise(hyper.Serve { port: 3000, public: true })? else { return }
+///         provide { std.tasks.PoolTasks, BooksInMemory, Books.App } { hyper.run(options)? }
+///     }
+///
+/// What comes before it runs in the parent too, so call it first.
+pub fn supervise(options: Serve, children: u64 = 1) -> Option<Serve> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
+    if sp_child() is .Some(child) {
+        let own = options.clone()
+        own.child = child
+        return .Some(own)
+    }
+    let code = sp_watch(options, children)?
+    if code != 0 { std.sys.Process.exit(code) }
+    .None
+}
+
+/// Whether a supervisor started this process.
+pub fn hyper.internal.sp_inside() -> bool needs { std.sys.Env } { sp_child().is_some() }
+
+/// What the environment says, or `None` in a process that no supervisor started.
+priv fn sp_child() -> Option<Child> needs { std.sys.Env } {
+    let text = std.sys.Env.var(SP_MARK) ?? return .None
+    let parts = text.split("/")
+    if parts.len() != 2 { return .None }
+    let index = std.num.parse_u64(parts[0]) ?? return .None
+    let count = std.num.parse_u64(parts[1]) ?? return .None
+    if index < count { .Some(Child { index, count }) } else { .None }
+}
+
+/// One place for a child. The process in it changes.
+priv struct SpSlot {
+    run: Option<std.sys.IoChild>,
+    /// When it started, or when the next one may start, in milliseconds.
+    since: u64 = 0,
+    /// How many children in a row died at once.
+    early: u64 = 0,
+}
+
+/// What the parent does after a child ended.
+@derive(Copy, Eq, Show)
+priv enum SpNext {
+    /// Starts it again after so many milliseconds.
+    Again(u64),
+    /// Stops the others, and ends with this exit code.
+    End(u8),
+}
+
+/// `up` says whether the server ever opened its port, and `early` how many children in a row died
+/// at once, this one included. A server that never came up fails for a reason that a new start
+/// does not change. After that, only a program that ends without an error means it.
+priv fn sp_next(exit: std.sys.Exit, up: bool, early: u64) -> SpNext {
+    let trapped: bool = match exit { .Code { code } => code == SP_TRAP, _ => true }
+    if exit is .Code { code } && code == 0 { return .End(0) }
+    if !up && (!trapped || early >= SP_TRIES) { return .End(sp_code(exit)) }
+    if early == 0 { return .Again(0) }
+    .Again(std.num.min<u64>(SP_PAUSE_MS << std.num.min<u64>(early, 8), if trapped { SP_MAX_PAUSE_MS } else { 10 * SP_MAX_PAUSE_MS }))
+}
+
+/// The exit code for a program that ends as its child did, as a shell writes it.
+priv fn sp_code(exit: std.sys.Exit) -> u8 {
+    match exit { .Code { code } => code, .Signal { number } => 128 + number % 128, .Unknown => 1 }
+}
+
+priv fn sp_words(exit: std.sys.Exit) -> str {
+    match exit {
+        .Code { code } if code == SP_TRAP => "a trap ended it, exit code $code",
+        .Code { code } => "exit code $code",
+        .Signal { number } if number == 9 => "signal 9, which the system also sends when the memory is full",
+        .Signal { number } if number == 11 => "signal 11, such as from a recursion that is too deep",
+        .Signal { number } => "signal $number",
+        .Unknown => "for an unknown reason",
+    }
+}
+
+priv fn sp_now() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+/// The parent: it starts the children, starts them again, and stops them on a signal. Returns the
+/// exit code for the program.
+priv fn sp_watch(options: Serve, children: u64) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
+    sp_ready(options, children)?
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer signals.close() ?? ()
+
+    let slots: Vec<SpSlot> = Vec.new_linear()
+    for _ in 0..children { slots.push_linear(SpSlot { run: .None }) }
+    let up = false
+    let stopping = false
+    let code: u8 = 0
+    loop {
+        let signal: bool = match (try std.sys.Signals.wait(signals, .Some(SP_LOOK_MS * 1_000_000))) { .Ok(got) => got.is_some(), .Err(_) => false }
+        if signal {
+            // The second signal does not wait for the operations that still run.
+            sp_signal(slots, if stopping { std.sys.SIGKILL } else { 15 })
+            stopping = true
+        }
+
+        let running: u64 = 0
+        for i in 0..slots.len() {
+            let ended = sp_ended(mut slots[i])
+            if ended is .Some(exit) && !stopping {
+                let lived = sp_now().saturating_sub(slots[i].since)
+                slots[i].early = if lived < SP_YOUNG_MS { slots[i].early + 1 } else { 0 }
+                if !options.unix.is_empty() { std.sys.Fs.remove(options.unix) ?? () }
+                match sp_next(exit, up, slots[i].early) {
+                    .Again(pause) => {
+                        std.sys.Stdio.eprintln("hyper: child $i ended after $lived ms (${sp_words(exit)}). It starts again${if pause == 0 { "" } else { " in $pause ms" }}.")
+                        slots[i].since = sp_now() + pause
+                    },
+                    .End(last) => {
+                        if last != 0 { std.sys.Stdio.eprintln("hyper: the server did not start (${sp_words(exit)})") }
+                        code = last
+                        stopping = true
+                        sp_signal(slots, 15)
+                    },
+                }
+            }
+            if !stopping && slots[i].run is .None && slots[i].since <= sp_now() {
+                slots[i].since = sp_now()
+                match (try sp_start(Child { index: i, count: children })) {
+                    .Ok(c) => { sp_put(mut slots[i], move c) },
+                    .Err(e) => {
+                        std.sys.Stdio.eprintln("hyper: child $i could not start: $e")
+                        slots[i].since += 10 * SP_MAX_PAUSE_MS
+                        if !up { code = 1; stopping = true; sp_signal(slots, 15) }
+                    },
+                }
+            }
+            if slots[i].run is .Some(_) { running += 1 }
+        }
+        if stopping && running == 0 { break }
+        if !up { up = sp_answers(options) }
+    }
+    for s in move slots { let SpSlot { run, .. } = move s; if move run is .Some(c) { std.sys.IoChild.abort(move c) } }
+    code
+}
+
+/// Refuses what no child could serve, before one starts.
+priv fn sp_ready(options: Serve, children: u64) needs { std.sys.Fs, std.sys.Net } fails { std.sys.IoError } {
+    if children == 0 || children > SP_MOST { fail std.sys.io(.Invalid, "$children children, but a supervisor has 1 to $SP_MOST") }
+    if options.unix.is_empty() {
+        if options.port == 0 { fail std.sys.io(.Invalid, "a supervisor needs a fixed port") }
+        std.sys.Net.close(http.listen_on(if options.public { http.ANY_ADDR } else { http.LOOPBACK }, options.port)?)?
+        return
+    }
+    if children > 1 { fail std.sys.io(.Invalid, "only one child can listen on a Unix socket") }
+    if std.sys.Fs.exists(options.unix)? { fail std.sys.io(.Exists, options.unix) }
+}
+
+/// Whether the server opened its port or its Unix socket.
+priv fn sp_answers(options: Serve) -> bool needs { std.sys.Fs, std.sys.Net } {
+    if !options.unix.is_empty() { return std.sys.Fs.exists(options.unix) ?? false }
+    let to = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(http.LOOPBACK), options.port)
+    match (try std.sys.Net.connect(to, .Some(std.os.Timespec { sec: 1, nsec: 0 }))) {
+        .Ok(socket) => { std.sys.Net.close_quiet(move socket); true },
+        .Err(_) => false,
+    }
+}
+
+priv fn sp_start(child: Child) -> std.sys.IoChild needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let program = std.sys.Process.self_path()?
+    // A deploy may have replaced the file. The kernel still has the one that runs.
+    if !(std.sys.Fs.exists(program) ?? false) { program = "/proc/self/exe" }
+    let command = std.sys.command(program)
+    command.args = std.os.args()
+    let env: Vec<str> = []
+    for e in std.sys.Env.vars_bytes() {
+        let name = std.sys.decode_utf8_lossy(e.key.view_of().to_vec())
+        if name != SP_MARK { env.push("$name=${std.sys.decode_utf8_lossy(e.value.view_of().to_vec())}") }
+    }
+    env.push("$SP_MARK=${child.index}/${child.count}")
+    command.env = .Some(env)
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Inherit, stderr: .Inherit, own_group: true, reset_sigpipe: true }
+    std.sys.spawn_io(command, options)?
+}
+
+/// How the child in `slot` ended, once. Then the slot is empty.
+priv fn sp_ended(mut slot: SpSlot) -> Option<std.sys.Exit> needs { std.sys.Process } {
+    let held: Option<std.sys.IoChild> = std.mem.replace(mut slot.run, .None)
+    let .Some(c) = move held else { return .None }
+    let exit: Option<std.sys.Exit> = std.sys.IoChild.try_wait(mut c) ?? .Some(.Unknown)
+    if exit is .Some(_) { std.sys.IoChild.abort(move c) } else { sp_put(mut slot, move c) }
+    exit
+}
+
+priv fn sp_put(mut slot: SpSlot, move c: std.sys.IoChild) needs { std.sys.Process } {
+    let old: Option<std.sys.IoChild> = std.mem.replace(mut slot.run, .Some(move c))
+    if move old is .Some(o) { std.sys.IoChild.abort(move o) }
+}
+
+priv fn sp_signal(slots: Vec<SpSlot>, signal: i32) needs { std.sys.Process } {
+    for s in slots {
+        if s.run is .Some(c) { std.sys.Process.kill(std.sys.IoChild.pid(c).to_u64(), signal) ?? () }
+    }
+}
+
+/// Whether the parent is gone. It never writes to the standard input of a child, so any news there is the end.
+pub fn hyper.internal.sp_orphan() -> bool needs { std.sys.Poll } {
+    let queue = std.sys.Poll.open() ?? return false
+    defer std.sys.Poll.close(mut queue) ?? ()
+    std.sys.Poll.register(mut queue, 0, std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable)) ?? return false
+    let news: Vec<std.sys.PollEvent> = []
+    (std.sys.Poll.wait(mut queue, mut news, .Some(0)) ?? 0) > 0
+}
+
+/// Ends a server whose parent is gone.
+priv layer SpLeash(child: Child): http.Ticker needs { std.sys.Poll } {
+    fn on_tick(_now_ms: u64) -> http.TickAction { if child.count > 0 && hyper.internal.sp_orphan() { .Stop } else { .Continue } }
+}
+
+/// Why this server cannot be one of several: a plugin keeps something in the memory of its process.
+priv fn sp_apart(s: Spec, child: Child) -> Option<str> {
+    if child.count < 2 || s.own_memory.is_empty() { return .None }
+    .Some("${std.text.join(s.own_memory, ", ")} needs a store that all ${child.count} children share, and this one is in the memory of each: use the store of hyper_sqlite or hyper_redis, or one child")
+}

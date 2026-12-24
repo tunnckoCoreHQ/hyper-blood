@@ -9,6 +9,11 @@ namespace hyper.oauth.resource
 pub layer Dpop(resource: str): hyper.App needs { hyper.App, Tokens, hyper.store.Store, std.sys.Clock } fails { hyper.BadConfig } {
     let origin: str = origin_of(resource)?
 
+    fn spec() -> hyper.Spec {
+        let s = hyper.App.spec()
+        hyper.store.note_memory(mut s, "hyper.oauth.resource.Dpop")
+        s
+    }
     fn handle(mut c: hyper.Ctx) -> http.Response {
         if c.principal is .None && hyper.auth.credential(c, "DPoP") is .Some(token) {
             try {

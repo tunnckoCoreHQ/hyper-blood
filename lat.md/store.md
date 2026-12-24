@@ -64,6 +64,12 @@ A store cannot list its keys, so `purge` cannot delete by tag. Each tag has a ra
 
 A tag that the store dropped gets a new random version, never an old one, so an answer from before a purge cannot come back.
 
+### Each layer says whether it is shared
+
+A server with several children needs a store that all of them see. `Store.is_shared` answers that, and a layer that says nothing is not shared. So a new layer cannot make a rate limit count wrongly in silence.
+
+Each plugin that would then count or remember wrongly notes its name in `Spec.own_memory`, and the start refuses it. The cache and the circuit breaker do not, because a store for each child only makes them less good.
+
 ### Cron claims each tick
 
 Each process computes the same ticks, and [[pkg/hyper_cron/cron.blood]] claims a tick with `add` on its time. So no process is the leader, and a process that dies takes no job with it.

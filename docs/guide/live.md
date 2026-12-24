@@ -67,7 +67,7 @@ You choose the `id`, and it must be different for each open body. `closed` runs 
 
 ## Limits
 
-- **The hub is in one process.** With more than one server, an event reaches only the callers of the server that published it.
+- **The hub is in one process.** So `run_live` refuses [more than one child](server.md#more-than-one-child). With more than one server, an event reaches only the callers of the server that published it.
 - **`pull` must not wait.** It runs on the thread of the sockets, so a slow `pull` stops every caller. Answer `.Wait` when nothing is ready.
 - **An event has no `retry` field.** The browser decides how long it waits before it connects again.
 - **`run_live` does not use `io_uring`.** Nor does `hyper.run`, except with `workers: 0`.

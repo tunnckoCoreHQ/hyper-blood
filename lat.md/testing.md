@@ -17,6 +17,12 @@ It makes input from the description, and the server reads it with the codec and 
 - A runtime trap ends the process, so no code can report it. The test runner names the place of the trap, and the seed sends the same requests again.
 - The number of the seed decides every request, so a finding comes back with `--seed`.
 
+## The supervisor
+
+A test of Blood cannot start itself again, so [[bench/crash/check.sh]] checks the supervisor with real processes, and CI runs it. The rules for a restart are a function without processes, and have tests in Blood.
+
+The script `bench/crash.ts` counts the requests that a trap costs. Its load must stay well below what the 8 workers can do, or it measures the wait for a worker.
+
 ## Assertions return nothing
 
 Each `expect_` returns nothing, so a test with many checks names the reply. A check that lends the reply for the next one cannot be the last line of a `provide` block, because Blood takes that line as the value of the block.

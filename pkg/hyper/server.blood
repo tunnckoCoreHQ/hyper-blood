@@ -29,6 +29,8 @@ pub struct Serve {
     pub max_conns: u64 = 10_000,
     /// How long the open requests may take after a signal to stop.
     pub drain_ms: u64 = 5_000,
+    /// Which child this is. [[supervise]] sets it, and an app only reads it.
+    pub child: Child = Child {},
 }
 
 /// How often the server looks for a signal, in milliseconds.
@@ -52,18 +54,41 @@ pub fn run(options: Serve) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll
         sv_plain(options, signals)?
         return
     }
+    sv_alone(options, signals)?
+}
+
+/// Serves on one thread until a signal, for an app without a task pool.
+pub fn hyper.internal.serve_alone(options: Serve) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
+    sv_ready(options)?
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer signals.close() ?? ()
+    sv_alone(options, signals)?
+}
+
+priv fn sv_alone(options: Serve, signals: std.sys.SignalWatcher) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
+    let addr = if options.public { http.ANY_ADDR } else { http.LOOPBACK }
     let serve = http.ServeOptions {
-        addr: if options.public { http.ANY_ADDR } else { http.LOOPBACK },
-        config: sv_config(options), max_conns: options.max_conns, tick_ms: .Some(SV_TICK_MS), drain_ms: options.drain_ms,
+        addr, config: sv_config(options), max_conns: options.max_conns, tick_ms: .Some(SV_TICK_MS), drain_ms: options.drain_ms,
     }
+    let listener = if options.child.count > 1 { http.listen_reuseport_on(addr, options.port)? } else { http.listen_on(addr, options.port)? }
+    defer std.sys.Net.close_quiet(move listener)
     provide { Http } {
-        http.serve_with(options.port, serve, { _ => if sv_stopped(signals) { http.TickAction.Stop } else { http.TickAction.Continue } })?
+        http.serve_on(listener, serve, { _ =>
+            let stop: bool = sv_stopped(signals) || (options.child.count > 0 && hyper.internal.sp_orphan())
+            if stop { http.TickAction.Stop } else { http.TickAction.Continue }
+        })?
     }
 }
 
 /// Refuses to start an app whose plugins cannot do their work.
 priv fn sv_ready(options: Serve) needs { App } fails { std.sys.IoError } {
     if hyper.internal.address_gap(App.spec(), options.unix.is_empty() && options.cert.is_empty()) is .Some(why) { fail std.sys.io(.Invalid, why) }
+    if sp_apart(App.spec(), options.child) is .Some(why) { fail std.sys.io(.Invalid, why) }
+}
+
+/// Refuses several children for answers that stay open, because a hub reaches only the callers of its own process.
+priv fn sv_together(options: Serve) fails { std.sys.IoError } {
+    if options.child.count > 1 { fail std.sys.io(.Invalid, "events and WebSockets reach only the callers of one child, so this server runs with one child") }
 }
 
 priv fn sv_stopped(signals: std.sys.SignalWatcher) -> bool needs { std.sys.Signals } {
@@ -81,6 +106,7 @@ priv fn sv_plain(options: Serve, signals: std.sys.SignalWatcher) needs { App, st
 ///         hyper.run_live(hyper.Serve { port: 3000 })?
 ///     }
 pub fn run_live(options: Serve) needs { App, Source, http.SseHub, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
+    sv_together(options)?
     sv_ready(options)?
     let signals = std.sys.Signals.open([.Int, .Term])?
     defer signals.close() ?? ()
@@ -93,6 +119,7 @@ pub fn run_live(options: Serve) needs { App, Source, http.SseHub, std.sys.Clock,
 ///         hyper.run_sockets(hyper.Serve { port: 3000 })?
 ///     }
 pub fn run_sockets(options: Serve) needs { App, Source, Sockets, SocketHub, http.SseHub, std.tasks.Tasks, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs } fails { std.sys.IoError, http.RouteConflict } {
+    sv_together(options)?
     sv_ready(options)?
     // Linux blocks a signal for one thread, and a new thread takes that over. So this comes before the
     // first task, or a signal ends the process on a thread that does not block it.
@@ -116,10 +143,10 @@ priv fn sv_bound(options: Serve, signals: std.sys.SignalWatcher) needs { App, ht
 
 priv fn sv_listen(options: Serve, signals: std.sys.SignalWatcher) needs { http.Exchange, http.SseHub, http.WorkerLane, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs } fails { std.sys.IoError, http.RouteConflict } {
     let config = http.ServerConfig {
-        addr: if options.public { http.ANY_ADDR } else { http.LOOPBACK }, port: options.port,
+        addr: if options.public { http.ANY_ADDR } else { http.LOOPBACK }, port: options.port, reuseport: options.child.count > 1,
         config: sv_config(options), max_conns: options.max_conns, tick_ms: .Some(SV_TICK_MS), drain_ms: options.drain_ms,
     }
-    provide { http.Ticker.None, http.PipeLane.None } {
+    provide { SpLeash(options.child), http.PipeLane.None } {
         if !options.cert.is_empty() {
             if !options.unix.is_empty() { fail std.sys.io(.Invalid, "TLS on a Unix socket") }
             let secure = sv_tls(options)?

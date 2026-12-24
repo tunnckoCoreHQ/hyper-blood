@@ -272,8 +272,8 @@ layer NeedsAddress: hyper.App needs { hyper.App } {
 }
 
 test "a server that cannot start says why, and does not blame the port" {
-    provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Stdio.Capture, JobsLive, Jobs.App, NeedsAddress } {
-        assert serve_on("8080") == EXIT_FAILED
+    provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Signals.Live, std.sys.Stdio.Capture, JobsLive, Jobs.App, NeedsAddress } {
+        assert serve_on("8080", "0") == EXIT_FAILED
         let said = std.sys.Stdio.CaptureControl.stderr_text()?
         assert said.contains("my guard needs the address of the caller") && !said.contains("could not be opened")
     }

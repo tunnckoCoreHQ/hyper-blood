@@ -95,6 +95,7 @@ pub layer Store(url: str): hyper.store.Store needs { std.sys.Net, std.sys.Poll, 
     let pool: std.sync.Shared<std.sync.Mutex<RedisPool>> = redis_open(url)?
     defer redis_close(move pool)
 
+    fn is_shared() -> bool { true }
     fn get(key: str) -> Option<str> fails { hyper.store.Unavailable } {
         match redis_call(pool, ["GET", key.clone()])? {
             .Null => .None,

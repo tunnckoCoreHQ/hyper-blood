@@ -9,7 +9,7 @@
 [Site](https://hyper-blood.wgw.lol) - [Docs](https://hyper-blood.wgw.lol/docs) - [Glossary](docs/reference/glossary.md) - [Knowledge base](lat.md/lat.md)
 
 > [!WARNING]
-> **Do not use this in production.** Blood is a pre-alpha language, and its cryptography and TLS are unaudited. The sign-in parts of this library build on them. A runtime trap in a handler ends the whole server process.
+> **Do not use this in production.** Blood is a pre-alpha language, and its cryptography and TLS are unaudited. The sign-in parts of this library build on them. A runtime trap in a handler ends its process and every request that is open there. `serve` and `hyper.supervise` then [start the server again](docs/guide/server.md#when-an-operation-traps).
 
 ```rust
 /// A book on the shelf.

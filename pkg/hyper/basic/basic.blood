@@ -56,6 +56,7 @@ pub struct Config {
 pub layer Auth(config: Config): hyper.App needs { hyper.App, Users, hyper.store.Store } {
     fn spec() -> hyper.Spec {
         let s = hyper.App.spec()
+        hyper.store.note_memory(mut s, "hyper.basic")
         s.needs_address.push("hyper.basic")
         s.add_scheme(hyper.Scheme { name: "basic", proof: .Basic })
         s.add_failure(hyper.auth.refusal("password"))

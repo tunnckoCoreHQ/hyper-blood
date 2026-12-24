@@ -34,6 +34,56 @@ On `SIGINT` or `SIGTERM` it takes no new request, gives the open ones 5 seconds 
 
 The head of a request has at most 8 KiB and 32 fields. A longer one gets `431`.
 
+## When an operation traps
+
+A trap ends the process: an index out of range, a sum that does not fit, a division by zero, a recursion that is too deep, or a memory that is full. Blood cannot catch it. So `hyper.supervise` runs the server in a child process and starts a new one:
+
+```rust
+pub fn main() fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Host } {
+        let .Some(options) = hyper.supervise(hyper.Serve { port: 3000, public: true })? else { return }
+        provide { std.tasks.PoolTasks, BooksInMemory, Books.App } { hyper.run(options)? }
+    }
+}
+```
+
+`hyper.supervise` starts your program again as the child. There it returns the options, and in the parent it returns `None` after a clean stop. What comes before it runs in both, so call it first. `shelf serve` of [the command line](cli.md) does all this by itself.
+
+The log has the line of the trap, and then what the parent did:
+
+```text
+blood trap: bounds_check in shelf.BooksInMemory at main.blood:29: index 9 out of bounds for len 3
+hyper: child 0 ended after 80211 ms (a trap ended it, exit code 101). It starts again.
+```
+
+- **What is lost.** Every request that is open in that child, and what your layers and `hyper.store.Memory` kept in memory. With one child, new connections are refused until the port is open again.
+- **A child that dies at once** starts after a pause, which grows to 1 second.
+- **A start that fails** is not repeated: a port in use, a wrong certificate, or an error of your `main`. The program ends with the exit code of the child.
+- **A signal** to the parent stops the children as described above. A second signal ends them at once, also when an operation still runs.
+- **No child stays behind**, also when the parent is killed.
+- **The rights stay the same.** The app needs nothing new in its `package.blood`.
+
+### More than one child
+
+`hyper.supervise(options, 4)` and `shelf serve --children 4` run four children on one port. Then a trap costs only the requests of one of them, and no connection is refused.
+
+Each child has its own memory. A book that one child added to `BooksInMemory` is missing in the next one, so keep the data in a database or in a [store](store.md) that they share, such as `hyper_sqlite.Store`. The start refuses a plugin that needs a shared store and has `hyper.store.Memory`: the sessions, the rate limit, the idempotency keys, the webhooks and the sign-in plugins.
+
+The start also refuses `run_live`, `run_sockets` and a Unix socket with more than one child. Work that must run once, such as [cron jobs](cron.md) without a shared store, belongs in the child where `options.child.index` is 0.
+
+### What a trap costs
+
+This is a laptop that also did other work, with 1,500 requests per second for 10 seconds. Each operation takes 2 ms, and one more request each second traps. `bun bench/crash.ts` repeats it.
+
+| Server | Lost of 15,000 | Serves again after |
+| --- | --- | --- |
+| `hyper.run` alone | 14,253 (95%) | never |
+| 1 child | 151 (1%) | 9 ms |
+| 2 children | 26 (0.17%) | 2 ms |
+| 4 children | 11 (0.07%) | under 1 ms |
+
+With one child, two of three lost requests were refused while the new child started. With several, a connection that still waits for the child that died is lost too, because each child has its own queue.
+
 ## Slow operations
 
 `hyper.run` reads and writes the sockets on one thread and runs the operations on 8 others, the workers. A slow query or a call to another server holds one worker, and the other requests go on. This needs `std.tasks.PoolTasks` in `provide`.
@@ -119,5 +169,5 @@ A path answers `HEAD` and `OPTIONS` by itself, and a method that it does not hav
 - **An operation cannot be interrupted.** Blood runs an operation to its end, so there is no timeout for a slow one. Give each call to a database or another server its own timeout.
 - **A stop waits for the operations that run.** After `drain_ms` the callers are cut off, but the process ends only when the last operation returns.
 - **One slow kind of request can take every worker.** The others then wait in the queue. There is no limit for each route.
-- **A trap ends the server.** Run it under a supervisor that starts it again.
+- **A trap ends every open request of its process.** [`hyper.supervise`](#when-an-operation-traps) starts the server again. `hyper.serve` and `hyper.run` alone do not.
 - **The answers to a broken request are plain.** The server writes `400`, `408`, `413`, `431` and the `503` of a full queue before the app sees the request, so they have no safe headers and no problem document.

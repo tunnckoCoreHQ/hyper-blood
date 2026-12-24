@@ -14,3 +14,6 @@ runs:
       env:
         HYPER_REDIS_URL: redis://127.0.0.1:6399/9
       run: bash .depot/run.sh blood test
+    - name: Check the supervisor
+      shell: bash
+      run: bash .depot/run.sh bash bench/crash/check.sh

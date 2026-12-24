@@ -220,6 +220,7 @@ pub layer Webhooks(sources: Vec<Source>): hyper.App needs { hyper.App, hyper.sto
 
     fn spec() -> hyper.Spec {
         let s = hyper.App.spec()
+        hyper.store.note_memory(mut s, "hyper.webhook")
         for e in mut s.endpoints {
             if e.meta_of("webhook") is .None { continue }
             for f in hyper.Failure.all<Refused>() { e.add_failure(f) }

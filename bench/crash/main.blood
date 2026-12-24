@@ -1,0 +1,53 @@
+/// The server of `bench/crash.ts`. Each operation but `ok` and `slow` ends the process on purpose.
+///
+///     blood run --release bench_crash.main -- run 8080
+namespace bench_crash
+
+@derive(hyper.Api)
+pub shareable service Crash {
+    @hyper.get(path: "/ok")
+    fn ok() -> str
+    @hyper.get(path: "/slow")
+    fn slow(ms: u32) -> str
+    @hyper.get(path: "/trap/index")
+    fn index(at: u64) -> str
+    @hyper.get(path: "/trap/overflow")
+    fn overflow(by: u8) -> str
+    @hyper.get(path: "/trap/divide")
+    fn divide(by: u64) -> str
+    @hyper.get(path: "/trap/deep")
+    fn deep(levels: u64) -> str
+    @hyper.get(path: "/trap/memory")
+    fn memory(mb: u64) -> str
+}
+
+priv fn down(n: u64) -> u64 { if n == 0 { 0 } else { (down(n - 1) * 31 + n) % 1_000_003 } }
+
+pub layer CrashLive: Crash needs { std.sys.Clock } {
+    fn ok() -> str { "ok" }
+    fn slow(ms: u32) -> str { std.sys.Clock.sleep(std.time.millis(ms.to_i64())); "slow" }
+    fn index(at: u64) -> str { let v: Vec<u64> = [1, 2, 3]; "${v[at]}" }
+    fn overflow(by: u8) -> str { let v: u8 = 200; "${v + by}" }
+    fn divide(by: u64) -> str { "${100 / by}" }
+    fn deep(levels: u64) -> str { "${down(levels)}" }
+    fn memory(mb: u64) -> str {
+        let all: Vec<Vec<u8>> = []
+        for _ in 0..mb { all.push(Vec.filled<u8>(1_048_576, 1)) }
+        "${all.len()}"
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, http.RouteConflict } {
+    let port = std.num.parse_u16(std.sys.Env.arg(1) ?? "") ?? 8080
+    match std.sys.Env.arg(0) ?? "" {
+        "serve" => provide { CrashLive, Crash.App } { hyper.serve(port)? },
+        "run" => provide { std.tasks.PoolTasks, CrashLive, Crash.App } { hyper.run(hyper.Serve { port })? },
+        "supervise" => {
+            let children = std.num.parse_u64(std.sys.Env.arg(2) ?? "") ?? 1
+            let .Some(options) = hyper.supervise(hyper.Serve { port, cert: std.sys.Env.arg(3) ?? "", key: std.sys.Env.arg(4) ?? "" }, children)? else { return 0 }
+            provide { std.tasks.PoolTasks, CrashLive, Crash.App } { hyper.run(options)? }
+        },
+        _ => { std.sys.Stdio.eprintln("usage: serve|run PORT, or supervise PORT CHILDREN [CERTIFICATE KEY]"); return 2 },
+    }
+    0
+}

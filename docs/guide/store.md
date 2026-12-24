@@ -25,6 +25,7 @@ The service is `hyper.store.Store`. Every operation is atomic.
 | `delete(key)` | Says whether there was an entry |
 
 - A `ttl_ms` of `0` keeps the entry until it is deleted. The longest time is 100 years.
+- `is_shared()` says whether other processes see the same entries. A layer of your own that keeps them in a file or a server answers `true`. A server with [several children](server.md#more-than-one-child) needs that.
 - Only the `incr` that creates a counter sets its time. The milliseconds left are `0` for a counter that never expires.
 - Put a fixed word in front of each key, such as `cart:$id`. Two plugins with the same key would read each other's entries.
 

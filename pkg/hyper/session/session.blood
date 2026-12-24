@@ -467,6 +467,7 @@ pub layer Sessions(config: Config): hyper.App needs { hyper.App, hyper.store.Sto
 
     fn spec() -> hyper.Spec {
         let s = hyper.App.spec()
+        hyper.store.note_memory(mut s, "hyper.session")
         s.add_scheme(hyper.Scheme { name: "session", proof: .ApiKey { at: .Cookie, name: cookie_name(config, config.cookie) } })
         s.add_failure(hyper.Failure.all<hyper.store.Unavailable>()[0])
         for e in mut s.endpoints {

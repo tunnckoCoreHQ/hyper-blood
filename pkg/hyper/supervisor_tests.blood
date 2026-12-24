@@ -1,0 +1,65 @@
+namespace hyper
+
+const TRAP: std.sys.Exit = .Code { code: 101 }
+const FAILED: std.sys.Exit = .Code { code: 1 }
+const DEEP: std.sys.Exit = .Signal { number: 11 }
+
+test "a child that traps starts again, and waits longer each time that it dies at once" {
+    assert sp_next(TRAP, true, 0) == .Again(0)
+    assert sp_next(DEEP, true, 0) == .Again(0)
+    assert sp_next(TRAP, true, 1) == .Again(100)
+    assert sp_next(TRAP, true, 2) == .Again(200)
+    assert sp_next(TRAP, true, 1_000_000) == .Again(1_000)
+}
+
+test "a server that never came up does not start again and again" {
+    assert sp_next(FAILED, false, 1) == .End(1)
+    assert sp_next(TRAP, false, 1) == .Again(100)
+    assert sp_next(TRAP, false, 3) == .End(101)
+    assert sp_next(DEEP, false, 3) == .End(139)
+}
+
+test "a server that was up survives a start that fails, and an app that ends by itself ends all" {
+    assert sp_next(FAILED, true, 1_000_000) == .Again(10_000)
+    assert sp_next(.Code { code: 0 }, true, 0) == .End(0)
+}
+
+test "a supervisor refuses what no child could serve" {
+    provide { std.sys.Host } {
+        assert (try sp_ready(Serve {}, 0)) is .Err(_)
+        assert (try sp_ready(Serve {}, 65)) is .Err(_)
+        assert (try sp_ready(Serve { port: 0 }, 1)) is .Err(_)
+        assert (try sp_ready(Serve { unix: "/tmp/hyper-none.sock" }, 2)) is .Err(_)
+        assert (try sp_ready(Serve { unix: "/dev/null" }, 1)) is .Err(_)
+
+        let taken = http.listen_on(http.LOOPBACK, 0)?
+        defer std.sys.Net.close_quiet(move taken)
+        let port = std.sys.Net.local_port(taken)?
+        assert (try sp_ready(Serve { port }, 1)) is .Err(_)
+    }
+}
+
+@derive(Api)
+shareable service Quiet {
+    @hyper.get(path: "/quiet")
+    fn quiet() -> str
+}
+layer QuietLive: Quiet { fn quiet() -> str { "" } }
+
+layer Everywhere: hyper.store.Store needs { hyper.store.Store } {
+    fn is_shared() -> bool { true }
+    ..
+}
+
+test "several children refuse a plugin whose store is in the memory of one" {
+    provide { std.sys.Host, hyper.store.Memory(1_000_000), QuietLive, Quiet.App } {
+        provide { hyper.rate_limit.Plugin(hyper.rate_limit.Config { limit: 2 }) } {
+            let why = sp_apart(App.spec(), Child { index: 1, count: 2 }) ?? ""
+            assert why.contains("hyper.rate_limit needs a store that all 2 children share")
+            assert sp_apart(App.spec(), Child { count: 1 }) == .None
+        }
+        provide { Everywhere } {
+            provide { hyper.rate_limit.Plugin(hyper.rate_limit.Config { limit: 2 }) } { assert sp_apart(App.spec(), Child { count: 2 }) == .None }
+        }
+    }
+}

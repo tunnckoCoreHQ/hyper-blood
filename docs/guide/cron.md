@@ -42,6 +42,8 @@ provide { std.sys.Host, std.Log.Null, std.tasks.PoolTasks, hyper_sqlite.Store("a
 
 A wrong job stops the start with `hyper.BadConfig`: a schedule that does not parse, a date that never comes, an unknown time zone, or a name that is taken.
 
+With [`hyper.supervise`](server.md#when-an-operation-traps), start the jobs after it, so that they run in a child and not in the parent too. When the children share no store, start them only where `options.child.index` is 0.
+
 ## Schedules
 
 | Schedule | When |

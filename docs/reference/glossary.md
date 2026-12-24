@@ -36,6 +36,18 @@ _Avoid_: Server
 A thread that runs operations. Another thread has the sockets.
 _Avoid_: Job, task, process
 
+**Trap**:
+The end of a process because of a broken operation, such as an index out of range. No code can catch it.
+_Avoid_: Panic, crash, exception
+
+**Supervisor**:
+The process that starts the children and starts one again after a trap. It serves nothing.
+_Avoid_: Master, watchdog
+
+**Child**:
+A process that the supervisor starts, which runs the server.
+_Avoid_: Worker, instance
+
 **Plugin**:
 A layer that wraps an app and is itself an app.
 _Avoid_: Middleware, component

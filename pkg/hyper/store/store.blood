@@ -31,6 +31,14 @@ pub shareable service Store {
     fn meter(key: str, limit: u64, window_ms: u64) -> Metered fails { Unavailable }
     /// Says whether there was an entry.
     fn delete(key: str) -> bool fails { Unavailable }
+    /// Whether other processes see the same entries. A layer that says nothing keeps them for itself,
+    /// and then a server with several children does not start.
+    fn is_shared() -> bool { false }
+}
+
+/// Notes in the spec that `plugin` keeps what it must not lose in a store of one process.
+pub fn note_memory(mut s: hyper.Spec, plugin: str) needs { Store } {
+    if !Store.is_shared() { s.own_memory.push(plugin.clone()) }
 }
 
 /// The largest count of [[Store.incr]], the same in every layer.

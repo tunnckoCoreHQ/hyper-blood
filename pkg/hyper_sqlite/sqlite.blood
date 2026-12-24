@@ -154,6 +154,7 @@ pub layer Store(path: str): hyper.store.Store needs { std.sys.Fs, std.sys.Clock,
     let state: std.sync.Shared<std.sync.Mutex<SqliteState>> = sqlite_open(path)?
     defer sqlite_close(move state)
 
+    fn is_shared() -> bool { path != ":memory:" }
     fn get(key: str) -> Option<str> fails { hyper.store.Unavailable } { sqlite_run(state, key, .Get, sqlite_now())?.text.clone() }
     fn set(key: str, value: str, ttl_ms: u64) fails { hyper.store.Unavailable } {
         let now = sqlite_now()

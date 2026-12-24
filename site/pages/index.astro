@@ -260,7 +260,7 @@ blood pkg lock`;
       <a class={`${action} border border-border hover:border-muted-foreground`} href={repo}>GitHub</a>
     </div>
     <p class="mt-8 max-w-[62ch] border-s-2 border-(--failure) ps-4 leading-relaxed text-pretty">
-      <strong class="font-semibold text-(--failure)">Not for production.</strong> Blood is a pre-alpha language, and its cryptography and TLS are unaudited. The sign-in parts build on them. A runtime trap in a handler ends the whole server.
+      <strong class="font-semibold text-(--failure)">Not for production.</strong> Blood is a pre-alpha language, and its cryptography and TLS are unaudited. The sign-in parts build on them. A runtime trap in a handler ends its process and every request that is open there, and the supervisor then starts the server again.
     </p>
   </section>
 

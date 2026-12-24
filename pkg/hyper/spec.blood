@@ -135,6 +135,8 @@ pub struct Spec {
     pub address: Address = .Unknown,
     /// The plugins that guard something by the address of the caller, by name.
     pub needs_address: Vec<str> = [],
+    /// The plugins whose store is in the memory of this process, by name. They do not work across several children.
+    pub own_memory: Vec<str> = [],
 }
 
 /// What tells the app who calls.

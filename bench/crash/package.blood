@@ -1,0 +1,8 @@
+/// An app whose operations trap, for `bench/crash.ts`.
+Package {
+    name: "bench_crash"
+    entry: "bench_crash.main"
+    deps: [
+        Dep { name: "hyper", source: .Path { path: "../../pkg/hyper" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+    ]
+}

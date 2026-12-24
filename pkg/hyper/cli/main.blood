@@ -11,7 +11,7 @@ priv struct Route { method: str, path: str, operation: str, auth: bool, scopes: 
 
 /// Runs the command line of the process and returns its exit code. `port` is for `serve` when
 /// neither `--port` nor `PORT` says one, and the commands of an API go to the same port of this machine.
-pub fn run(name: str, port: u16 = 8080) -> u8 needs { hyper.App, std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots } {
+pub fn run(name: str, port: u16 = 8080) -> u8 needs { hyper.App, std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.TlsRoots } {
     let spec = hyper.App.spec()
     if clash(spec) is .Some(message) {
         std.sys.Stdio.eprintln("error: $message")
@@ -23,6 +23,7 @@ pub fn run(name: str, port: u16 = 8080) -> u8 needs { hyper.App, std.sys.Clock, 
 
     let serve = cli.sub(mut tree, cli.ROOT_CMD, "serve", "Serve the app on this machine")
     let _ = cli.arg(mut tree, serve, "port", .Maybe, cli.Attrs { role: option("port", "p", "PORT"), help: "The port, or PORT. Without both: $port" })
+    let _ = cli.arg(mut tree, serve, "children", .Maybe, cli.Attrs { role: option("children", "", "N"), help: "How many processes serve, and start again after a trap: 1 without it. With 0 the server runs in this process.", complete: "none" })
     let tools = cli.sub(mut tree, cli.ROOT_CMD, "mcp", "Serve the MCP tools over standard input and output")
     let _ = cli.arg(mut tree, tools, "token", .Maybe, cli.Attrs { role: option("token", "", "TOKEN"), help: "A bearer token for each call. ${env_name(name)}_TOKEN keeps it out of the list of processes.", complete: "none" })
     let _ = cli.arg(mut tree, tools, "header", .Many, cli.Attrs { role: option("header", "H", "NAME: VALUE"), help: "A header for each call, many times if needed.", complete: "none" })
@@ -49,7 +50,7 @@ pub fn run(name: str, port: u16 = 8080) -> u8 needs { hyper.App, std.sys.Clock, 
         return write_client(spec, text_of(m, source, "language"), text_of(m, source, "out"), options)
     }
     if chosen == security { return check_security(cli.count_hits(m, security, "json") > 0, cli.count_hits(m, security, "check") > 0) }
-    if chosen == serve { return serve_on(one(m, serve, "port", "PORT", "$port")) }
+    if chosen == serve { return serve_on(one(m, serve, "port", "PORT", "$port"), text_of(m, serve, "children")) }
     online(m, commands, spec, name, url)
 }
 
@@ -81,14 +82,24 @@ priv fn json_flag(mut tree: cli.Spec, at: cli.CmdId) {
     let _ = cli.arg(mut tree, at, "json", .Flag, cli.Attrs { role: .Flag { long: "json" }, help: "Print JSON" })
 }
 
-priv fn serve_on(text: str) -> u8 needs { hyper.App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio } {
+priv fn serve_on(text: str, children: str) -> u8 needs { hyper.App, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Signals, std.sys.Stdio } {
     let port: u64 = std.num.parse_u64(text) ?? 0
     if port == 0 || port > 65535 {
         std.sys.Stdio.eprintln("error: the port must be 1 to 65535")
         return EXIT_USAGE
     }
-    std.sys.Stdio.eprintln("http://127.0.0.1:$port")
-    try { hyper.serve(port.to_u16())?; EXIT_OK } catch {
+    let count: Option<u64> = if children.is_empty() { .Some(1) } else { (try std.num.parse_u64(children)).ok() }
+    let .Some(processes) = count else {
+        std.sys.Stdio.eprintln("error: --children must be a number")
+        return EXIT_USAGE
+    }
+    if !hyper.internal.sp_inside() { std.sys.Stdio.eprintln("http://127.0.0.1:$port") }
+    let options = hyper.Serve { port: port.to_u16(), workers: 0 }
+    try {
+        let mine: Option<hyper.Serve> = if processes == 0 { .Some(options) } else { hyper.supervise(options, processes)? }
+        if mine is .Some(o) { hyper.internal.serve_alone(o)? }
+        EXIT_OK
+    } catch {
         // A setting that is missing, such as the address of the caller, is `.Invalid` with the reason.
         std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln(if kind is .Invalid && !path.is_empty() { "error: $path" } else { "error: port $port could not be opened" }); EXIT_FAILED },
         conflict => { std.sys.Stdio.eprintln("error: two operations clash: $conflict"); EXIT_FAILED },

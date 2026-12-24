@@ -37,6 +37,7 @@ The core is small, and every output and plugin reads it. The decision is in [[00
 - [[pkg/hyper/client_ip.blood]] is the address of the caller.
 - [[pkg/hyper/env.blood]] reads the configuration of an app from the environment.
 - [[pkg/hyper/reply.blood]] is what holds for every answer. [[pkg/hyper/server.blood]] listens and stops.
+- [[pkg/hyper/supervisor.blood]] runs the server in child processes. The decision is in [[0003-a-child-serves]].
 - [[pkg/hyper/workers.blood]] runs the operations on threads beside the one that has the sockets.
 - [[pkg/hyper/live.blood]] keeps an answer open, for events and for a body in parts.
 - [[pkg/hyper/socket.blood]] runs the WebSockets in a task beside the server, because a connection that `pkg/http` hands over leaves its loop.
@@ -85,6 +86,6 @@ Blood lets only a `shareable service` cross to a thread, and every layer of it m
 
 Blood is pre-alpha, and some of its limits shape this library.
 
-- A runtime trap ends the process. No plugin can catch it, so input goes through checked operations only.
+- A runtime trap ends the process, and no plugin can catch it. So input goes through checked operations, and [[0003-a-child-serves|a supervisor]] starts the server again.
 - A closure cannot be stored, so a plugin is a layer and not a function in a list.
 - The cryptography is unaudited, and the README says so.
