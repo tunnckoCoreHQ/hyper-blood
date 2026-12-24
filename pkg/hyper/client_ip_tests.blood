@@ -7,36 +7,36 @@ shareable service WhoAmI {
 }
 layer WhoAmILive: WhoAmI { fn ip(c: Ctx) -> str { client_ip(c) } }
 
-/// A socket whose address the test picks.
-layer FakePeer(ip: str): App needs { App } {
-    fn handle(mut c: Ctx) -> http.Response { c.peer = ip.clone(); App.handle(mut c) }
-    ..
+/// The address that the app sees for a request from the socket `peer`.
+fn seen(peer: str, headers: str = "") -> str needs { App } {
+    let v = hyper.testing.Visitor { peer: peer.clone(), headers: headers.clone() }
+    v.send(hyper.testing.get("/ip")).text()
 }
 
 const SPOOFED: str = "X-Forwarded-For: 6.6.6.6, 2.2.2.2, 10.0.0.1\r\nX-Real-IP: 6.6.6.6\r\nForwarded: for=6.6.6.6\r\n"
 
 test "a header is never believed by default" {
-    provide { WhoAmILive, WhoAmI.App } { assert body_of(call(.Get, "/ip", SPOOFED)) == "" }
-    provide { WhoAmILive, WhoAmI.App, FakePeer("::ffff:10.0.0.2") } { assert body_of(call(.Get, "/ip", SPOOFED)) == "10.0.0.2" }
+    provide { WhoAmILive, WhoAmI.App } { assert seen("", SPOOFED) == "" }
+    provide { WhoAmILive, WhoAmI.App } { assert seen("::ffff:10.0.0.2", SPOOFED) == "10.0.0.2" }
 }
 
 test "a trusted proxy counts from the right" {
-    provide { WhoAmILive, WhoAmI.App, FakePeer("10.0.0.2"), TrustedProxies(1) } {
-        assert body_of(call(.Get, "/ip", SPOOFED)) == "10.0.0.1"
-        assert body_of(call(.Get, "/ip", "X-Forwarded-For: 6.6.6.6\r\nX-Forwarded-For: 3.3.3.3\r\n")) == "3.3.3.3"
-        assert body_of(call(.Get, "/ip", "X-Forwarded-For: junk\r\n")) == "10.0.0.2"
-        assert body_of(call(.Get, "/ip", "X-Forwarded-For: 3.3.3.3:1234\r\n")) == "3.3.3.3"
-        assert body_of(call(.Get, "/ip", "X-Forwarded-For: 2001:DB8::1\r\n")) == "2001:db8::1"
-        assert body_of(call(.Get, "/ip")) == "10.0.0.2"
+    provide { WhoAmILive, WhoAmI.App, TrustedProxies(1) } {
+        assert seen("10.0.0.2", SPOOFED) == "10.0.0.1"
+        assert seen("10.0.0.2", "X-Forwarded-For: 6.6.6.6\r\nX-Forwarded-For: 3.3.3.3\r\n") == "3.3.3.3"
+        assert seen("10.0.0.2", "X-Forwarded-For: junk\r\n") == "10.0.0.2"
+        assert seen("10.0.0.2", "X-Forwarded-For: 3.3.3.3:1234\r\n") == "3.3.3.3"
+        assert seen("10.0.0.2", "X-Forwarded-For: 2001:DB8::1\r\n") == "2001:db8::1"
+        assert seen("10.0.0.2") == "10.0.0.2"
     }
-    provide { WhoAmILive, WhoAmI.App, FakePeer("10.0.0.2"), TrustedProxies(2) } { assert body_of(call(.Get, "/ip", SPOOFED)) == "2.2.2.2" }
-    provide { WhoAmILive, WhoAmI.App, FakePeer("10.0.0.2"), TrustedProxies(9) } { assert body_of(call(.Get, "/ip", SPOOFED)) == "10.0.0.2" }
+    provide { WhoAmILive, WhoAmI.App, TrustedProxies(2) } { assert seen("10.0.0.2", SPOOFED) == "2.2.2.2" }
+    provide { WhoAmILive, WhoAmI.App, TrustedProxies(9) } { assert seen("10.0.0.2", SPOOFED) == "10.0.0.2" }
 }
 
 test "a trusted header wins, and the socket answers when it is absent" {
-    provide { WhoAmILive, WhoAmI.App, FakePeer("10.0.0.2"), TrustedHeader("CF-Connecting-IP") } {
-        assert body_of(call(.Get, "/ip", SPOOFED.concat("CF-Connecting-IP: 7.7.7.7\r\n"))) == "7.7.7.7"
-        assert body_of(call(.Get, "/ip", SPOOFED)) == "10.0.0.2"
+    provide { WhoAmILive, WhoAmI.App, TrustedHeader("CF-Connecting-IP") } {
+        assert seen("10.0.0.2", SPOOFED.concat("CF-Connecting-IP: 7.7.7.7\r\n")) == "7.7.7.7"
+        assert seen("10.0.0.2", SPOOFED) == "10.0.0.2"
     }
 }
 

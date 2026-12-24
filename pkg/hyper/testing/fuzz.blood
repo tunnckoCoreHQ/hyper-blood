@@ -4,8 +4,8 @@ namespace hyper.testing
 pub struct FuzzOptions {
     /// Requests with made input, for each operation, and as many again with hostile headers.
     pub runs: u64 = 24,
-    /// Header lines for each request, such as credentials: `"Authorization: Bearer t\r\n"`.
-    pub headers: str = "",
+    /// Who calls. Without one, each operation gets a caller with the scopes that it asks for.
+    pub who: Option<Visitor> = .None,
     /// Operations to leave out, by [[hyper.Endpoint.id]].
     pub skip: Vec<str> = [],
     /// Statuses that plugins add, such as `429`, and that the spec does not know.
@@ -52,27 +52,37 @@ priv enum Hope { Taken, Refused, Survived }
 /// Sends valid input, input with one broken rule, a fixed set of attacks, and hostile headers to every operation.
 /// It reports a `5xx` that the spec does not declare, a reply outside the spec, valid input that is
 /// refused, broken input that is taken, and an operation with `auth` that answers without
-/// credentials. A trap ends the test by itself. The same seed sends the same requests.
+/// credentials, and an operation that no request got into. A trap ends the test by itself. The same seed sends the same requests.
 ///
 /// It calls the operations for real, so give it an app over a store in memory.
 pub fn fuzz(seed: u64, options: FuzzOptions = FuzzOptions {}) -> FuzzReport needs { hyper.App } {
     let report = FuzzReport {}
     let s = hyper.App.spec()
     let m = Maker { tape: std.tape.fresh_biased(seed) }
+    let stranger = options.who.clone() ?? Visitor {}
 
     for e in s.endpoints {
         if options.skip.contains(e.id()) { continue }
+        let who = caller_for(e, options)
+        let locked: u64 = 0
         for run in 0..options.runs {
             m.sure = true
             let (d, hope) = draft(mut m, s, e, run % 3 == 2)
-            send(mut report, s, e, options, d, if m.sure || hope is .Refused { hope } else { .Survived })
+            let status = send(mut report, s, e, options, who, d, if m.sure || hope is .Refused { hope } else { .Survived })
+            if status == 401 || status == 403 { locked += 1 }
         }
-        attack(mut report, mut m, s, e, options)
-        for _ in 0..options.runs { pester(mut report, mut m, s, e, options) }
+        if locked == options.runs && locked > 0 && !options.allow.contains(401) && !options.allow.contains(403) {
+            add(mut report, e, e.path, "", "no request got into the operation. Give `who` a caller that may call it, or `skip` it")
+        }
+        attack(mut report, mut m, s, e, options, who)
+        // A caller that is known already would hide the headers from the plugins that read credentials.
+        for _ in 0..options.runs { pester(mut report, mut m, s, e, options, stranger) }
         if e.auth { knock(mut report, mut m, s, e, options) }
     }
     report
 }
+
+priv fn caller_for(e: hyper.Endpoint, options: FuzzOptions) -> Visitor { options.who.clone() ?? known("fuzzer", std.text.join(e.scopes, " ")) }
 
 /// Gives the request a body, and says whether it is a wrong one. Only JSON can be wrong here.
 priv fn fill_body(mut m: Maker, s: hyper.Spec, e: hyper.Endpoint, wrong: bool, mut d: Draft) -> bool {
@@ -179,13 +189,18 @@ priv fn form(mut m: Maker, ty: hyper.Type, defs: hyper.Defs) -> str {
     out
 }
 
-priv fn send(mut report: FuzzReport, s: hyper.Spec, e: hyper.Endpoint, options: FuzzOptions, d: Draft, hope: Hope) needs { hyper.App } {
+/// Sends one request as a copy of `who`, so that no request depends on the one before it.
+priv fn dispatch(who: Visitor, e: hyper.Endpoint, target: str, lines: str, jar: str, body: str) -> http.Response needs { hyper.App } {
+    let one = who.clone()
+    one.send(Request { method: e.method, target: target.clone(), lines: lines.clone(), jar: jar.clone(), payload: body.clone() }).response
+}
+
+/// Gives the status of the answer.
+priv fn send(mut report: FuzzReport, s: hyper.Spec, e: hyper.Endpoint, options: FuzzOptions, who: Visitor, d: Draft, hope: Hope) -> u16 needs { hyper.App } {
     let target = "${d.path}${d.query}"
-    let lines = d.lines.concat(options.headers)
-    if !d.jar.is_empty() { lines.push("Cookie: ${d.jar}\r\n") }
-    let answer = hyper.call(e.method, target, lines, d.body)
+    let answer = dispatch(who, e, target, d.lines, d.jar, d.body)
     report.sent += 1
-    if options.allow.contains(answer.status) { return }
+    if options.allow.contains(answer.status) { return answer.status }
 
     let wrong = breaches(s, e, answer)
     let read = try std.json.decode_bytes<hyper.Problem>(answer.body.as_bytes())
@@ -194,6 +209,7 @@ priv fn send(mut report: FuzzReport, s: hyper.Spec, e: hyper.Endpoint, options: 
     if hope is .Taken && refused { wrong.push("valid input was refused: ${std.bytes.to_str(answer.body.as_bytes()) ?? ""}") }
     if hope is .Refused && answer.status < 300 { wrong.push("input that breaks the spec got ${answer.status}") }
     for what in wrong { add(mut report, e, target, d.body, what) }
+    answer.status
 }
 
 priv fn add(mut report: FuzzReport, e: hyper.Endpoint, target: str, body: str, what: str) {
@@ -202,11 +218,11 @@ priv fn add(mut report: FuzzReport, e: hyper.Endpoint, target: str, body: str, w
 }
 
 /// Input that no spec describes. Only a `5xx` is wrong here, and `2xx` where `refuse` says so.
-priv fn attack(mut report: FuzzReport, mut m: Maker, s: hyper.Spec, e: hyper.Endpoint, options: FuzzOptions) needs { hyper.App } {
+priv fn attack(mut report: FuzzReport, mut m: Maker, s: hyper.Spec, e: hyper.Endpoint, options: FuzzOptions, who: Visitor) needs { hyper.App } {
     m.sure = true
     let (d, _) = draft(mut m, s, e, false)
     let target = "${d.path}${d.query}"
-    let base = d.lines.concat(options.headers)
+    let base = d.lines.clone()
     let deep = std.text.repeat("[", 5000)
 
     let tries: Vec<(str, str, str, bool)> = [
@@ -225,7 +241,7 @@ priv fn attack(mut report: FuzzReport, mut m: Maker, s: hyper.Spec, e: hyper.End
         }
     }
     for (to, lines, body, refuse) in tries {
-        let status = hyper.call(e.method, to, lines, body).status
+        let status = dispatch(who, e, to, lines, "", body).status
         report.sent += 1
         if status >= 500 && !e.failures.any({ f => f.status == status }) && !options.allow.contains(status) { add(mut report, e, to, body, "an attack got $status") }
         if refuse && status < 300 { add(mut report, e, to, body, "an attack that must be refused got $status") }
@@ -233,11 +249,11 @@ priv fn attack(mut report: FuzzReport, mut m: Maker, s: hyper.Spec, e: hyper.End
 }
 
 /// Valid input with hostile headers, which the plugins read. Any refusal is fine, and a `5xx` is not.
-priv fn pester(mut report: FuzzReport, mut m: Maker, s: hyper.Spec, e: hyper.Endpoint, options: FuzzOptions) needs { hyper.App } {
+priv fn pester(mut report: FuzzReport, mut m: Maker, s: hyper.Spec, e: hyper.Endpoint, options: FuzzOptions, who: Visitor) needs { hyper.App } {
     let (d, _) = draft(mut m, s, e, false)
     let target = "${d.path}${d.query}"
     let lines = hostile_lines(mut m)
-    let status = hyper.call(e.method, target, "${d.lines}${options.headers}$lines", d.body).status
+    let status = dispatch(who, e, target, d.lines.concat(lines), "", d.body).status
     report.sent += 1
     if status >= 500 && !e.failures.any({ f => f.status == status }) && !options.allow.contains(status) {
         add(mut report, e, target, lines, "hostile headers got $status")

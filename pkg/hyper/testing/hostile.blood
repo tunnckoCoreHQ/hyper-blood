@@ -2,12 +2,13 @@
 namespace hyper.testing
 
 /// The request headers that the server and its plugins read.
-priv const HOSTILE_NAMES: [str; 36] = [
+priv const HOSTILE_NAMES: [str; 42] = [
     "Accept", "Accept-Encoding", "Access-Control-Request-Headers", "Access-Control-Request-Method", "Authorization", "Cache-Control",
     "Connection", "Content-Encoding", "Content-Type", "Cookie", "DPoP", "Forwarded", "Host", "Idempotency-Key", "If-Modified-Since",
     "If-None-Match", "If-Range", "Last-Event-ID", "Mcp-Protocol-Version", "Origin", "Range", "Sec-Fetch-Site", "Sec-WebSocket-Key",
     "Sec-WebSocket-Version", "Stripe-Signature", "traceparent", "Upgrade", "User-Agent", "Webhook-Id", "Webhook-Signature",
-    "Webhook-Timestamp", "X-Api-Key", "X-Csrf-Token", "X-Forwarded-For", "X-Real-Ip", "X-Request-Id",
+    "Webhook-Timestamp", "svix-id", "svix-timestamp", "svix-signature", "X-Hub-Signature-256", "X-Slack-Request-Timestamp", "X-Slack-Signature",
+    "X-Api-Key", "X-Csrf-Token", "X-Forwarded-For", "X-Real-Ip", "X-Request-Id",
 ]
 
 /// The parts of a value: what the readers look for, numbers at the edge of a type, and characters of many bytes.
