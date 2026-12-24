@@ -1,7 +1,7 @@
 /// `hyper_redis`: the store of `hyper` in Redis. A package of its own, so that an app without it does not fetch and approve Redis.
 Package {
     name: "hyper_redis"
-    version: "0.2.1"
+    version: "0.3.0"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [
         Dep { name: "hyper", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
