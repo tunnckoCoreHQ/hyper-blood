@@ -134,25 +134,39 @@ priv fn sp_watch(options: Serve, children: u64) -> u8 needs { std.sys.Clock, std
             stopping = true
         }
 
-        let running: u64 = 0
-        for i in 0..slots.len() {
-            let ended = sp_ended(mut slots[i])
-            if !stopping {
-                let last: Option<u8> = match ended { .Some(exit) => sp_after(mut slots[i], options, i, exit, up), .None => .None }
-                if last is .None { last = sp_fill(mut slots[i], Child { index: i, count: children }, up) }
-                if last is .Some(end) {
-                    code = end
-                    stopping = true
-                    sp_signal(slots, 15)
-                }
-            }
-            if slots[i].run is .Some(_) { running += 1 }
+        if sp_look(mut slots, options, up, stopping) is .Some(end) {
+            code = end
+            stopping = true
         }
-        if stopping && running == 0 { break }
+        if stopping && sp_idle(slots) { break }
         if !up { up = sp_answers(options) }
     }
     for s in move slots { let SpSlot { run, .. } = move s; if move run is .Some(c) { std.sys.IoChild.abort(move c) } }
     code
+}
+
+/// Looks at every child once: takes the ones that ended, and starts new ones unless the server stops.
+/// When the whole program has to end, it stops the others and returns the exit code.
+priv fn sp_look(mut slots: Vec<SpSlot>, options: Serve, up: bool, stopping: bool) -> Option<u8> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let end: Option<u8> = .None
+    for i in 0..slots.len() {
+        let ended = sp_ended(mut slots[i])
+        if stopping || end is .Some(_) { continue }
+        end = sp_turn(mut slots[i], options, Child { index: i, count: slots.len() }, ended, up)
+        if end is .Some(_) { sp_signal(slots, 15) }
+    }
+    end
+}
+
+priv fn sp_turn(mut slot: SpSlot, options: Serve, child: Child, ended: Option<std.sys.Exit>, up: bool) -> Option<u8> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if ended is .Some(exit) && sp_after(mut slot, options, child.index, exit, up) is .Some(end) { return .Some(end) }
+    sp_fill(mut slot, child, up)
+}
+
+/// Whether no child runs.
+priv fn sp_idle(slots: Vec<SpSlot>) -> bool {
+    for s in slots { if s.run is .Some(_) { return false } }
+    true
 }
 
 /// Says in the log how child `index` ended, and sets when the next one may start. Returns the exit
