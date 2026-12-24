@@ -2,10 +2,11 @@ name: release
 
 # What a push to master ships. See the page lat.md/release.md. The queue already
 # ran the checks on the same commit, so none runs here. The push that changes the
-# version is the merge of the release PR, which daily.yml makes once a day.
+# version is the merge of the release PR, which daily.yml makes when a person
+# starts it.
 #
-#   plan      the channel: `prod` when the push changes the version, else
-#             `nightly`.
+#   plan      the channel: `prod` when the push changes the version to one that
+#             has no tag yet, else `nightly`.
 #   build     what the publish job ships.
 #   site      production at hyper-blood.wgw.lol for `prod`, and the preview at
 #             nightly.hyper-blood.wgw.lol for `nightly`. Then it checks that the

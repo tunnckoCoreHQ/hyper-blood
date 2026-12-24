@@ -2,15 +2,19 @@
 
 Blood has no package registry, so a release is a Git tag and a GitHub release. The version is the one in [[pkg/hyper/package.blood]].
 
-The script [[.depot/plan.sh]] picks the channel of a push to `master`. The push is `prod` when it changes that version, and [[.depot/workflows/release.yml]] then makes the tag `v<version>`. Every other push is `nightly`: it deploys the nightly site and tags nothing, because a project can depend on the branch `master` itself.
+The script [[.depot/plan.sh]] picks the channel of a push to `master`. The push is `prod` when it changes that version to one that has no tag yet, and [[.depot/workflows/release.yml]] then makes the tag `v<version>`. Every other push is `nightly`: it deploys the nightly site and tags nothing, because a project can depend on the branch `master` itself.
+
+So a version can go back to the last release without a deploy to prod, for example when a release was taken back. The script stops when the checkout has no release tag at all, because every version would then look new.
 
 The install page and the landing page install the tag of the version, so the pull request that changes the version changes `docs/guide` too. The check of the docs fails when a page names another tag.
 
 The notes of a release start with what hyper-blood is and the warning about production. The list of the merged pull requests follows.
 
-## The daily release
+## The release of a wave
 
-[[.depot/workflows/daily.yml]] releases `master` every day at 06:17 UTC, when it has commits since the last tag. That is a quiet hour, and it comes after the run that moves the repo to a new Blood. It also starts by hand:
+A release happens once, at the end of a wave of changes. A person decides when that is and starts [[.depot/workflows/daily.yml]]. It has no schedule, because a clock does not know when a wave is done.
+
+It releases `master` when that has commits since the last tag:
 
 ```sh
 depot ci dispatch --repo tunnckoCoreHQ/hyper-blood --workflow daily.yml --ref master
