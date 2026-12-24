@@ -55,3 +55,85 @@ test "a handshake needs the right headers and the right origin" {
         for origin in ["", "Origin: https://A.test\r\n", "Origin: https://ok.test\r\n"] { assert call(.Get, "/ws", head.concat(origin)).status == 501 }
     }
 }
+
+@derive(Api)
+shareable service Hall { @hyper.get(path: "/hall/{room}", stream: true) fn hall(mut c: Ctx, room: str) -> http.Response }
+layer HallLive: Hall { fn hall(mut c: Ctx, room: str) -> http.Response { upgrade(mut c, room) } }
+
+/// Greets who comes, and repeats each text to everybody in the room.
+layer Echo: Sockets needs { SocketHub } {
+    let rooms: std.sync.Shared<std.sync.Mutex<Map<u64, str>>> = std.sync.Shared.new_mutex<Map<u64, str>>(Map.new())
+    fn opened(id: u64, key: str) {
+        std.sync.Shared.with_mutex(rooms, { mut r => r.insert(id, key.clone()) })
+        SocketHub.join(id, key)
+        let _ = SocketHub.send(id, .Text("welcome"))
+    }
+    fn message(id: u64, message: Message) {
+        let room = std.sync.Shared.with_mutex(rooms, { r => r.lookup(id) }) ?? ""
+        if message is .Text(text) { let _ = SocketHub.publish(room, .Text("$room: $text")) }
+        if message is .Binary(_) { SocketHub.close(id) }
+    }
+    fn closed(id: u64) { let _ = std.sync.Shared.with_mutex(rooms, { mut r => r.remove(id) }) }
+}
+
+const PORT_HALL: u16 = 18475
+
+/// Reads until `rx` holds one whole frame, and takes it out.
+fn next_frame(fd: std.os.Fd, mut rx: std.bytes.Bytes) -> (u8, Vec<u8>) needs { std.sys.Net } {
+    loop {
+        if http.ws_decode_frame(rx.view_range(0, rx.len()), 1000) is .Frame { frame, consumed } {
+            let out = (frame.opcode, frame.payload.clone())
+            rx.consume(consumed)
+            return out
+        }
+        if (std.sys.Net.recv(fd, mut rx) ?? 0) == 0 { return (0, []) }
+    }
+}
+
+/// Opens a WebSocket and gives the status line. What came behind the head stays in `rx`.
+fn shake(fd: std.os.Fd, room: str, mut rx: std.bytes.Bytes) -> str needs { std.sys.Net } {
+    let head = "GET /hall/$room HTTP/1.1\r\nHost: a.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+    std.sys.Net.send(fd, head) ?? ()
+    loop {
+        let text = std.text.from_utf8_lossy(rx.view_of())
+        if (try text.find("\r\n\r\n")) is .Ok(end) { rx.consume(end + 4); return text[0..text.find("\r\n") ?? 0].clone() }
+        if (std.sys.Net.recv(fd, mut rx) ?? 0) == 0 { return "" }
+    }
+}
+
+fn dial() -> std.os.Fd needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let to = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(http.LOOPBACK), PORT_HALL)
+    for _ in 0..200 {
+        if move (try std.sys.Net.connect(to, .Some(std.os.Timespec { sec: 1, nsec: 0 }))) is .Ok(fd) { return fd }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    std.sys.Net.connect(to, .None)?
+}
+
+test "a room hears a message over real connections, until the hub closes one" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.SseHub.None, Source.None, SocketHub.Memory, Echo, StopLive, Signalled, HallLive, Hall.App } {
+        scope {
+            let caller = fork {
+                let a = dial()?
+                defer std.sys.Net.close_quiet(move a)
+                let b = dial()?
+                defer std.sys.Net.close_quiet(move b)
+                let (from_a, from_b) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+                let shaken = [shake(a, "red", mut from_a), shake(b, "red", mut from_b)]
+                let greeted = [next_frame(a, mut from_a).0, next_frame(b, mut from_b).0]
+                std.sys.Net.send(a, masked(true, 1, "hi").view_of()) ?? ()
+                let heard = [next_frame(a, mut from_a), next_frame(b, mut from_b)]
+                std.sys.Net.send(a, masked(true, 2, [1]).view_of()) ?? ()
+                let closed = next_frame(a, mut from_a).0
+                Stop.now()
+                let stopped = next_frame(b, mut from_b)
+                (shaken, greeted, heard, closed, stopped)
+            }
+            let served: Option<()> = try run_sockets(Serve { port: PORT_HALL, workers: 2 })
+            let (shaken, greeted, heard, closed, stopped) = caller.join()?
+            assert served.is_some() && greeted == [1u8, 1u8] && shaken == ["HTTP/1.1 101 Switching Protocols", "HTTP/1.1 101 Switching Protocols"]
+            let text: Vec<u8> = std.bytes.of_str("red: hi")
+            assert heard == [(1u8, text.clone()), (1u8, text)] && closed == 8 && stopped == (8u8, [3u8, 233u8])
+        }
+    }
+}

@@ -40,7 +40,7 @@ The core is small, and every output and plugin reads it. The decision is in [[00
 - [[pkg/hyper/supervisor.blood]] runs the server in child processes. The decision is in [[0003-a-child-serves]].
 - [[pkg/hyper/crew.blood]] runs the threads behind a port, and [[pkg/hyper/workers.blood]] has what a worker does with a request.
 - [[pkg/hyper/live.blood]] keeps an answer open, for events and for a body in parts.
-- [[pkg/hyper/socket.blood]] runs the WebSockets in a task beside the server, because a connection that `pkg/http` hands over leaves its loop.
+- [[pkg/hyper/socket.blood]] runs the WebSockets in a task beside the server, because a connection that `pkg/http` hands over leaves its loop. `SocketHub` is what an app calls, and `hyper.internal.SocketLane` is what the server and that task pass to each other. One layer is both, so an app provides one.
 
 ### The address of the socket
 

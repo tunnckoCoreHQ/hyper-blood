@@ -87,7 +87,7 @@ pub fn chunks(mut c: Ctx, id: u64, content_type: str) -> http.Response {
 }
 
 /// Runs an [[App]] on the part of `pkg/http` that keeps answers open.
-pub layer HttpLive: http.Exchange needs { App, Source, SocketHub, http.SseHub } {
+pub layer HttpLive: http.Exchange needs { App, Source, hyper.internal.SocketLane, http.SseHub } {
     /// The body of each open answer, by the number of its request.
     let open: std.sync.Shared<std.sync.Mutex<Map<u64, u64>>> = std.sync.Shared.new_mutex<Map<u64, u64>>(Map.new())
     /// What the operation passed to [[upgrade]], by the number of its request.
@@ -102,7 +102,7 @@ pub layer HttpLive: http.Exchange needs { App, Source, SocketHub, http.SseHub } 
         let Ctx { req: back, live, .. } = move c
         req = move back
         if live is .Socket { key } && answer.status == 101 {
-            if !SocketHub.is_open() { return .Reply(problem(501, "no_websockets", "This server does not run WebSockets.")) }
+            if !hyper.internal.SocketLane.is_open() { return .Reply(problem(501, "no_websockets", "This server does not run WebSockets.")) }
             std.sync.Shared.with_mutex(keys, { mut m => m.insert(meta.request_id, key.clone()) })
             return .Upgrade { head: lv_head(answer) }
         }
@@ -129,9 +129,9 @@ pub layer HttpLive: http.Exchange needs { App, Source, SocketHub, http.SseHub } 
 
     fn on_upgrade(meta: http.RequestMeta, _flight: http.FlightId, move detached: http.DetachedConn) -> Option<http.DetachedConn> {
         let key = std.sync.Shared.with_mutex(keys, { mut m => m.remove(meta.request_id) }) ?? ""
-        if !SocketHub.is_open() { return .Some(move detached) }
+        if !hyper.internal.SocketLane.is_open() { return .Some(move detached) }
         let (_, fd, early) = detached.into_raw()
-        SocketHub.adopt(fd, key, early)
+        hyper.internal.SocketLane.adopt(fd, key, early)
         .None
     }
 
