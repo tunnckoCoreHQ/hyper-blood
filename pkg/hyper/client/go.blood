@@ -387,7 +387,7 @@ priv fn go_declare(p: Plan, mut c: Code, t: PlanType) {
         .Union { tag, variants } => {
             for v in variants { go_struct(p, mut c, v.type_id, v.doc, v.fields) }
             c.line("")
-            go_doc(mut c, t.id, std.text.join([x.clone() for x in [t.doc.clone(), "Exactly one field is set."] if !x.is_empty()], "\n"))
+            go_doc(mut c, t.id, joined([t.doc.clone(), "Exactly one field is set."], "\n"))
             c.open("type ${t.id} struct {")
             for v in variants { c.line("${v.id} *${v.type_id}") }
             c.close("}")
@@ -483,8 +483,8 @@ priv fn go_add(mut c: Code, add: str, a: PlanArg, at: str) {
 }
 
 priv fn go_method(p: Plan, mut c: Code, g: PlanGroup, op: PlanOp) {
-    let need = [a.clone() for a in op.args if !a.optional]
-    let may = [a.clone() for a in op.args if a.optional]
+    let need = needed(op.args)
+    let may = optional(op.args)
     if may.len() > 0 {
         c.line("")
         c.line("// ${op.type_id} holds what ${g.type_id}.${op.id} takes and can be left out.")
@@ -559,10 +559,7 @@ priv fn go_body(p: Plan, mut c: Code, op: PlanOp, a: PlanArg) {
         "application/json" => { go_fill(p, mut c, a.id, a.ty); c.line("in.json(${a.id})") },
         "application/x-www-form-urlencoded" => {
             c.line("form := url.Values{}")
-            for f in p.fields_of(a.ty) {
-                let field = PlanArg { id: f.id.clone(), field: f.id.clone(), wire: f.wire.clone(), place: .Body, ty: f.ty.clone(), optional: f.optional, doc: "" }
-                go_add(mut c, "in.addTo(form", field, "${a.id}.${f.id}")
-            }
+            for f in p.form_args(a.ty) { go_add(mut c, "in.addTo(form", f, "${a.id}.${f.id}") }
             c.line("in.body, in.media = []byte(form.Encode()), ${lit(op.body)}")
         },
         _ => c.line("in.body, in.media = ${a.id}, ${lit(op.body)}"),
@@ -589,7 +586,7 @@ pub fn go(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
     c.line("// The failures of the API, for errors.Is.")
     c.open("var (")
     for f in p.failures {
-        go_doc(mut c, f.id, std.text.join([x.clone() for x in [f.message.clone(), f.fix.clone()] if !x.is_empty()], " "))
+        go_doc(mut c, f.id, joined([f.message.clone(), f.fix.clone()], " "))
         c.line("${f.id} = &Error{Code: ${lit(f.code)}, Message: ${lit(f.message)}}")
     }
     c.close(")")

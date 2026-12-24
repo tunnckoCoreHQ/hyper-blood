@@ -501,7 +501,7 @@ priv fn swift_body(p: Plan, mut c: Code, op: PlanOp, a: PlanArg) {
         "application/json" => c.line("call.body = try JSONEncoder().encode(${a.id})"),
         "application/x-www-form-urlencoded" => {
             c.line("var form: [(String, String)] = []")
-            for f in p.fields_of(a.ty) { c.line("${if f.ty is .List { .. } { "try Core.addAll" } else { "try Core.add" }}(&form, ${swift_lit(f.wire)}, ${a.id}.${f.id})") }
+            for f in p.form_args(a.ty) { c.line("${if f.ty is .List { .. } { "try Core.addAll" } else { "try Core.add" }}(&form, ${swift_lit(f.wire)}, ${a.id}.${f.id})") }
             c.line("call.body = Data(Core.pairs(form).utf8)")
         },
         _ => c.line("call.body = ${a.id}"),
@@ -516,7 +516,7 @@ pub fn swift(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
         fields_taken: "hashValue description", failure: "", failures_apart: "unknown",
     })
     let c = Code {}
-    c.lines("// ", "// ", std.text.join([x.clone() for x in [p.banner(), p.description.clone()] if !x.is_empty()], "\n\n"))
+    c.lines("// ", "// ", p.head())
     c.line("")
     c.line("import Foundation")
     c.line("")
@@ -528,7 +528,7 @@ pub fn swift(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
     c.open("extension APIError {")
     c.open("public enum Code: Equatable, Sendable {")
     for f in p.failures {
-        swift_doc(mut c, std.text.join([x.clone() for x in [f.message.clone(), f.fix.clone()] if !x.is_empty()], " "))
+        swift_doc(mut c, joined([f.message.clone(), f.fix.clone()], " "))
         c.line("case ${f.id}")
     }
     c.line("/// A code that the spec does not name.")

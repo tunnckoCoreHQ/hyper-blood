@@ -238,7 +238,7 @@ priv fn ruby_declare(p: Plan, mut c: Code, t: PlanType) {
         .Union { tag, variants } => {
             for v in variants { ruby_class(p, mut c, v.type_id, v.doc, v.fields, tag, v.wire, tag.is_empty()) }
             c.line("")
-            ruby_doc(mut c, std.text.join([x.clone() for x in [t.doc.clone(), "One of ${std.text.join([v.type_id.clone() for v in variants], ", ")}."] if !x.is_empty()], "\n"))
+            ruby_doc(mut c, joined([t.doc.clone(), "One of ${std.text.join([v.type_id.clone() for v in variants], ", ")}."], "\n"))
             c.open("module ${t.id}")
             c.open("def self.read(v)")
             for v in variants {
@@ -317,13 +317,13 @@ pub fn ruby(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
     c.line("require \"net/http\"")
     c.line("require \"uri\"")
     c.line("")
-    ruby_doc(mut c, std.text.join([x.clone() for x in [p.banner(), p.description.clone()] if !x.is_empty()], "\n\n"))
+    ruby_doc(mut c, p.head())
     c.open("module ${hyper.internal.apply_case(p.package, "PascalCase")}")
     c.line("DEFAULT_BASE_URL = ${ruby_lit(p.base_url)}")
     c.block(RUBY_RUNTIME)
     for f in p.failures {
         c.line("")
-        ruby_doc(mut c, std.text.join([x.clone() for x in ["`${f.code}`: ${f.message}", f.fix.clone()] if !x.is_empty()], " "))
+        ruby_doc(mut c, joined(["`${f.code}`: ${f.message}", f.fix.clone()], " "))
         c.line("class ${f.id} < ApiError; end")
     }
     c.line("")

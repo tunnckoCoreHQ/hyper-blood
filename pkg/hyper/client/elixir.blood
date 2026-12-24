@@ -238,7 +238,7 @@ priv fn ex_struct(p: Plan, mut c: Code, id: str, doc: str, fields: Vec<PlanField
     let notes = ["- `${f.id}`: ${f.doc.replace("\n", " ")}" for f in fields if !f.doc.is_empty()]
     c.line("")
     c.open("defmodule $id do")
-    ex_doc(mut c, "@moduledoc", std.text.join([x.clone() for x in [doc.clone(), std.text.join(notes, "\n")] if !x.is_empty()], "\n\n"))
+    ex_doc(mut c, "@moduledoc", joined([doc.clone(), std.text.join(notes, "\n")], "\n\n"))
     let need = [":${f.id}" for f in fields if !f.optional]
     if need.len() > 0 { c.line("@enforce_keys [${std.text.join(need, ", ")}]") }
     c.line("defstruct [${std.text.join([":${f.id}" for f in fields], ", ")}]")
@@ -282,7 +282,7 @@ priv fn ex_declare(p: Plan, mut c: Code, t: PlanType) {
             let notes = ["- `:${v.id}`: ${v.doc.replace("\n", " ")}" for v in values if !v.doc.is_empty()]
             c.line("")
             c.open("defmodule ${t.id} do")
-            ex_doc(mut c, "@moduledoc", std.text.join([x.clone() for x in [t.doc.clone(), std.text.join(notes, "\n")] if !x.is_empty()], "\n\n"))
+            ex_doc(mut c, "@moduledoc", joined([t.doc.clone(), std.text.join(notes, "\n")], "\n\n"))
             c.line("@type t :: ${std.text.join([":${v.id}" for v in values], " | ")}")
             c.line("")
             c.line("@doc false")
@@ -316,7 +316,7 @@ priv fn ex_declare(p: Plan, mut c: Code, t: PlanType) {
 }
 
 priv fn ex_method(p: Plan, mut c: Code, op: PlanOp) {
-    let may = [a.clone() for a in op.args if a.optional]
+    let may = optional(op.args)
     ex_method_doc(p, mut c, op)
     let types: Vec<str> = ["Client.t()"]
     let params: Vec<str> = ["client"]
@@ -381,7 +381,7 @@ pub fn elixir(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
     })
     let c = Code { unit: "  " }
     c.open("defmodule ${hyper.internal.apply_case(p.package, "PascalCase")} do")
-    ex_doc(mut c, "@moduledoc", std.text.join([x.clone() for x in [p.banner(), p.description.clone()] if !x.is_empty()], "\n\n"))
+    ex_doc(mut c, "@moduledoc", p.head())
     c.line("")
     c.open("defmodule Error do")
     let codes = ["- `:${f.id}`: ${f.message.replace("\n", " ")}" for f in p.failures]

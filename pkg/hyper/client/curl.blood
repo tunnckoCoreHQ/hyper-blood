@@ -108,9 +108,7 @@ priv fn sh_lit(text: str) -> str { "'${text.replace("'", "'\\''")}'" }
 priv fn sh_args(p: Plan, op: PlanOp) -> Vec<PlanArg> {
     let out: Vec<PlanArg> = []
     for a in op.args {
-        if a.place is .Body && op.body == "application/x-www-form-urlencoded" && a.ty is .Ref { name } && p.shape_of(name) is .Some(s) && s is .Object { fields } {
-            for f in fields { out.push(PlanArg { id: f.id.clone(), field: f.id.clone(), wire: f.wire.clone(), place: .Body, ty: f.ty.clone(), optional: f.optional, doc: f.doc.clone() }) }
-        } else { out.push(a.clone()) }
+        if a.place is .Body && op.body == "application/x-www-form-urlencoded" { for f in p.form_args(a.ty) { out.push(f.clone()) } } else { out.push(a.clone()) }
     }
     out
 }
@@ -135,8 +133,8 @@ priv fn sh_add(op: PlanOp, a: PlanArg, value: str) -> str {
 
 priv fn sh_operation(p: Plan, mut c: Code, op: PlanOp) {
     let args = sh_args(p, op)
-    let need = [a.clone() for a in args if !a.optional]
-    let may = [a.clone() for a in args if a.optional]
+    let need = needed(args)
+    let may = optional(args)
     let usage = sh_usage(args, op)
     c.open("${op.id})")
     c.line("shift")
@@ -187,7 +185,7 @@ pub fn curl(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
     let name = std.text.ascii_upper_str(p.package)
     let c = Code { unit: "  " }
     c.line("#!/usr/bin/env bash")
-    c.lines("# ", "# ", std.text.join([x.clone() for x in [p.banner(), p.description.clone()] if !x.is_empty()], "\n\n"))
+    c.lines("# ", "# ", p.head())
     c.line("#")
     c.line("#   ${p.package}.sh help")
     c.line("#")
