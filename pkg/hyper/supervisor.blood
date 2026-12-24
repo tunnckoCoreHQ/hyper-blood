@@ -137,32 +137,13 @@ priv fn sp_watch(options: Serve, children: u64) -> u8 needs { std.sys.Clock, std
         let running: u64 = 0
         for i in 0..slots.len() {
             let ended = sp_ended(mut slots[i])
-            if ended is .Some(exit) && !stopping {
-                let lived = sp_now().saturating_sub(slots[i].since)
-                slots[i].early = if lived < SP_YOUNG_MS { slots[i].early + 1 } else { 0 }
-                if !options.unix.is_empty() { std.sys.Fs.remove(options.unix) ?? () }
-                match sp_next(exit, up, slots[i].early) {
-                    .Again(pause) => {
-                        std.sys.Stdio.eprintln("hyper: child $i ended after $lived ms (${sp_words(exit)}). It starts again${if pause == 0 { "" } else { " in $pause ms" }}.")
-                        slots[i].since = sp_now() + pause
-                    },
-                    .End(last) => {
-                        if last != 0 { std.sys.Stdio.eprintln("hyper: the server did not start (${sp_words(exit)})") }
-                        code = last
-                        stopping = true
-                        sp_signal(slots, 15)
-                    },
-                }
-            }
-            if !stopping && slots[i].run is .None && slots[i].since <= sp_now() {
-                slots[i].since = sp_now()
-                match (try sp_start(Child { index: i, count: children })) {
-                    .Ok(c) => { sp_put(mut slots[i], move c) },
-                    .Err(e) => {
-                        std.sys.Stdio.eprintln("hyper: child $i could not start: $e")
-                        slots[i].since += 10 * SP_MAX_PAUSE_MS
-                        if !up { code = 1; stopping = true; sp_signal(slots, 15) }
-                    },
+            if !stopping {
+                let last: Option<u8> = match ended { .Some(exit) => sp_after(mut slots[i], options, i, exit, up), .None => .None }
+                if last is .None { last = sp_fill(mut slots[i], Child { index: i, count: children }, up) }
+                if last is .Some(end) {
+                    code = end
+                    stopping = true
+                    sp_signal(slots, 15)
                 }
             }
             if slots[i].run is .Some(_) { running += 1 }
@@ -172,6 +153,42 @@ priv fn sp_watch(options: Serve, children: u64) -> u8 needs { std.sys.Clock, std
     }
     for s in move slots { let SpSlot { run, .. } = move s; if move run is .Some(c) { std.sys.IoChild.abort(move c) } }
     code
+}
+
+/// Says in the log how child `index` ended, and sets when the next one may start. Returns the exit
+/// code when the whole program has to end.
+priv fn sp_after(mut slot: SpSlot, options: Serve, index: u64, exit: std.sys.Exit, up: bool) -> Option<u8> needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let lived = sp_now().saturating_sub(slot.since)
+    slot.early = if lived < SP_YOUNG_MS { slot.early + 1 } else { 0 }
+    if !options.unix.is_empty() { std.sys.Fs.remove(options.unix) ?? () }
+
+    match sp_next(exit, up, slot.early) {
+        .Again(pause) => {
+            std.sys.Stdio.eprintln("hyper: child $index ended after $lived ms (${sp_words(exit)}). It starts again${if pause == 0 { "" } else { " in $pause ms" }}.")
+            slot.since = sp_now() + pause
+            .None
+        },
+        .End(last) => {
+            if last != 0 { std.sys.Stdio.eprintln("hyper: the server did not start (${sp_words(exit)})") }
+            .Some(last)
+        },
+    }
+}
+
+/// Starts a child in an empty slot when its time has come. Returns the exit code when the whole
+/// program has to end, because not even the first start worked.
+priv fn sp_fill(mut slot: SpSlot, child: Child, up: bool) -> Option<u8> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if slot.run is .Some(_) || slot.since > sp_now() { return .None }
+
+    slot.since = sp_now()
+    match (try sp_start(child)) {
+        .Ok(c) => { sp_put(mut slot, move c); .None },
+        .Err(e) => {
+            std.sys.Stdio.eprintln("hyper: child ${child.index} could not start: $e")
+            slot.since += 10 * SP_MAX_PAUSE_MS
+            if up { .None } else { .Some(1) }
+        },
+    }
 }
 
 /// Refuses what no child could serve, before one starts.
