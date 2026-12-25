@@ -12,56 +12,27 @@ pub shareable service Keys {
     fn jwks() -> str
 }
 
-priv fn load_signers(jwks: Vec<str>) -> Vec<hyper.jose.Signer> fails { hyper.BadConfig } {
-    let out = Vec.new_linear<hyper.jose.Signer>()
-    errdefer wipe_signers(move out)
-    for text in jwks {
-        out.push_linear(load_signer(text)?)
-    }
-    out
+priv fn load_signers(jwks: Vec<str>) -> std.sync.Shared<std.sync.Mutex<hyper.jose.Signers>> fails { hyper.BadConfig } {
+    hyper.jose.Signers.load(jwks) catch { e => fail hyper.BadConfig { plugin: "oauth.provider", reason: "a signing key is refused: ${e.message()}" } }
 }
-
-priv fn load_signer(jwk: str) -> hyper.jose.Signer fails { hyper.BadConfig } {
-    hyper.jose.Signer.from_jwk(jwk) catch {
-        e => fail hyper.BadConfig { plugin: "oauth.provider", reason: "a signing key is refused: ${e.message()}" },
-    }
-}
-
-/// The private keys are not made for two threads at once, so one signature waits for the other.
-priv fn lock_signers(jwks: Vec<str>) -> std.sync.Shared<std.sync.Mutex<Vec<hyper.jose.Signer>>> fails { hyper.BadConfig } { std.sync.Shared.new_mutex(load_signers(jwks)?) }
-
-priv fn free_signers(move all: std.sync.Shared<std.sync.Mutex<Vec<hyper.jose.Signer>>>) { std.sync.Shared.release_mutex_with(move all, { move s => wipe_signers(move s) }) }
-
-priv fn wipe_signers(move all: Vec<hyper.jose.Signer>) { all.drain_with({ move s => hyper.jose.Signer.wipe(move s) }) }
 
 /// The public keys of the signers, and the ones of `published`.
-priv fn all_keys(locked: std.sync.Shared<std.sync.Mutex<Vec<hyper.jose.Signer>>>, published: str) -> hyper.jose.KeySet fails { hyper.BadConfig } {
-    std.sync.Shared.with_mutex(locked, { all => key_set(all, published)? })
-}
-
-priv fn key_set(signers: Vec<hyper.jose.Signer>, published: str) -> hyper.jose.KeySet fails { hyper.BadConfig } {
-    if signers.len() == 0 { bad_config("there is no signing key")? }
+priv fn key_set(signing: Vec<hyper.jose.Key>, published: str) -> hyper.jose.KeySet fails { hyper.BadConfig } {
+    if signing.is_empty() { bad_config("there is no signing key")? }
     let set = try { if published.is_empty() { hyper.jose.KeySet.new() } else { hyper.jose.KeySet.parse(published)? } } catch {
         _ => fail hyper.BadConfig { plugin: "oauth.provider", reason: "`published` is not a JWKS document" },
     }
     let algs: Vec<str> = []
-    for i in 0..signers.len() {
-        let name = signers[i].alg().name()
-        if signers[i].alg().is_symmetric() { bad_config("a shared secret cannot sign tokens, because clients could sign them too")? }
-        if signers[i].kid().is_empty() { bad_config("a signing key needs a `kid`")? }
+    for key in signing {
+        let name = key.alg().name()
+        if key.alg().is_symmetric() { bad_config("a shared secret cannot sign tokens, because clients could sign them too")? }
+        if key.kid().is_empty() { bad_config("a signing key needs a `kid`")? }
         if algs.contains(name) { bad_config("two signing keys have the algorithm $name")? }
-        if set.pick(signers[i].alg(), signers[i].kid()).is_some() { bad_config("two keys have the same `kid`")? }
+        if set.pick(key.alg(), key.kid()).is_some() { bad_config("two keys have the same `kid`")? }
         algs.push(name)
-        set.add(signers[i].verifier())
+        set.add(key.clone())
     }
     set
-}
-
-priv fn sign_with(signers: Vec<hyper.jose.Signer>, claims: str, typ: str, alg: str) -> str fails { hyper.jose.Error } {
-    for i in 0..signers.len() {
-        if alg.is_empty() || signers[i].alg().name() == alg { return hyper.jose.sign(signers[i], claims, typ)? }
-    }
-    fail .UnsupportedAlg
 }
 
 /// Signs with the private JWKs `signing`, one for each algorithm. The first one signs the access
@@ -70,20 +41,18 @@ priv fn sign_with(signers: Vec<hyper.jose.Signer>, claims: str, typ: str, alg: s
 /// To change a key without a failure at the clients: put the new one in `published`, then swap the
 /// two, and drop the old one when its last token has expired.
 pub layer Keys.Live(signing: Vec<str>, published: str): Keys needs { std.sys.Clock } fails { hyper.BadConfig } {
-    let signers: std.sync.Shared<std.sync.Mutex<Vec<hyper.jose.Signer>>> = lock_signers(signing)?
-    defer free_signers(move signers)
-    let set: hyper.jose.KeySet = all_keys(signers, published)?
+    let signers: std.sync.Shared<std.sync.Mutex<hyper.jose.Signers>> = load_signers(signing)?
+    defer hyper.jose.Signers.wipe(move signers)
+    let public: Vec<hyper.jose.Key> = hyper.jose.Signers.verifiers(signers)
+    let set: hyper.jose.KeySet = key_set(public, published)?
 
-    fn algs() -> Vec<str> { std.sync.Shared.with_mutex(signers, { all => alg_names(all) }) }
-    fn sign(claims: str, typ: str, alg: str) -> str fails { hyper.jose.Error } { std.sync.Shared.with_mutex(signers, { all => sign_with(all, claims, typ, alg)? }) }
+    fn algs() -> Vec<str> { [k.alg().name() for k in public] }
+    fn sign(claims: str, typ: str, alg: str) -> str fails { hyper.jose.Error } {
+        let which: Option<hyper.jose.Alg> = if alg.is_empty() { .None } else { .Some(hyper.jose.Alg.parse(alg) ?? fail .UnsupportedAlg) }
+        hyper.jose.Signers.sign(signers, claims, typ, which)?
+    }
     fn verify(token: str, want: hyper.jose.Expect) -> hyper.jose.Claims fails { hyper.jose.Error } {
         set.verify_jwt(token, want, hyper.jose.now())?
     }
     fn jwks() -> str { set.to_json() }
-}
-
-priv fn alg_names(signers: Vec<hyper.jose.Signer>) -> Vec<str> {
-    let out: Vec<str> = []
-    for i in 0..signers.len() { out.push(signers[i].alg().name()) }
-    out
 }

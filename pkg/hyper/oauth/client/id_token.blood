@@ -9,22 +9,6 @@ struct Wanted {
     access: str,
 }
 
-priv fn remote_keys(c: Client, m: hyper.oauth.Metadata) -> hyper.jose.RemoteKeys {
-    let rsa: hyper.jose.Alg = if c.id_token_alg.kty() is .Rsa { c.id_token_alg } else { .RS256 }
-    hyper.jose.RemoteKeys { url: m.jwks_uri.clone(), timeout_ms: c.timeout_ms.to_u32(), rsa }
-}
-
-/// The token, when the provider signed it with the algorithm of the client.
-priv fn signed(c: Client, m: hyper.oauth.Metadata, keys: std.sync.Shared<std.sync.Mutex<hyper.jose.RemoteState>>, token: str) -> hyper.jose.Jws needs { http.Client, std.sys.Clock } fails { Error } {
-    if m.jwks_uri.is_empty() { fail Error.Misconfigured { why: "the provider has no jwks_uri" } }
-    let head = hyper.jose.peek(token) catch { e => fail bad_token(e.message()) }
-    if head.alg != c.id_token_alg { fail bad_token("the token uses ${head.alg.name()} and the client is registered for ${c.id_token_alg.name()}") }
-    remote_keys(c, m).verify(keys, token) catch {
-        hyper.jose.Error.Unavailable => fail unavailable("the keys of the provider are not there"),
-        e => fail bad_token(e.message()),
-    }
-}
-
 priv fn id_claims(c: Client, token: hyper.jose.Jws, want: Wanted, now: i64) -> hyper.jose.Claims fails { Error } {
     // An access token of the same issuer says `at+jwt`, and it is no proof of a sign-in.
     let kind = std.text.ascii_lower_str(token.header.typ)

@@ -1,50 +1,6 @@
 /// What the client asks the provider.
 namespace hyper.oauth.client
 
-const SECOND: u64 = 1_000_000_000
-/// How long the metadata is used before it is read again, and how long at most when that fails.
-const FRESH: u64 = 3600 * SECOND
-const STALE: u64 = 86_400 * SECOND
-/// The time to the next try after a failure, so an outage does not make each visitor wait.
-const PAUSE: u64 = 5 * SECOND
-
-/// What the client learned about its provider.
-struct Found { meta: Option<hyper.oauth.Metadata>, at: u64, next: u64 }
-
-priv fn nothing_found() -> std.sync.Shared<std.sync.Mutex<Found>> { std.sync.Shared.new_mutex<Found>(Found { meta: .None, at: 0, next: 0 }) }
-priv fn no_keys() -> std.sync.Shared<std.sync.Mutex<hyper.jose.RemoteState>> {
-    std.sync.Shared.new_mutex<hyper.jose.RemoteState>(hyper.jose.RemoteState.new())
-}
-
-/// The metadata of the provider, read when it is needed.
-priv fn discover(c: Client, found: std.sync.Shared<std.sync.Mutex<Found>>) -> hyper.oauth.Metadata needs { http.Client, std.sys.Clock } fails { Error } {
-    if c.metadata is .Some(m) { return m.clone() }
-    let now = std.sys.Clock.now()
-    let (known, due) = std.sync.Shared.with_mutex(found, { mut f =>
-        let fresh: bool = f.meta is .Some(_) && now.saturating_sub(f.at) < FRESH
-        let due: bool = !fresh && now >= f.next
-        if due { f.next = now.saturating_add(PAUSE) }
-        let known: Option<hyper.oauth.Metadata> = if now.saturating_sub(f.at) < STALE { f.meta.clone() } else { .None }
-        (known, due)
-    })
-    if due {
-        let url = if is_openid(c) { hyper.oauth.openid_url(c.issuer) } else { hyper.oauth.metadata_url(c.issuer) }
-        let read = try read_metadata(c, url)
-        if read is .Ok(m) {
-            std.sync.Shared.with_mutex(found, { mut f => f = Found { meta: .Some(m.clone()), at: now, next: 0 } })
-            return m.clone()
-        }
-        if known is .None && read is .Err(e) { fail e.clone() }
-    }
-    known ?? fail unavailable("the metadata of the provider is not there")
-}
-
-priv fn read_metadata(c: Client, url: str) -> hyper.oauth.Metadata needs { http.Client } fails { Error } {
-    let Reply { status, body, .. } = send(c, http.ClientRequest.get(url))?
-    if status != 200 { fail unavailable("the metadata answered $status") }
-    hyper.oauth.Metadata.parse(body, c.issuer) catch { e => fail Error.Misconfigured { why: "the metadata is refused: $e" } }
-}
-
 /// An answer of the provider. `nonce` is the one that its next DPoP proof needs.
 struct Reply { status: u16, body: str, nonce: str }
 
@@ -62,39 +18,35 @@ priv fn send(c: Client, move req: http.ClientRequest) -> Reply needs { http.Clie
     Reply { status: r.status, body: text, nonce: r.header("DPoP-Nonce") ?? "" }
 }
 
-/// The header `DPoP` for a request, when the client has a key for it.
-priv fn proved(c: Client, move req: http.ClientRequest, method: str, access: str, nonce: str) -> http.ClientRequest needs { std.sys.Clock, std.sys.Random } fails { Error } {
-    if c.dpop_jwk.is_empty() { return req }
-    try {
-        let key = hyper.jose.Signer.from_jwk(c.dpop_jwk)?
-        defer hyper.jose.Signer.wipe(move key)
-        let made = hyper.oauth.proof(key, method, req.url, access, nonce)?
-        req.with_header("DPoP", made)?
-    } catch { _ => fail Error.Misconfigured { why: "the dpop_jwk cannot sign" } }
+/// The request with its `DPoP` proof, when the client has a key for it.
+priv fn proved(move req: http.ClientRequest, method: str, access: str, nonce: str) -> http.ClientRequest needs { Link } fails { Error } {
+    let made = Link.proof(method, req.url, access, nonce)?
+    if made.is_empty() { return req }
+    req.with_header("DPoP", made) catch { _ => fail Error.Misconfigured { why: "the DPoP proof does not fit into a header" } }
 }
 
 /// Sends a form as the client, with its credentials. A provider may ask for a nonce in the DPoP proof,
 /// and then the form goes out once more, with new proofs (RFC 9449 §8). Only that error repeats it,
 /// because a code or a refresh token works once.
-priv fn post_form(c: Client, url: str, form: hyper.oauth.Params) -> Reply needs { http.Client, std.sys.Clock, std.sys.Random } fails { Error } {
+priv fn post_form(c: Client, url: str, form: hyper.oauth.Params) -> Reply needs { Link, http.Client } fails { Error } {
     let first = post_once(c, url, form.clone(), "")?
     let wants_nonce: bool = !c.dpop_jwk.is_empty() && !first.nonce.is_empty() && text_in(first.body, "error") == "use_dpop_nonce"
     if wants_nonce { post_once(c, url, form.clone(), first.nonce)? } else { first }
 }
 
-priv fn post_once(c: Client, url: str, move form: hyper.oauth.Params, nonce: str) -> Reply needs { http.Client, std.sys.Clock, std.sys.Random } fails { Error } {
+priv fn post_once(c: Client, url: str, move form: hyper.oauth.Params, nonce: str) -> Reply needs { Link, http.Client } fails { Error } {
     if url.is_empty() { fail Error.Misconfigured { why: "the provider has no such endpoint" } }
     let authorization: str = ""
     match c.auth {
         .SecretBasic => authorization = hyper.oauth.basic(c.client_id, c.client_secret),
         .SecretPost => {
             form.add("client_id", c.client_id)
-            form.add("client_secret", if c.secret_issuer.is_empty() { c.client_secret.clone() } else { signed_secret(c)? })
+            form.add("client_secret", if c.secret_issuer.is_empty() { c.client_secret.clone() } else { Link.assertion()? })
         },
         .PrivateKeyJwt => {
             form.add("client_id", c.client_id)
             form.add("client_assertion_type", hyper.oauth.ASSERTION_TYPE)
-            form.add("client_assertion", signed_assertion(c)?)
+            form.add("client_assertion", Link.assertion()?)
         },
         .None => form.add("client_id", c.client_id),
     }
@@ -102,30 +54,7 @@ priv fn post_once(c: Client, url: str, move form: hyper.oauth.Params, nonce: str
         let plain = http.ClientRequest.post(url).with_text_body(form.encode()).with_header("Content-Type", "application/x-www-form-urlencoded")?
         if authorization.is_empty() { plain } else { plain.with_header("Authorization", authorization)? }
     } catch { _ => fail Error.Misconfigured { why: "a value does not fit into a header" } }
-    send(c, proved(c, move req, "POST", "", nonce)?)?
-}
-
-priv fn signed_assertion(c: Client) -> str needs { std.sys.Clock, std.sys.Random } fails { Error } {
-    let audience = if c.assertion_audience.is_empty() { c.issuer.clone() } else { c.assertion_audience.clone() }
-    try {
-        let key = hyper.jose.Signer.from_jwk(c.key_jwk)?
-        defer hyper.jose.Signer.wipe(move key)
-        hyper.oauth.assertion(key, c.client_id, audience)?
-    } catch { _ => fail Error.Misconfigured { why: "the key_jwk cannot sign" } }
-}
-
-@derive(std.Json)
-priv struct SecretClaims { iss: str, sub: str, aud: str, iat: i64, exp: i64 }
-
-/// The client secret of Apple: a JWT that the client signs, here for five minutes.
-priv fn signed_secret(c: Client) -> str needs { std.sys.Clock } fails { Error } {
-    let now = hyper.jose.now()
-    let claims = SecretClaims { iss: c.secret_issuer.clone(), sub: c.client_id.clone(), aud: c.issuer.clone(), iat: now, exp: now + 300 }
-    try {
-        let key = hyper.jose.Signer.from_jwk(c.key_jwk)?
-        defer hyper.jose.Signer.wipe(move key)
-        hyper.jose.sign(key, std.json.encode(claims))?
-    } catch { _ => fail Error.Misconfigured { why: "the key_jwk cannot sign" } }
+    send(c, proved(move req, "POST", "", nonce)?)?
 }
 
 /// The answer of a token endpoint.
@@ -141,7 +70,8 @@ struct Tokens {
 /// Why a token endpoint gave no tokens: the grant is over, or it may work later.
 enum NoTokens { Refused { code: str }, Other(Error) }
 
-priv fn ask_tokens(c: Client, m: hyper.oauth.Metadata, move form: hyper.oauth.Params) -> Tokens needs { http.Client, std.sys.Clock, std.sys.Random } fails { NoTokens } {
+priv fn ask_tokens(c: Client, move form: hyper.oauth.Params) -> Tokens needs { Link, http.Client, std.sys.Clock } fails { NoTokens } {
+    let m = Link.metadata() catch { e => fail NoTokens.Other(e) }
     let sent = try post_form(c, m.token_endpoint, form)
     let (status, body): (u16, str) = match sent { .Ok(x) => (x.status, x.body.clone()), .Err(e) => fail NoTokens.Other(e.clone()) }
     // GitHub answers `200` with an error in the body.
@@ -167,8 +97,8 @@ priv fn text_in(json: str, name: str) -> str { match member(json, name) { .Some(
 
 /// Asks who the access token belongs to. The answer counts only for the person of the ID token
 /// (OpenID Connect Core §5.3.2).
-priv fn ask_userinfo(c: Client, m: hyper.oauth.Metadata, access: str) -> str needs { http.Client, std.sys.Clock, std.sys.Random } fails { Error } {
-    let url = if c.userinfo_url.is_empty() { m.userinfo_endpoint.clone() } else { c.userinfo_url.clone() }
+priv fn ask_userinfo(c: Client, access: str) -> str needs { Link, http.Client } fails { Error } {
+    let url = if c.userinfo_url.is_empty() { Link.metadata()?.userinfo_endpoint.clone() } else { c.userinfo_url.clone() }
     if url.is_empty() { fail Error.Misconfigured { why: "the provider has no userinfo endpoint" } }
     let first = userinfo_once(c, url, access, "")?
     let again: bool = !c.dpop_jwk.is_empty() && first.status == 401 && !first.nonce.is_empty()
@@ -178,8 +108,8 @@ priv fn ask_userinfo(c: Client, m: hyper.oauth.Metadata, access: str) -> str nee
     body
 }
 
-priv fn userinfo_once(c: Client, url: str, access: str, nonce: str) -> Reply needs { http.Client, std.sys.Clock, std.sys.Random } fails { Error } {
+priv fn userinfo_once(c: Client, url: str, access: str, nonce: str) -> Reply needs { Link, http.Client } fails { Error } {
     let scheme = if c.dpop_jwk.is_empty() { "Bearer" } else { "DPoP" }
     let req = http.ClientRequest.get(url).with_header("Authorization", "$scheme $access") catch { _ => fail bad_token("the access token does not fit into a header") }
-    send(c, proved(c, move req, "GET", access, nonce)?)?
+    send(c, proved(move req, "GET", access, nonce)?)?
 }

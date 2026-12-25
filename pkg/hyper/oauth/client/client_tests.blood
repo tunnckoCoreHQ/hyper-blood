@@ -28,6 +28,14 @@ priv fn meta() -> hyper.oauth.Metadata {
     }
 }
 
+/// A provider that must not be asked for anything.
+priv layer Quiet: Link {
+    fn metadata() -> hyper.oauth.Metadata fails { Error } { fail .BadState }
+    fn verify(token: str) -> hyper.jose.Jws fails { Error } { fail .BadState }
+    fn proof(method: str, url: str, access: str, nonce: str) -> str fails { Error } { fail .BadState }
+    fn assertion() -> str fails { Error } { fail .BadState }
+}
+
 priv bundle World = { std.sys.Random.Live, std.sys.Clock.Live, std.Log.Null }
 
 priv fn text(r: http.Response) -> str { std.bytes.to_str(r.body.as_bytes()) ?? "" }
@@ -190,9 +198,7 @@ test "the access token is refreshed once, and a refused refresh takes it away" {
 
         // Another request that still holds the old token gets the same result, and sends nothing.
         let old = Kept { client: "idp", sub: "ada", since: 0, access: "at-1", refresh: "rt-1", expires: 1 }
-        let keys = no_keys()
-        let spent: Option<Spent> = try refreshed(config, meta(), keys, old)
-        std.sync.Shared.release_mutex(move keys)
+        let spent: Option<Spent> = provide { Quiet } { try refreshed(config, old) }
         let again: str = match spent { .Some(x) => match x.tokens { .Some(t) => t.access.clone(), .None => "" }, .None => "" }
         assert again == "at-2" && http.ClientStubCtrl.request_count() == 1
 
@@ -319,7 +325,11 @@ test "a posted answer becomes a GET, and the secret of Apple is a signed JWT" {
         let r = hyper.call(.Post, "/auth/apple/callback", "Content-Type: application/x-www-form-urlencoded\r\nOrigin: https://appleid.apple.com\r\nSec-Fetch-Site: cross-site\r\n", "code=c%26x&state=${f.state}&user=%7B%7D")
         assert r.status == 303 && location(r) == "/auth/apple/callback?code=c%26x&state=${f.state}"
 
-        let secret = signed_secret(config)?
+        // The browser follows the address, and the client sends the code with its secret.
+        let _ = back(f, "&iss=https%3A%2F%2Fappleid.apple.com", "", "/auth/apple/callback")
+        let sent = http.ClientStubCtrl.requests()
+        let http.ClientBody.Text { data } = sent[sent.len() - 1].body else { assert false; return }
+        let secret = hyper.oauth.Params.parse(data)?.get("client_secret") ?? ""
         let want = hyper.jose.Expect { issuer: .Some("TEAM"), audience: .Some("https://appleid.apple.com"), subject: .Some("com.example.app") }
         assert (try hyper.jose.verify_jwt(hyper.jose.Key.from_jwk(jwk)?, secret, want, hyper.jose.now())).is_ok()
     }
@@ -369,9 +379,9 @@ test "each way to prove the client is the one that a provider reads" {
     for config in [
         idp(), Client { auth: .SecretPost, ..idp() }, Client { auth: .None, client_secret: "", ..idp() }, Client { auth: .PrivateKeyJwt, client_secret: "", key_jwk: jwk.clone(), ..idp() },
     ] {
-        provide { World, http.Client.Stub(.empty()) } {
+        provide { World, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct, Login(config.clone()), hyper.session.Sessions(.{}) } {
             http.ClientStubCtrl.on_post("/token", 200, "{}")
-            let _ = post_form(config, "$ISS/token", hyper.oauth.Params.new())?
+            assert back(start()?).status == 502
             let sent = http.ClientStubCtrl.requests()
             let form = match sent[0].body { .Text { data } => hyper.oauth.Params.parse(data)?, _ => hyper.oauth.Params.new() }
             let p = hyper.oauth.presented(sent[0].headers.get("Authorization"), form)?
@@ -393,7 +403,7 @@ test "no answer of a provider and no callback stops the program" (seed: u64) {
             for _ in 0..t.pick(14) { made.push(words[t.pick(words.len())]) }
             http.ClientStubCtrl.clear_routes()
             http.ClientStubCtrl.on_post("/token", 200, made)
-            let _ = try ask_tokens(idp(), meta(), hyper.oauth.Params.new())
+            assert back(start()?).status >= 400
             let token = hyper.jose.Jws { header: hyper.jose.Header { alg: .ES256 }, payload: std.bytes.of_str(made) }
             assert (try id_claims(idp(), token, Wanted { nonce: .None, access: "" }, 1)).is_err() && (try logout_claims(idp(), token, 1)).is_err()
 
@@ -416,8 +426,7 @@ test "with DPoP, each request proves the key, and the nonce of the provider goes
         let headers = http.ClientHeaders.new()
         headers.set("DPoP-Nonce", "n-1")?
         http.ClientStubCtrl.add_route(http.StubRoute.ok(.Post, .Exact { path: "/token" }, 400, move headers, std.bytes.of_str("{\"error\":\"use_dpop_nonce\"}")))
-        let form = hyper.oauth.Params.new()
-        assert post_form(config, "$ISS/token", form)?.status == 400
+        assert back(start()?).status == 403
         let sent = http.ClientStubCtrl.requests()
         assert sent.len() == 2
         for (i, nonce) in [(0u64, ""), (1, "n-1")] {
@@ -430,11 +439,11 @@ test "with DPoP, each request proves the key, and the nonce of the provider goes
         headers.set("DPoP-Nonce", "n-2")?
         http.ClientStubCtrl.clear_routes()
         http.ClientStubCtrl.add_route(http.StubRoute.ok(.Post, .Exact { path: "/token" }, 400, move headers, std.bytes.of_str("{\"error\":\"invalid_grant\"}")))
-        assert post_form(config, "$ISS/token", form)?.status == 400 && http.ClientStubCtrl.request_count() == 3
+        assert back(start()?).status == 403 && http.ClientStubCtrl.request_count() == 3
 
         // A provider that gives a bearer token anyway is refused.
         http.ClientStubCtrl.clear_routes()
         http.ClientStubCtrl.on_post("/token", 200, "{\"access_token\":\"a\",\"token_type\":\"Bearer\"}")
-        assert (try ask_tokens(config, meta(), form)) is .Err(_)
+        assert back(start()?).status == 502
     }
 }

@@ -57,7 +57,8 @@ priv fn browser_of(c: Client, ctx: hyper.Ctx) -> Option<str> {
     if hyper.oauth.is_challenge(given) { .Some(given) } else { .None }
 }
 
-priv fn begin(c: Client, m: hyper.oauth.Metadata, ctx: hyper.Ctx) -> http.Response needs { hyper.store.Store, http.Client, std.sys.Clock, std.sys.Random } fails { Error } {
+priv fn begin(c: Client, ctx: hyper.Ctx) -> http.Response needs { hyper.store.Store, Link, http.Client, std.sys.Clock, std.sys.Random } fails { Error } {
+    let m = Link.metadata()?
     if m.authorization_endpoint.is_empty() { fail Error.Misconfigured { why: "the provider has no authorization endpoint" } }
     let query = hyper.oauth.Params.from_query(ctx) catch { e => fail Error.BadRequest { why: e.error_description.clone() } }
     let browser = browser_of(c, ctx) ?? secret()?
@@ -84,7 +85,7 @@ priv fn begin(c: Client, m: hyper.oauth.Metadata, ctx: hyper.Ctx) -> http.Respon
 
     let options = http.CookieOptions { secure: !c.insecure, max_age: .Some(FLOW_MS / 1000) }
     let cookie = http.Cookie.format(cookie_name(c), browser, options) ?? fail Error.Misconfigured { why: "the cookie has a bad name" }
-    let answer = go(authorize_url(c, m, move p)?)
+    let answer = go(authorize_url(c, move p)?)
     answer.with_added_header("Set-Cookie", cookie)
 }
 
@@ -97,7 +98,8 @@ priv fn secret() -> str needs { std.sys.Random } fails { Error } { hyper.oauth.r
 
 /// The address of the page of the provider. A provider that wants it gets the parameters directly
 /// first (RFC 9126), and the browser carries only a reference.
-priv fn authorize_url(c: Client, m: hyper.oauth.Metadata, move p: hyper.oauth.Params) -> str needs { http.Client, std.sys.Clock, std.sys.Random } fails { Error } {
+priv fn authorize_url(c: Client, move p: hyper.oauth.Params) -> str needs { Link, http.Client, std.sys.Clock, std.sys.Random } fails { Error } {
+    let m = Link.metadata()?
     if m.require_pushed_authorization_requests {
         let full = p.clone()
         if c.auth is .SecretBasic { full.add("client_id", c.client_id) }
@@ -131,7 +133,9 @@ priv fn take_flow(c: Client, ctx: hyper.Ctx, state: str) -> Flow needs { hyper.s
 
 priv struct SignedIn { who: Identity, kept: Kept, return_to: str }
 
-priv fn finish(c: Client, m: hyper.oauth.Metadata, keys: std.sync.Shared<std.sync.Mutex<hyper.jose.RemoteState>>, ctx: hyper.Ctx) -> SignedIn needs { hyper.store.Store, http.Client, std.sys.Clock, std.sys.Random } fails { Error } {
+priv fn finish(c: Client, ctx: hyper.Ctx) -> SignedIn needs { hyper.store.Store, Link, http.Client, std.sys.Clock, std.sys.Random } fails { Error } {
+    // Without it, the state is not used up, and the person can load the page again.
+    let m = Link.metadata()?
     let p = hyper.oauth.Params.from_query(ctx) catch { e => fail Error.BadRequest { why: e.error_description.clone() } }
     let state = p.get("state") ?? fail .BadState
     let flow = take_flow(c, ctx, state)?
@@ -151,7 +155,7 @@ priv fn finish(c: Client, m: hyper.oauth.Metadata, keys: std.sync.Shared<std.syn
     form.add("code", code)
     form.add("redirect_uri", c.redirect_uri)
     form.add("code_verifier", flow.verifier)
-    let tokens = ask_tokens(c, m, move form) catch {
+    let tokens = ask_tokens(c, move form) catch {
         NoTokens.Refused { code: why } => fail Error.Denied { why: why.clone() },
         NoTokens.Other(e) => fail e.clone(),
     }
@@ -160,14 +164,14 @@ priv fn finish(c: Client, m: hyper.oauth.Metadata, keys: std.sync.Shared<std.syn
     let sid: str = ""
     if is_openid(c) {
         if tokens.id_token.is_empty() { fail bad_token("the answer has no id_token") }
-        let token = signed(c, m, keys, tokens.id_token)?
+        let token = Link.verify(tokens.id_token)?
         let claims = id_claims(c, token, Wanted { nonce: .Some(flow.nonce.clone()), access: tokens.access.clone() }, hyper.jose.now())?
         who.subject = claims.sub.clone()
         who.claims = claims.json.clone()
         sid = claims.text("sid") ?? ""
     }
     if c.userinfo {
-        let info = ask_userinfo(c, m, tokens.access)?
+        let info = ask_userinfo(c, tokens.access)?
         let field = if is_openid(c) { "sub" } else { c.subject_field.clone() }
         let subject = match member(info, field) {
             .Some(x) => if x.kind is .Number { x.raw.clone() } else { x.text() ?? "" },
@@ -184,9 +188,9 @@ priv fn finish(c: Client, m: hyper.oauth.Metadata, keys: std.sync.Shared<std.syn
     SignedIn { who, kept, return_to: flow.return_to.clone() }
 }
 
-priv fn sign_in(c: Client, m: hyper.oauth.Metadata, keys: std.sync.Shared<std.sync.Mutex<hyper.jose.RemoteState>>, mut ctx: hyper.Ctx) -> http.Response needs { Accounts, hyper.store.Store, http.Client, std.sys.Clock, std.sys.Random } fails { Error } {
+priv fn sign_in(c: Client, mut ctx: hyper.Ctx) -> http.Response needs { Accounts, hyper.store.Store, Link, http.Client, std.sys.Clock, std.sys.Random } fails { Error } {
     if ctx.get("hyper.session") is .None { fail Error.Misconfigured { why: "put hyper.session.Sessions after Login in provide" } }
-    let done = finish(c, m, keys, ctx)?
+    let done = finish(c, ctx)?
     let found = Accounts.find(done.who) catch { e => fail no_store(e) }
     let account = found ?? fail .NoAccount
     if account.subject.is_empty() { fail .NoAccount }
@@ -230,10 +234,10 @@ const SPENT_MS: u64 = 600_000
 /// New tokens for a refresh token. Only one request sends it, because a provider that rotates it
 /// takes a second use for theft and ends the whole grant (RFC 9700 §4.14.2). The others wait for
 /// the result, which stays under the hash of the old token.
-priv fn refreshed(c: Client, m: hyper.oauth.Metadata, keys: std.sync.Shared<std.sync.Mutex<hyper.jose.RemoteState>>, kept: Kept) -> Spent needs { hyper.store.Store, http.Client, std.sys.Clock, std.sys.Random } fails { Error, hyper.store.Unavailable } {
+priv fn refreshed(c: Client, kept: Kept) -> Spent needs { hyper.store.Store, Link, http.Client, std.sys.Clock, std.sys.Random } fails { Error, hyper.store.Unavailable } {
     let key = "oauth:refresh:${hyper.oauth.digest(kept.refresh)}"
-    // One refresh asks the provider for the tokens and at most twice for its keys, and each answer may take `timeout_ms`.
-    let hold_ms = c.timeout_ms.saturating_mul(3).saturating_add(10_000)
+    // One refresh asks the provider for the tokens, its metadata and its keys, the keys at most twice, and each answer may take `timeout_ms`.
+    let hold_ms = c.timeout_ms.saturating_mul(4).saturating_add(10_000)
     let turns = c.timeout_ms / 50 + 1
     for _ in 0..turns {
         let held = hyper.store.lock(key, hold_ms) catch {
@@ -245,7 +249,7 @@ priv fn refreshed(c: Client, m: hyper.oauth.Metadata, keys: std.sync.Shared<std.
             },
         }
 
-        let tokens: Option<Tokens> = match (try refresh_once(c, m, keys, kept)) {
+        let tokens: Option<Tokens> = match (try refresh_once(c, kept)) {
             .Ok(t) => .Some(t.clone()),
             .Err(.Refused { .. }) => .None,
             .Err(.Other(e)) => {
@@ -259,14 +263,14 @@ priv fn refreshed(c: Client, m: hyper.oauth.Metadata, keys: std.sync.Shared<std.
     fail unavailable("another request still refreshes the token")
 }
 
-priv fn refresh_once(c: Client, m: hyper.oauth.Metadata, keys: std.sync.Shared<std.sync.Mutex<hyper.jose.RemoteState>>, kept: Kept) -> Tokens needs { http.Client, std.sys.Clock, std.sys.Random } fails { NoTokens } {
+priv fn refresh_once(c: Client, kept: Kept) -> Tokens needs { Link, http.Client, std.sys.Clock, std.sys.Random } fails { NoTokens } {
     let form = hyper.oauth.Params.new()
     form.add("grant_type", "refresh_token")
     form.add("refresh_token", kept.refresh)
-    let t = ask_tokens(c, m, move form)?
+    let t = ask_tokens(c, move form)?
     if !t.id_token.is_empty() {
         try {
-            let claims = id_claims(c, signed(c, m, keys, t.id_token)?, Wanted { nonce: .None, access: t.access.clone() }, hyper.jose.now())?
+            let claims = id_claims(c, Link.verify(t.id_token)?, Wanted { nonce: .None, access: t.access.clone() }, hyper.jose.now())?
             if claims.sub != kept.sub { fail bad_token("the new ID token is about another person") }
         } catch { e => fail NoTokens.Other(e) }
     }
@@ -277,13 +281,13 @@ priv fn refresh_once(c: Client, m: hyper.oauth.Metadata, keys: std.sync.Shared<s
 }
 
 /// Puts a fresh access token into the request.
-priv fn attach_token(c: Client, found: std.sync.Shared<std.sync.Mutex<Found>>, keys: std.sync.Shared<std.sync.Mutex<hyper.jose.RemoteState>>, mut ctx: hyper.Ctx, kept: Kept) needs { hyper.store.Store, http.Client, std.sys.Clock, std.sys.Random } fails { Error, hyper.store.Unavailable } {
+priv fn attach_token(c: Client, mut ctx: hyper.Ctx, kept: Kept) needs { hyper.store.Store, Link, http.Client, std.sys.Clock, std.sys.Random } fails { Error, hyper.store.Unavailable } {
     if kept.access.is_empty() { return }
     let now = hyper.jose.now()
     if kept.expires == 0 || now + 30 < kept.expires { ctx.set(TOKEN_SLOT, kept.access); return }
     if kept.refresh.is_empty() { return }
 
-    let spent = refreshed(c, discover(c, found)?, keys, kept)?
+    let spent = refreshed(c, kept)?
     let next = match spent.tokens {
         .Some(t) => Kept { access: t.access.clone(), refresh: t.refresh.clone(), expires: t.expires, id_token: t.id_token.clone(), ..kept.clone() },
         .None => Kept { access: "", refresh: "", expires: 0, ..kept.clone() },
@@ -298,11 +302,11 @@ priv fn attach_token(c: Client, found: std.sync.Shared<std.sync.Mutex<Found>>, k
 
 /// Signs the person out here first, so it holds also when the provider cannot be reached. Then the
 /// tokens are revoked, and the browser goes to the provider to end the sign-in there.
-priv fn sign_out(c: Client, found: std.sync.Shared<std.sync.Mutex<Found>>, mut ctx: hyper.Ctx) -> http.Response needs { http.Client, std.sys.Clock, std.sys.Random, std.Log } {
+priv fn sign_out(c: Client, mut ctx: hyper.Ctx) -> http.Response needs { Link, http.Client, std.sys.Clock, std.sys.Random, std.Log } {
     let kept = kept_of(c, mut ctx)
     hyper.session.sign_out(mut ctx)
     let .Some(k) = kept else { return go(c.after_logout) }
-    let m = discover(c, found) catch { e => { note(c, e); return go(c.after_logout) } }
+    let m = Link.metadata() catch { e => { note(c, e); return go(c.after_logout) } }
 
     let token = if k.refresh.is_empty() { k.access.clone() } else { k.refresh.clone() }
     if !token.is_empty() && !m.revocation_endpoint.is_empty() {
@@ -324,10 +328,10 @@ priv fn sign_out(c: Client, found: std.sync.Shared<std.sync.Mutex<Found>>, mut c
 
 /// The provider says that a person signed out (OpenID Connect Back-Channel Logout). The mark in the
 /// store ends every session that began before it.
-priv fn backchannel(c: Client, m: hyper.oauth.Metadata, keys: std.sync.Shared<std.sync.Mutex<hyper.jose.RemoteState>>, ctx: hyper.Ctx) -> http.Response needs { hyper.store.Store, http.Client, std.sys.Clock } fails { Error } {
+priv fn backchannel(c: Client, ctx: hyper.Ctx) -> http.Response needs { hyper.store.Store, Link, std.sys.Clock } fails { Error } {
     let form = hyper.oauth.Params.from_form(ctx) catch { e => fail Error.BadRequest { why: e.error_description.clone() } }
     let text = form.need("logout_token") catch { e => fail Error.BadRequest { why: e.error_description.clone() } }
-    let claims = logout_claims(c, signed(c, m, keys, text)?, hyper.jose.now())?
+    let claims = logout_claims(c, Link.verify(text)?, hyper.jose.now())?
 
     let sid = claims.text("sid") ?? ""
     try {
@@ -361,8 +365,8 @@ priv fn refusal(c: Client, e: Error) -> http.Response {
 }
 
 /// The provider reads this answer, not a person: `400` for a token that is not right (§2.8).
-priv fn ended_by_provider(c: Client, found: std.sync.Shared<std.sync.Mutex<Found>>, keys: std.sync.Shared<std.sync.Mutex<hyper.jose.RemoteState>>, ctx: hyper.Ctx) -> http.Response needs { hyper.store.Store, http.Client, std.sys.Clock, std.Log } {
-    try { backchannel(c, discover(c, found)?, keys, ctx)? } catch { e => {
+priv fn ended_by_provider(c: Client, ctx: hyper.Ctx) -> http.Response needs { hyper.store.Store, Link, std.sys.Clock, std.Log } {
+    try { backchannel(c, ctx)? } catch { e => {
         note(c, e)
         if e is .Unavailable { .. } | .Misconfigured { .. } { return refusal(Client { error_page: "", ..c.clone() }, e) }
         hyper.oauth.invalid_request("the logout token is not valid").response()
@@ -370,11 +374,11 @@ priv fn ended_by_provider(c: Client, found: std.sync.Shared<std.sync.Mutex<Found
 }
 
 /// Ends the session of a person that the provider signed out. Any other session gets its token.
-priv fn follow(c: Client, found: std.sync.Shared<std.sync.Mutex<Found>>, keys: std.sync.Shared<std.sync.Mutex<hyper.jose.RemoteState>>, mut ctx: hyper.Ctx) needs { hyper.store.Store, http.Client, std.sys.Clock, std.sys.Random, std.Log } fails { hyper.store.Unavailable } {
+priv fn follow(c: Client, mut ctx: hyper.Ctx) needs { hyper.store.Store, Link, http.Client, std.sys.Clock, std.sys.Random, std.Log } fails { hyper.store.Unavailable } {
     let .Some(kept) = kept_of(c, mut ctx) else { return }
     if c.backchannel_logout && was_ended(c, kept)? { hyper.session.sign_out(mut ctx); return }
 
-    try { attach_token(c, found, keys, mut ctx, kept)? } catch {
+    try { attach_token(c, mut ctx, kept)? } catch {
         hyper.store.Unavailable { why } => note(c, unavailable("the store: $why")),
         e => note(c, e),
     }
@@ -396,6 +400,23 @@ priv fn own_paths(c: Client, p: Paths) -> hyper.OwnPaths {
     ])
 }
 
+/// The answer to a path of the client, or `.None` for a request of the app. That one may get a token, or lose its session.
+priv fn answered(c: Client, paths: Paths, mut ctx: hyper.Ctx, at: Option<u32>) -> Option<http.Response> needs { Accounts, hyper.store.Store, Link, http.Client, std.sys.Clock, std.sys.Random, std.Log } {
+    let .Some(path) = at else {
+        follow(c, mut ctx) catch { hyper.store.Unavailable { .. } => return .Some(hyper.store.down()) }
+        return .None
+    }
+    if path == LOGOUT { return .Some(sign_out(c, mut ctx)) }
+    if path == BACKCHANNEL { return .Some(ended_by_provider(c, ctx)) }
+    let r: http.Response = try {
+        match path { REPOST => repost(paths, ctx)?, LOGIN => begin(c, ctx)?, _ => sign_in(c, mut ctx)? }
+    } catch { e => {
+        note(c, e)
+        refusal(c, e)
+    } }
+    .Some(r)
+}
+
 /// Adds the routes of one provider:
 ///
 /// - `GET /auth/<name>/login` sends the person to the provider. `?return_to=/path` is where they come back to.
@@ -409,6 +430,10 @@ pub layer Login(move config: Client): hyper.App needs { hyper.App, Accounts, hyp
     let own: hyper.OwnPaths = own_paths(config, paths)
     let found: std.sync.Shared<std.sync.Mutex<Found>> = nothing_found()
     let keys: std.sync.Shared<std.sync.Mutex<hyper.jose.RemoteState>> = no_keys()
+    let proofs: std.sync.Shared<std.sync.Mutex<hyper.jose.Signers>> = dpop_keys(config)?
+    defer hyper.jose.Signers.wipe(move proofs)
+    let signers: std.sync.Shared<std.sync.Mutex<hyper.jose.Signers>> = client_keys(config)?
+    defer hyper.jose.Signers.wipe(move signers)
 
     fn spec() -> hyper.Spec {
         let s = hyper.App.spec()
@@ -422,23 +447,11 @@ pub layer Login(move config: Client): hyper.App needs { hyper.App, Accounts, hyp
     }
 
     fn handle(mut c: hyper.Ctx) -> http.Response {
-        let .Some(at) = own.at(c) else {
-            if config.keep_tokens || config.backchannel_logout {
-                follow(config, found, keys, mut c) catch { hyper.store.Unavailable { .. } => return hyper.store.down() }
-            }
-            return hyper.App.handle(mut c)
-        }
-        if at == LOGOUT { return sign_out(config, found, mut c) }
-        if at == BACKCHANNEL { return ended_by_provider(config, found, keys, c) }
-        try {
-            if at == REPOST { return repost(paths, c)? }
-            let m = discover(config, found)?
-            if at == LOGIN { return begin(config, m, c)? }
-            sign_in(config, m, keys, mut c)?
-        } catch { e => {
-            note(config, e)
-            refusal(config, e)
-        } }
+        let at = own.at(c)
+        // Most requests need nothing of the provider.
+        if at is .None && !config.keep_tokens && !config.backchannel_logout { return hyper.App.handle(mut c) }
+        let answer: Option<http.Response> = provide { Link.Held(config, found, keys, proofs, signers) } { answered(config, paths, mut c, at) }
+        answer ?? hyper.App.handle(mut c)
     }
     ..
 }
