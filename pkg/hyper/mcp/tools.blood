@@ -1,10 +1,10 @@
 /// The tools of an API: what `tools/list` says, and the HTTP request that a tool call becomes.
 namespace hyper.mcp
 
-/// One argument of a tool. `param` is `None` for the body.
+/// One argument of a tool. `param` is its place in the spec, and `None` for the body.
 pub struct Argument {
     pub name: str,
-    pub param: Option<hyper.Param>,
+    pub param: Option<u64>,
 }
 
 /// Whether the caller's own request decides the value: a cookie, or a header that describes the
@@ -39,11 +39,12 @@ pub fn is_forwarded(name: str) -> bool {
 pub fn arguments_of(e: hyper.Endpoint) -> Vec<Argument> {
     let has_body: bool = !e.body.media.is_empty()
     let out: Vec<Argument> = []
-    for p in e.params {
+    for i in 0..e.params.len() {
+        let p = e.params[i]
         if from_caller(p) { continue }
         let taken: bool = (has_body && p.name == "body") || out.any({ a => a.name == p.name })
         let name: str = if taken { "${p.at.name()}_${p.name}" } else { p.name.clone() }
-        out.push(Argument { name, param: .Some(p.clone()) })
+        out.push(Argument { name, param: .Some(i) })
     }
     if has_body { out.push(Argument { name: "body", param: .None }) }
     out
@@ -75,7 +76,7 @@ pub fn description_of(e: hyper.Endpoint) -> str {
 
 pub fn input_schema(e: hyper.Endpoint, defs: hyper.Defs) -> std.json.Value {
     let fields: Vec<hyper.Field> = [match a.param {
-        .Some(p) => hyper.Field { name: a.name.clone(), ty: p.ty.clone(), doc: p.doc.clone(), rules: p.rules.clone(), default_json: p.default_json.clone(), required: p.required },
+        .Some(i) => hyper.Field { name: a.name.clone(), ty: e.params[i].ty.clone(), doc: e.params[i].doc.clone(), rules: e.params[i].rules.clone(), default_json: e.params[i].default_json.clone(), required: e.params[i].required },
         .None => hyper.Field { name: a.name.clone(), ty: e.body.ty.clone(), required: !(e.body.ty is .Maybe { .. }) },
     } for a in arguments_of(e)]
     for_clients(hyper.openapi.whole_object(fields, true, defs))
@@ -108,111 +109,42 @@ pub fn output_schema(e: hyper.Endpoint, defs: hyper.Defs) -> Option<std.json.Val
     .Some(for_clients(hyper.openapi.whole_object([hyper.Field { name: "result", ty: e.reply.ty.clone(), required: true }], false, defs)))
 }
 
-/// The request that a tool call stands for.
-pub struct Call {
-    pub target: str,
-    /// Header lines, each with its CRLF.
-    pub headers: str = "",
-    pub body: Vec<u8> = [],
-}
-
 priv fn broken(path: str, code: str, message: str) -> http.Answered {
     http.Answered { answer: hyper.invalid_one(path, code, message) }
 }
 
-/// The value of an argument as a caller writes it in a path, a query or a header.
-priv fn plain(v: std.json.Value) -> str { v.as_str() ?? v.encode() }
-
 /// Turns the arguments into the request of `e`. The rules of the values are not checked here,
 /// because the operation checks them, but an argument that `e` does not have is refused.
-pub fn call_of(e: hyper.Endpoint, args: std.json.Value) -> Call fails { http.Answered } {
+pub fn call_of(e: hyper.Endpoint, args: std.json.Value) -> hyper.internal.Sent fails { http.Answered } {
     let known = arguments_of(e)
     only_known(args, known)?
 
-    let path: str = e.path.clone()
-    let query: str = ""
-    let headers: str = ""
-    let body: Vec<u8> = []
+    // A null is an argument that is left out.
+    let values: Vec<(u64, Vec<str>)> = []
+    let body: Option<hyper.internal.SentBody> = .None
     for a in known {
-        let given = args.get_first_view(a.name)
-        let .Some(p) = a.param else {
-            if given is .Some(v) && !v.is_null() {
-                headers.push("Content-Type: ${e.body.media}\r\n")
-                body = body_bytes(e.body.media, v)?
-            }
-            continue
-        }
-        let .Some(v) = given.filter({ v => !v.is_null() }) else {
-            if p.required { fail broken(a.name, "missing", "is required") }
-            continue
-        }
-        match p.at {
-            .Path => { path = fill_path(path, p, a.name, plain(v))? },
-            .Query => push_query(mut query, p.wire, v),
-            .Header => {
-                let text = header_text(a.name, v)?
-                headers.push("${p.wire}: $text\r\n")
-            },
-            .Cookie => {},
+        let given = args.get_first_view(a.name).filter({ v => !v.is_null() })
+        match a.param {
+            .Some(i) => if given is .Some(v) { values.push((i, hyper.internal.sent_texts(v))) } else if e.params[i].required { fail broken(a.name, "missing", "is required") },
+            .None => body = .Some(body_of(e.body.media, given)?),
         }
     }
-    Call { target: if query.is_empty() { path } else { "$path?$query" }, headers, body }
+    match hyper.internal.write_request(e, values, body) {
+        .Ok(sent) => sent,
+        .Err(all) => fail http.Answered { answer: hyper.invalid([hyper.Issue { path: argument_at(known, x.param), code: x.code.clone(), message: x.why.clone() } for x in all]) },
+    }
 }
 
-/// Puts `text` where `path` names the parameter: `{id}`, or `*rest` at the end.
-priv fn fill_path(path: str, p: hyper.Param, name: str, text: str) -> str fails { http.Answered } {
-    let rest: bool = path.ends_with("/*${p.wire}")
-    for part in text.split("/") {
-        if part == "." || part == ".." { fail broken(name, "invalid", "must not hold the segment . or ..") }
-    }
-    if !rest && (text.is_empty() || text.contains("/")) { fail broken(name, "invalid", "must be one path segment that is not empty") }
+priv fn argument_at(known: Vec<Argument>, i: u64) -> str { match known.find({ a => a.param == .Some(i) }) { .Some(a) => a.name.clone(), .None => "" } }
 
-    let filled: str = ""
-    if rest {
-        filled.push(path[0..path.len() - p.wire.len() - 1])
-        let parts = text.split("/")
-        for i in 0..parts.len() {
-            if i > 0 { filled.push("/") }
-            std.enc.push_percent(mut filled, parts[i], .Component)
-        }
-        return filled
-    }
-    let slot: str = "{${p.wire}}"
-    let at = path.find(slot) ?? return path.clone()
-    filled.push(path[0..at])
-    std.enc.push_percent(mut filled, text, .Component)
-    filled.push(path[at + slot.len()..])
-    filled
-}
-
-/// `key=value`, once for each item of a list.
-priv fn push_query(mut query: str, key: str, v: std.json.Value) {
-    if v is .List { items } {
-        for x in items.view_of() { push_query(mut query, key, x) }
-        return
-    }
-    if !query.is_empty() { query.push("&") }
-    std.enc.push_percent(mut query, key, .Form)
-    query.push("=")
-    std.enc.push_percent(mut query, plain(v), .Form)
-}
-
-priv fn body_bytes(media: str, v: std.json.Value) -> Vec<u8> fails { http.Answered } {
+priv fn body_of(media: str, given: Option<view std.json.Value>) -> hyper.internal.SentBody fails { http.Answered } {
+    let .Some(v) = given else { return .Value { value: .Null } }
     match media {
-        "application/x-www-form-urlencoded" => {
-            let form: str = ""
-            if v is .Object { keys, values } {
-                for i in 0..keys.len() {
-                    if !values[i].is_null() { push_query(mut form, keys[i], values[i]) }
-                }
-            }
-            std.bytes.of_str(form)
-        },
-        "application/octet-stream" => try { std.enc.base64_decode_vec(v.as_str() ?? "?", .Standard)? } catch {
+        "application/octet-stream" => .Raw { bytes: try { std.enc.base64_decode_vec(v.as_str() ?? "?", .Standard)? } catch {
             std.Malformed { .. } => fail broken("body", "invalid_format", "must be base64"),
-        },
-        "text/plain" => std.bytes.of_str(plain(v)),
-        _ => std.bytes.of_str(v.encode()),
+        } },
+        "text/plain" => .Raw { bytes: std.bytes.of_str(v.as_str() ?? v.encode()) },
+        _ => .Value { value: v.to_owned() },
     }
 }
 
@@ -226,12 +158,4 @@ priv fn only_known(args: std.json.Value, known: Vec<Argument>) fails { http.Answ
         },
         _ => fail broken("", "invalid_type", "expected an object with the arguments"),
     }
-}
-
-priv fn header_text(name: str, v: std.json.Value) -> str fails { http.Answered } {
-    let text = plain(v)
-    for b in std.bytes.of_str(text) {
-        if b < 32 || b == 127 { fail broken(name, "invalid", "must not hold control characters") }
-    }
-    text
 }

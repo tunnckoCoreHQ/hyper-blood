@@ -1,0 +1,131 @@
+/// The request of an operation, from the values of its parameters. The reader of the other side is `api.blood`.
+namespace hyper
+
+/// A body as its caller has it.
+pub enum hyper.internal.SentBody {
+    /// A value, for JSON and for a form. `null` is a body that is left out: JSON says so, and a form is empty.
+    Value { value: std.json.Value },
+    Raw { bytes: Vec<u8> },
+}
+
+/// A request without its server.
+pub struct hyper.internal.Sent {
+    pub target: str,
+    /// With `Cookie` and `Content-Type`.
+    pub headers: Vec<(str, str)> = [],
+    pub body: Vec<u8> = [],
+}
+
+/// Why a value cannot be sent. `param` is its place in the spec.
+pub struct hyper.internal.Unsendable { pub param: u64, pub code: str, pub why: str }
+
+/// Writes the request. `values` has the texts of each parameter that is there, by its place in the spec. Several texts are the items of a list.
+///
+/// It checks what the place of a value cannot hold, and that the path is whole. The rules of the spec are for the caller.
+pub fn hyper.internal.write_request(e: Endpoint, values: Vec<(u64, Vec<str>)>, body: Option<hyper.internal.SentBody>) -> Result<hyper.internal.Sent, Vec<hyper.internal.Unsendable>> {
+    let wrong: Vec<hyper.internal.Unsendable> = []
+    let sent = hyper.internal.Sent { target: e.path.clone() }
+    // The path first, because the query comes behind it.
+    for in_path in [true, false] {
+        for (i, texts) in values {
+            let p = e.params[i]
+            if (p.at is .Path) != in_path { continue }
+            for text in texts {
+                if rw_problem(p, e.path, text) is .Some(why) { wrong.push(hyper.internal.Unsendable { param: i, code: "invalid", why }); continue }
+                if in_path { rw_fill(mut sent.target, p.wire, text) } else { sent.put(p.at, p.wire, text) }
+            }
+        }
+    }
+    for i in 0..e.params.len() {
+        if e.params[i].at is .Path && !values.any({ v => v.0 == i }) { wrong.push(hyper.internal.Unsendable { param: i, code: "missing", why: "is required" }) }
+    }
+    if !wrong.is_empty() { return .Err(wrong) }
+
+    if body is .Some(b) {
+        sent.headers.push(("Content-Type", e.body.media.clone()))
+        sent.body = rw_bytes(b, e.body.media)
+    }
+    .Ok(sent)
+}
+
+/// Adds a value that has no parameter in the spec, such as a key. `false` when a cookie cannot hold it.
+pub fn hyper.internal.Sent.put(mut s: hyper.internal.Sent, at: Where, name: str, text: str) -> bool {
+    match at {
+        .Path => (),
+        .Query => {
+            s.target.push(if s.target.contains("?") { "&" } else { "?" })
+            std.url.push_query(mut s.target, name, text)
+        },
+        .Header => s.headers.push((name.clone(), text.clone())),
+        .Cookie => {
+            if !rw_cookie_ok(text) { return false }
+            // One header for all, because a request has only one `Cookie`.
+            for h in mut s.headers { if h.0 == "Cookie" { h.1.push("; $name=$text"); return true } }
+            s.headers.push(("Cookie", "$name=$text"))
+        },
+    }
+    true
+}
+
+/// The texts of a JSON value: a string as it is, a list as its items, and anything else as JSON.
+pub fn hyper.internal.sent_texts(v: std.json.Value) -> Vec<str> {
+    if v is .List { items } {
+        let out: Vec<str> = []
+        for x in items.view_of() { for t in hyper.internal.sent_texts(x) { out.push(t.clone()) } }
+        return out
+    }
+    [v.as_str() ?? v.encode()]
+}
+
+/// What the place of `p` cannot hold.
+priv fn rw_problem(p: Param, path: str, text: str) -> Option<str> {
+    match p.at {
+        .Path => {
+            let rest = path.ends_with("/*${p.wire}")
+            let parts: Vec<str> = if rest { text.split("/") } else { [text.clone()] }
+            // A `.` or `..` would name the path of another operation, and the server refuses an escaped slash.
+            if parts.any({ x => x.is_empty() || x == "." || x == ".." || (!rest && x.contains("/")) }) {
+                return .Some(if rest { "must not hold an empty segment, . or .." } else { "must be one path segment, and not empty, . or .." })
+            }
+        },
+        .Header => if std.bytes.of_str(text).any({ b => b < 32 || b == 127 }) { return .Some("must not hold control characters") },
+        .Cookie => if !rw_cookie_ok(text) { return .Some("has a character that a cookie cannot hold") },
+        .Query => (),
+    }
+    .None
+}
+
+/// Puts `text` where the path names the parameter: `{id}`, or `*rest` at the end.
+priv fn rw_fill(mut path: str, wire: str, text: str) {
+    let safe: str = ""
+    let parts = text.split("/")
+    for i in 0..parts.len() {
+        if i > 0 { safe.push("/") }
+        std.url.encode_component(mut safe, parts[i])
+    }
+    let rest = "/*$wire"
+    path = if path.ends_with(rest) { "${path[0..path.len() - rest.len()]}/$safe" } else { path.replace("{$wire}", safe) }
+}
+
+priv fn rw_cookie_ok(text: str) -> bool { !std.bytes.of_str(text).any({ b => b <= ' ' || b >= 127 || b == ';' || b == ',' || b == '"' || b == '\\' }) }
+
+priv fn rw_bytes(body: hyper.internal.SentBody, media: str) -> Vec<u8> {
+    match body {
+        .Raw { bytes } => bytes.clone(),
+        .Value { value } => std.bytes.of_str(if media == "application/x-www-form-urlencoded" { rw_form(value) } else { value.encode() }),
+    }
+}
+
+priv fn rw_form(value: std.json.Value) -> str {
+    let out = ""
+    if value is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if values[i].is_null() { continue }
+            for text in hyper.internal.sent_texts(values[i]) {
+                if !out.is_empty() { out.push("&") }
+                std.url.push_query(mut out, keys[i], text)
+            }
+        }
+    }
+    out
+}

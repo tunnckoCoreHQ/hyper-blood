@@ -99,13 +99,13 @@ priv fn call_tool(s: Server, params: std.json.Value, caller: Caller) -> std.json
 
 /// Sends the request of `call` through the app, but only when the router takes it to `e`. A value
 /// in the path can name the route of another operation, which may not be a tool.
-priv fn send(s: Server, e: hyper.Endpoint, call: Call, caller: Caller) -> http.Response needs { hyper.App } {
+priv fn send(s: Server, e: hyper.Endpoint, call: hyper.internal.Sent, caller: Caller) -> http.Response needs { hyper.App } {
     let rx = std.bytes.Bytes.new()
     rx.push_str(http.method_name(e.method))
     rx.push_byte(' ')
     rx.push_str(call.target)
     rx.push_str(" HTTP/1.1\r\nHost: localhost\r\n")
-    rx.push_str(merge_headers(caller.headers, call.headers))
+    rx.push_str(merge_headers(caller.headers, std.text.join(["${h.0}: ${h.1}\r\n" for h in call.headers], "")))
     if call.body.len() > 0 {
         rx.push_str("Content-Length: ")
         rx.push_u64(call.body.len())
@@ -300,7 +300,7 @@ priv fn read_resource(s: Server, params: std.json.Value, caller: Caller) -> std.
     let path: str = target[0..target.find("?") ?? target.len()].clone()
     let e = s.tools.find({ e => is_resource(e) && leads_path(s.router, path, e.route) }) ?? fail jsonrpc.RpcError.new(NO_RESOURCE, "Resource not found")
 
-    let r = send(s, e, Call { target }, caller)
+    let r = send(s, e, hyper.internal.Sent { target }, caller)
     challenge(s, e, r.status, caller)?
     let bytes = r.body.as_bytes()
     let text = std.bytes.to_str(bytes) ?? ""
