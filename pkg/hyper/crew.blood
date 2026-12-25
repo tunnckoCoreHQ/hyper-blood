@@ -203,7 +203,7 @@ priv layer CrLane(crew: view CrCrew): http.WorkerLane {
 }
 
 /// The life of one thread: it takes the sockets when nobody has them, else an operation, else it sleeps.
-priv fn cr_stay(crew: CrCrew, id: u64, desk: std.sync.Mutex<CrDesk>, session: http.ExchangeSession, router: http.Router, plan: WkPlan, sockets: http.SocketTransport, drain_ms: u64) needs { App, WkPeers, std.sys.Clock, std.sys.Net, std.sys.Poll } {
+priv fn cr_stay(crew: CrCrew, id: u64, desk: std.sync.Mutex<CrDesk>, session: http.ExchangeSession, router: http.Router, plan: WkPlan, sockets: http.SocketTransport, drain_ms: u64) needs { App, hyper.internal.Peers, std.sys.Clock, std.sys.Net, std.sys.Poll } {
     loop {
         let turn: CrTurn = crew.state.with { mut s =>
             if s.closed { return .Leave }
@@ -223,7 +223,7 @@ priv fn cr_stay(crew: CrCrew, id: u64, desk: std.sync.Mutex<CrDesk>, session: ht
                 crew.finish(conn, route, move answer, .Some(std.sys.Clock.now() - began))
             },
             .Lead => {
-                provide { Http, http.Exchange.FromApp, WkFront(plan), CrLane(crew), http.SseHub.None, http.PipeLane.None } {
+                provide { HttpWhole, WkFront(plan), CrLane(crew), http.SseHub.None, http.PipeLane.None } {
                     try { cr_lead(crew, desk, session, router, plan, sockets, drain_ms)? } catch { e => crew.close(.Some(e)) }
                 }
             },
@@ -231,7 +231,7 @@ priv fn cr_stay(crew: CrCrew, id: u64, desk: std.sync.Mutex<CrDesk>, session: ht
     }
 }
 
-priv fn cr_answer(plan: WkPlan, move job: CrJob) -> http.Outcome needs { App, WkPeers } {
+priv fn cr_answer(plan: WkPlan, move job: CrJob) -> http.Outcome needs { App, hyper.internal.Peers } {
     let CrJob { meta, req, .. } = move job
     let answer = wk_answer(plan.own, meta, mut req)
     if req.rx.cap() > 0 { req.rx.zeroize() }
@@ -239,7 +239,7 @@ priv fn cr_answer(plan: WkPlan, move job: CrJob) -> http.Outcome needs { App, Wk
 }
 
 /// Has the sockets until the server ends or an operation takes too long.
-priv fn cr_lead(crew: CrCrew, desk: std.sync.Mutex<CrDesk>, session: http.ExchangeSession, router: http.Router, plan: WkPlan, sockets: http.SocketTransport, drain_ms: u64) needs { App, WkPeers, http.Exchange, http.SseHub, http.WorkerLane, http.PipeLane, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+priv fn cr_lead(crew: CrCrew, desk: std.sync.Mutex<CrDesk>, session: http.ExchangeSession, router: http.Router, plan: WkPlan, sockets: http.SocketTransport, drain_ms: u64) needs { App, hyper.internal.Peers, http.Exchange, http.SseHub, http.WorkerLane, http.PipeLane, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     loop {
         let turned: Result<bool, std.sys.IoError> = desk.with { mut d => (try cr_turn(crew, mut d, session, router, sockets, drain_ms)) }
         let more = turned?
@@ -330,7 +330,7 @@ priv fn CrCrew.take_over(crew: CrCrew, run: u64) {
 /// Serves the port with `options.workers` threads beside the one that has the sockets.
 priv fn cr_serve(options: Serve, signals: std.sys.SignalWatcher) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
     let plan = WkPlan { own: wk_router()?, quick: wk_quick() }
-    let router: http.Router = provide { WkPeersLive, Http, http.Exchange.FromApp, WkFront(plan) } { http.compile_exchange()? }
+    let router: http.Router = provide { hyper.internal.Peers.Live, HttpWhole, WkFront(plan) } { http.compile_exchange()? }
     let limit = http.WorkerPool.max_workers()
     let workers = std.num.min<u64>(options.workers, limit)
 
@@ -347,7 +347,7 @@ priv fn cr_serve(options: Serve, signals: std.sys.SignalWatcher) needs { App, st
     let session = http.ExchangeSession.new()
     let desk = std.sync.Mutex.new(CrDesk { reactor: move reactor, dates: http.DateCache.new(), now_ms: std.sys.Clock.now() / 1_000_000 })
     let crew = cr_crew(workers, options.queue, move wake)
-    provide { WkPeersLive } {
+    provide { hyper.internal.Peers.Live } {
         scope {
             let threads: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
             for id in 0..workers + 1 { threads.push_linear(fork { cr_stay(crew, id, desk, session, router, plan, sockets, options.drain_ms) }) }

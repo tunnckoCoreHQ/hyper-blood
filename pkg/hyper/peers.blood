@@ -1,0 +1,37 @@
+/// The address behind each connection, for every server that has more than one at a time.
+namespace hyper
+
+/// [[App.peer]] names the socket that the server used last. That is the caller only while the first request of a
+/// connection arrives: a request behind it can wait in the buffer, and the server reads other sockets meanwhile.
+/// So this asks one time for each connection and remembers the answer.
+pub shareable service hyper.internal.Peers {
+    /// The address behind `id`, the same for its whole life. The first call for a connection comes from the thread of the sockets, when its first request arrives.
+    fn of(id: http.ConnId) -> str
+}
+
+priv struct Peer { conn: http.ConnId, ip: str }
+
+/// One entry for each place that a connection can take, so `max_conns` limits it.
+priv fn no_peers() -> std.sync.Shared<std.sync.Mutex<Map<u32, Peer>>> { std.sync.Shared.new_mutex<Map<u32, Peer>>(Map.new()) }
+
+pub layer hyper.internal.Peers.Live: hyper.internal.Peers needs { App } {
+    let known: std.sync.Shared<std.sync.Mutex<Map<u32, Peer>>> = no_peers()
+
+    fn of(id: http.ConnId) -> str {
+        // A request in memory has no connection.
+        if id.gen == 0 { return App.peer() }
+        let seen: Option<str> = std.sync.Shared.with_mutex(known, { k => match k.get_view(id.slot) { .Some(p) if p.conn == id => .Some(p.ip.clone()), _ => .None } })
+        if seen is .Some(ip) { return ip }
+
+        let ip = App.peer()
+        std.sync.Shared.with_mutex(known, { mut k => k.insert(id.slot, Peer { conn: id, ip: ip.clone() }) })
+        ip
+    }
+}
+
+/// Runs an [[App]] on the part of `pkg/http` that names the connection of a request.
+priv layer HttpWhole: http.Exchange needs { App, hyper.internal.Peers } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { App.routes(mut b)? }
+    fn check_head(meta: http.RequestMeta, _req: http.Request) -> http.ExchangeHeadVerdict { let _ = hyper.internal.Peers.of(meta.conn_id); .Proceed }
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome { .Reply(ap_answer(mut req, hyper.internal.Peers.of(meta.conn_id))) }
+}

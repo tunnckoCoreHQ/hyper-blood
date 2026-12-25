@@ -47,9 +47,13 @@ The core is small, and every output and plugin reads it. The decision is in [[00
 
 The server of `pkg/http` does not tell an app who connected. The layer `PeerNet` of [[pkg/hyper_peers/peers.blood]] therefore wraps the network of the server and notes the socket of each read and write.
 
-Without workers this is sound, because one thread reads or writes the socket of a request right before it answers that request. It is not sound for TLS, where the server can answer from bytes that it already holds. So the address stays unknown there.
+That socket is the caller only while the first request of a connection arrives. A client can send several requests at once, and the later ones wait in the buffer while the server reads other sockets.
 
-With workers, the thread of the sockets asks `App.peer` when the head of the first request of a connection is there, and keeps the answer for that connection. A worker cannot ask, because the server has read other sockets by then.
+So [[pkg/hyper/peers.blood]] asks one time for each connection, when its first request arrives, and keeps the answer until the connection ends. Every request then asks by its connection.
+
+- An earlier version did that only for workers. A route with `quick: true` behind a slow request got the address of another caller, and an IP filter believed it.
+- The path with `io_uring`, without workers, has no connection to ask by. It answers each request right after its read on one thread, so the last socket is the caller there.
+- It is not sound for TLS, where the server can answer from bytes that it already holds. So the address stays unknown there.
 
 Outside this repo, `pkg/hyper` gets only what its `caps` and the app both name, and Blood checks the whole package. Inside the workspace Blood does not check that, so a missing entry shows only in a project outside.
 
