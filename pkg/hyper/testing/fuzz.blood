@@ -241,7 +241,7 @@ priv fn attack(mut report: FuzzReport, mut m: Maker, s: hyper.Spec, e: hyper.End
     for (to, lines, body, refuse) in tries {
         let status = dispatch(who, e, to, lines, "", body).status
         report.sent += 1
-        if status >= 500 && !e.failures.any({ f => f.status == status }) && !options.allow.contains(status) { add(mut report, e, to, body, "an attack got $status") }
+        if status >= 500 && !in_parts(e, status) && !e.failures.any({ f => f.status == status }) && !options.allow.contains(status) { add(mut report, e, to, body, "an attack got $status") }
         if refuse && status < 300 { add(mut report, e, to, body, "an attack that must be refused got $status") }
     }
 }
@@ -253,7 +253,7 @@ priv fn pester(mut report: FuzzReport, mut m: Maker, s: hyper.Spec, e: hyper.End
     let lines = hostile_lines(mut m)
     let status = dispatch(who, e, target, d.lines.concat(lines), "", d.body).status
     report.sent += 1
-    if status >= 500 && !e.failures.any({ f => f.status == status }) && !options.allow.contains(status) {
+    if status >= 500 && !in_parts(e, status) && !e.failures.any({ f => f.status == status }) && !options.allow.contains(status) {
         add(mut report, e, target, lines, "hostile headers got $status")
     }
 }

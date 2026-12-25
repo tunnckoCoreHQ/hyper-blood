@@ -33,5 +33,5 @@ pub layer hyper.internal.Peers.Live: hyper.internal.Peers needs { App } {
 priv layer HttpWhole: http.Exchange needs { App, hyper.internal.Peers } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { App.routes(mut b)? }
     fn check_head(meta: http.RequestMeta, _req: http.Request) -> http.ExchangeHeadVerdict { let _ = hyper.internal.Peers.of(meta.conn_id); .Proceed }
-    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome { .Reply(ap_answer(mut req, hyper.internal.Peers.of(meta.conn_id))) }
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome { .Reply(tn_whole(mut req, hyper.internal.Peers.of(meta.conn_id), .Whole)) }
 }

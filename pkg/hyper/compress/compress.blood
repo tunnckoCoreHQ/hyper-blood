@@ -15,7 +15,7 @@ pub const PUBLIC: str = "compress.public"
 
 priv fn worth_it(kind: str) -> bool {
     let low = std.text.ascii_lower_str(kind[0..kind.find(";") ?? kind.len()].trim())
-    if low.starts_with("text/") { return low != "text/event-stream" }
+    if low.starts_with("text/") { return true }
     match low {
         "application/json" | "application/problem+json" | "application/javascript" | "application/xml" => true,
         "application/manifest+json" | "application/ld+json" | "image/svg+xml" | "application/wasm" => true,
@@ -39,7 +39,7 @@ pub layer Plugin(config: Config): hyper.App needs { hyper.App } fails { hyper.Ba
         let mode = modes.lookup(c.route()) ?? .Usual
         let answer = hyper.App.handle(mut c)
 
-        if !worth_it(c.reply_header(answer, "Content-Type") ?? "") || mode is .Never { return answer }
+        if !c.is_whole(answer) || !worth_it(c.reply_header(answer, "Content-Type") ?? "") || mode is .Never { return answer }
         if c.reply_header(answer, "Content-Encoding").is_some() { return answer }
         if std.text.ascii_lower_str(c.reply_header(answer, "Cache-Control") ?? "").contains("no-transform") { return answer }
 

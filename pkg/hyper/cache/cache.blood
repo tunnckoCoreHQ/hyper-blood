@@ -101,7 +101,7 @@ priv fn vary_names(text: str) -> Option<Vec<str>> {
 /// Whether the answer may be given again to the same caller.
 priv fn may_keep(c: hyper.Ctx, r: http.Response, from: hyper.Mark, max_bytes: u64) -> bool {
     if r.status < 200 || r.status > 299 || r.status == 206 || r.body.len() > max_bytes { return false }
-    if r.header("Set-Cookie").is_some() || r.content_type.starts_with("text/event-stream") { return false }
+    if r.header("Set-Cookie").is_some() || !c.is_whole(r) { return false }
     if c.set_since(from).any({ h => h.0.eq_ignore_ascii_case("Set-Cookie") }) { return false }
     let control = std.text.ascii_lower_str(c.reply_header(r, "Cache-Control") ?? "")
     !(control.contains("no-store") || control.contains("no-cache") || control.contains("private"))

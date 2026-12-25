@@ -150,6 +150,8 @@ layer Languages: hyper.App needs { hyper.App } {
 - `c.vary(mut answer, name)` adds a name to `Vary`.
 - `c.mark()` before the inner app, and `c.set_since(mark)` after it, tell the headers of the inner app from those of the plugins outside. `c.rewind(mark)` forgets them, for a plugin that sends another answer.
 
+`c.is_whole(answer)` says whether the caller gets all of it now. Events, a [body in parts](live.md#a-body-in-parts) and a WebSocket stay open, and their response looks like an empty one. So a plugin that keeps or changes a body leaves such an answer alone.
+
 ### Paths, settings and failures of a plugin
 
 A plugin with a path of its own lists it in a `hyper.OwnPaths`:

@@ -59,7 +59,9 @@ pub layer Export: hyper.Source needs { Rows } {
 }
 ```
 
-You choose the `id`, and it must be different for each open body. `closed` runs at the end, and also when the caller leaves. `.Abort` breaks the body off, so the caller sees that it is not whole.
+It needs `hyper.run_live`. Another way to serve answers `501` with the code `no_streams`.
+
+You choose the `id`, and it must be different for each open body. `closed` runs at the end, also when the caller leaves or a plugin sends another answer. `.Abort` breaks the body off, so the caller sees that it is not whole.
 
 ## Test it
 

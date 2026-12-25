@@ -1,0 +1,74 @@
+/// What becomes of an answer that stays open, for each kind, each way to serve, and the plugins between them.
+namespace hyper.turn_tests
+
+@derive(hyper.Api)
+shareable service Feed {
+    @hyper.get(path: "/events", stream: true)
+    @hyper.meta(cache: "60s")
+    fn news(mut c: hyper.Ctx) -> http.Response
+    @hyper.get(path: "/parts", stream: true)
+    @hyper.meta(cache: "60s")
+    fn parts(mut c: hyper.Ctx) -> http.Response
+    @hyper.post(path: "/parts", stream: true)
+    fn made(mut c: hyper.Ctx) -> http.Response
+    /// Its route forgot `stream: true`.
+    @hyper.get(path: "/forgot")
+    fn forgot(mut c: hyper.Ctx) -> http.Response
+}
+layer FeedLive: Feed {
+    fn news(mut c: hyper.Ctx) -> http.Response { c.subscribe("news"); hyper.events(mut c, [hyper.Event { data: "hello" }]) }
+    fn parts(mut c: hyper.Ctx) -> http.Response { hyper.chunks(mut c, 7, "text/csv") }
+    fn made(mut c: hyper.Ctx) -> http.Response { hyper.chunks(mut c, 8, "text/csv") }
+    fn forgot(mut c: hyper.Ctx) -> http.Response { hyper.chunks(mut c, 9, "text/csv") }
+}
+
+/// The bodies that ended, and one line for each body.
+shareable service Ended { fn note(id: u64); fn all() -> Vec<u64> }
+layer EndedLive: Ended {
+    let seen: std.sync.Shared<std.sync.Mutex<Vec<u64>>> = std.sync.Shared.new_mutex<Vec<u64>>([])
+    fn note(id: u64) { std.sync.Shared.with_mutex(seen, { mut v => v.push(id) }) }
+    fn all() -> Vec<u64> { std.sync.Shared.with_mutex(seen, { mut v => v.clone() }) }
+}
+layer OneLine: hyper.Source needs { Ended } {
+    fn pull(id: u64, mut out: std.bytes.Bytes) -> http.PullStep { out.push_str("line $id"); .Done }
+    fn closed(id: u64) { Ended.note(id) }
+}
+
+/// Sends another answer than the one of the operation.
+layer Instead: hyper.App needs { hyper.App } {
+    fn handle(mut c: hyper.Ctx) -> http.Response { let _ = hyper.App.handle(mut c); http.Response.text(200, "instead") }
+    ..
+}
+
+
+test "a server without open answers sends the first events, and refuses a body in parts" {
+    provide { FeedLive, Feed.App } {
+        hyper.testing.get("/events").send().expect_text("data: hello\n\n")
+        for path in ["/parts", "/forgot"] {
+            let refused = hyper.testing.get(path).send()
+            refused.expect_problem(501, "no_streams")
+            refused.expect_header("X-Content-Type-Options", "nosniff")
+        }
+    }
+}
+
+test "a body in parts goes through the plugins that keep and hash answers, and nobody keeps an empty one" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), FeedLive, Feed.App } {
+        provide { hyper.etag.Plugin(hyper.etag.Config { min_bytes: 0 }), hyper.compress.Plugin(hyper.compress.Config { min_bytes: 0 }), hyper.cache.Plugin(hyper.cache.Config {}), hyper.idempotency.Plugin(hyper.idempotency.Config {}) } {
+            provide { EndedLive, OneLine, http.SseHub.None, hyper.SocketHub.None, hyper.HttpLive } {
+                for _ in 0..2 {
+                    let r = http.call_exchange(http.TestReq.get("/parts"))
+                    assert r.status == 200 && r.body == std.bytes.of_str("line 7") && !r.headers.any({ h => h.0.eq_ignore_ascii_case("ETag") || h.0.eq_ignore_ascii_case("X-Cache") })
+                }
+                assert Ended.all() == [7, 7]
+            }
+        }
+    }
+}
+
+test "a body that a plugin sends in place of the parts goes out, and the source hears that nobody wants its own" {
+    provide { FeedLive, Feed.App, Instead, EndedLive, OneLine, http.SseHub.None, hyper.SocketHub.None, hyper.HttpLive } {
+        let r = http.call_exchange(http.TestReq.get("/parts"))
+        assert r.status == 200 && r.body == std.bytes.of_str("instead") && Ended.all() == [7]
+    }
+}

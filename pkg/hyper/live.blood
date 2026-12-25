@@ -4,7 +4,7 @@
 ///     fn news(mut c: hyper.Ctx) -> http.Response { c.subscribe("news"); hyper.events(mut c, []) }
 ///
 /// `hyper.publish("news", hyper.Event { data: "..." })` then reaches every subscriber. Only
-/// [[run_live]] keeps an answer open. `hyper.call` and [[run]] send the first events and end.
+/// [[run_live]] keeps an answer open. `hyper.call` and [[run]] send the first events and end, and refuse [[chunks]] with `501`.
 namespace hyper
 
 pub struct Event {
@@ -80,7 +80,7 @@ pub layer Source.None: Source {
     fn closed(_id: u64) {}
 }
 
-/// An answer whose body [[Source]] makes part by part, as fast as the caller reads it.
+/// An answer whose body [[Source]] makes part by part, as fast as the caller reads it. It needs [[run_live]].
 pub fn chunks(mut c: Ctx, id: u64, content_type: str) -> http.Response {
     c.live = .Chunks { id }
     http.Response.empty(200).with_content_type(content_type)
@@ -100,22 +100,15 @@ priv layer LiveExchange: http.Exchange needs { App, hyper.internal.Peers, Source
     fn check_head(meta: http.RequestMeta, _req: http.Request) -> http.ExchangeHeadVerdict { let _ = hyper.internal.Peers.of(meta.conn_id); .Proceed }
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        let c = Ctx.new(move req)
-        c.peer = hyper.internal.Peers.of(meta.conn_id)
-        let answer = hyper.internal.answer(mut c)
-        let Ctx { req: back, live, .. } = move c
-        req = move back
-        if live is .Socket { key } && answer.status == 101 {
-            if !hyper.internal.SocketLane.is_open() { return .Reply(problem(501, "no_websockets", "This server does not run WebSockets.")) }
-            std.sync.Shared.with_mutex(keys, { mut m => m.insert(meta.request_id, key.clone()) })
-            return .Upgrade { head: lv_head(answer) }
-        }
-        if answer.status != 200 { return .Reply(answer) }
-
-        match live {
-            .None | .Socket { .. } => .Reply(answer),
+        let Turn { answer, open: settled } = tn_open(mut req, hyper.internal.Peers.of(meta.conn_id), hyper.internal.SocketLane.is_open())
+        if settled.lost is .Some(id) { Source.closed(id) }
+        match settled.live {
+            .None => .Reply(answer),
+            .Socket { key } => {
+                std.sync.Shared.with_mutex(keys, { mut m => m.insert(meta.request_id, key.clone()) })
+                .Upgrade { head: lv_head(answer) }
+            },
             .Events { topics, first } => {
-                if topics.is_empty() { return .Reply(answer) }
                 if !lv_join(meta.conn_id, topics, first) {
                     http.SseHub.unsubscribe_all(meta.conn_id)
                     return .Reply(problem(503, "too_many_streams", "This server has no place for one more stream.", "Try again later."))
@@ -140,6 +133,8 @@ priv layer LiveExchange: http.Exchange needs { App, hyper.internal.Peers, Source
     }
 
     fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
+        // A server with TLS refuses the upgrade after the operation took it.
+        let _ = std.sync.Shared.with_mutex(keys, { mut m => m.remove(meta.request_id) })
         if std.sync.Shared.with_mutex(open, { mut m => m.remove(meta.request_id) }) is .Some(id) { Source.closed(id) }
     }
 }
