@@ -13,18 +13,17 @@ service Link {
 
 /// What [[Login]] keeps while the program runs, for one request.
 layer Link.Held(
-    c: Client, found: std.sync.Shared<std.sync.Mutex<Found>>, keys: std.sync.Shared<std.sync.Mutex<hyper.jose.RemoteState>>,
+    c: Client, found: std.sync.Shared<std.sync.Mutex<hyper.internal.Fetched<hyper.oauth.Metadata>>>, keys: std.sync.Shared<std.sync.Mutex<hyper.internal.Fetched<hyper.jose.KeySet>>>,
     proofs: std.sync.Shared<std.sync.Mutex<hyper.jose.Signers>>, own: std.sync.Shared<std.sync.Mutex<hyper.jose.Signers>>,
 ): Link needs { http.Client, std.sys.Clock, std.sys.Random } {
-    fn metadata() -> hyper.oauth.Metadata fails { Error } { discover(c, found)? }
+    fn metadata() -> hyper.oauth.Metadata fails { Error } { hyper.internal.issuer_metadata(issuer_of(c), found) catch { e => fail not_known(e) } }
     fn verify(token: str) -> hyper.jose.Jws fails { Error } {
-        let url = discover(c, found)?.jwks_uri
-        if url.is_empty() { fail Error.Misconfigured { why: "the provider has no jwks_uri" } }
         let head = hyper.jose.peek(token) catch { e => fail bad_token(e.message()) }
         if head.alg != c.id_token_alg { fail bad_token("the token uses ${head.alg.name()} and the client is registered for ${c.id_token_alg.name()}") }
-        let rsa: hyper.jose.Alg = if c.id_token_alg.kty() is .Rsa { c.id_token_alg } else { .RS256 }
-        hyper.jose.RemoteKeys { url, timeout_ms: c.timeout_ms.to_u32(), rsa }.verify(keys, token) catch {
+        try { hyper.internal.issuer_verify(issuer_of(c), found, keys, token)? } catch {
             hyper.jose.Error.Unavailable => fail unavailable("the keys of the provider are not there"),
+            hyper.oauth.IssuerError.Unavailable { why } => fail unavailable(why),
+            hyper.oauth.IssuerError.Refused { why } => fail Error.Misconfigured { why },
             e => fail bad_token(e.message()),
         }
     }
@@ -60,46 +59,13 @@ priv fn load_key(field: str, used: bool, jwk: str) -> std.sync.Shared<std.sync.M
 /// Whether the client proves who it is with `key_jwk`.
 priv fn signs(c: Client) -> bool { c.auth is .PrivateKeyJwt || !c.secret_issuer.is_empty() }
 
-const SECOND: u64 = 1_000_000_000
-/// How long the metadata is used before it is read again, and how long at most when that fails.
-const FRESH: u64 = 3600 * SECOND
-const STALE: u64 = 86_400 * SECOND
-/// The time to the next try after a failure, so an outage does not make each visitor wait.
-const PAUSE: u64 = 5 * SECOND
-
-/// What the client learned about its provider.
-struct Found { meta: Option<hyper.oauth.Metadata>, at: u64, next: u64 }
-
-priv fn nothing_found() -> std.sync.Shared<std.sync.Mutex<Found>> { std.sync.Shared.new_mutex<Found>(Found { meta: .None, at: 0, next: 0 }) }
-priv fn no_keys() -> std.sync.Shared<std.sync.Mutex<hyper.jose.RemoteState>> {
-    std.sync.Shared.new_mutex<hyper.jose.RemoteState>(hyper.jose.RemoteState.new())
-}
-
-/// The metadata of the provider, read when it is needed.
-priv fn discover(c: Client, found: std.sync.Shared<std.sync.Mutex<Found>>) -> hyper.oauth.Metadata needs { http.Client, std.sys.Clock } fails { Error } {
-    if c.metadata is .Some(m) { return m.clone() }
-    let now = std.sys.Clock.now()
-    let (known, due) = std.sync.Shared.with_mutex(found, { mut f =>
-        let fresh: bool = f.meta is .Some(_) && now.saturating_sub(f.at) < FRESH
-        let due: bool = !fresh && now >= f.next
-        if due { f.next = now.saturating_add(PAUSE) }
-        let known: Option<hyper.oauth.Metadata> = if now.saturating_sub(f.at) < STALE { f.meta.clone() } else { .None }
-        (known, due)
-    })
-    if due {
-        let url = if is_openid(c) { hyper.oauth.openid_url(c.issuer) } else { hyper.oauth.metadata_url(c.issuer) }
-        let read = try read_metadata(c, url)
-        if read is .Ok(m) {
-            std.sync.Shared.with_mutex(found, { mut f => f = Found { meta: .Some(m.clone()), at: now, next: 0 } })
-            return m.clone()
-        }
-        if known is .None && read is .Err(e) { fail e.clone() }
+priv fn issuer_of(c: Client) -> hyper.oauth.Issuer {
+    hyper.oauth.Issuer {
+        issuer: c.issuer.clone(), openid: is_openid(c), metadata: c.metadata.clone(), timeout_ms: c.timeout_ms.to_u32(),
+        rsa: if c.id_token_alg.kty() is .Rsa { c.id_token_alg } else { .RS256 },
     }
-    known ?? fail unavailable("the metadata of the provider is not there")
 }
 
-priv fn read_metadata(c: Client, url: str) -> hyper.oauth.Metadata needs { http.Client } fails { Error } {
-    let Reply { status, body, .. } = send(c, http.ClientRequest.get(url))?
-    if status != 200 { fail unavailable("the metadata answered $status") }
-    hyper.oauth.Metadata.parse(body, c.issuer) catch { e => fail Error.Misconfigured { why: "the metadata is refused: $e" } }
+priv fn not_known(e: hyper.oauth.IssuerError) -> Error {
+    match e { .Unavailable { why } => unavailable(why), .Refused { why } => Error.Misconfigured { why: why.clone() } }
 }

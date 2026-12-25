@@ -1,0 +1,96 @@
+/// Who gives out the tokens, known by its address alone. The metadata names the rest.
+namespace hyper.oauth
+
+pub struct Issuer {
+    /// The `iss` of its tokens, such as `https://id.example`.
+    pub issuer: str,
+    /// Whether it is an OpenID provider. Any other server has its metadata where RFC 8414 says.
+    pub openid: bool = true,
+    /// The metadata, when the program has it already. It is not fetched then.
+    pub metadata: Option<Metadata> = .None,
+    /// The algorithm of an RSA key that names none.
+    pub rsa: hyper.jose.Alg = .RS256,
+    /// The most milliseconds of one request to the issuer.
+    pub timeout_ms: u32 = 3_000,
+}
+
+/// Why nothing is known about an issuer.
+@derive(Eq, Show)
+pub enum IssuerError {
+    Unavailable { why: str },
+    /// It answers, and the answer is wrong.
+    Refused { why: str },
+}
+
+priv const HOUR_MS: u64 = 3_600_000
+
+priv fn metadata_times(i: Issuer) -> hyper.internal.FetchTimes { hyper.internal.FetchTimes { fresh: HOUR_MS, stale: 23 * HOUR_MS, pause: 5_000, retry: 5_000, most: i.timeout_ms.to_u64() } }
+
+/// The metadata, read when it is needed. An old one stays in use for a day while the issuer does not answer.
+pub fn hyper.internal.issuer_metadata(i: Issuer, found: std.sync.Shared<std.sync.Mutex<hyper.internal.Fetched<Metadata>>>) -> Metadata needs { http.Client, std.sys.Clock } fails { IssuerError } {
+    if i.metadata is .Some(m) { return m.clone() }
+    let times = metadata_times(i)
+    let now = hyper.internal.fetch_clock()
+    let known: Option<Metadata> = std.sync.Shared.with_mutex(found, { s => match s.fresh(times, now) { .Some(m) => .Some(m.to_owned()), .None => .None } })
+    if known is .Some(m) { return m }
+
+    let failed: Option<IssuerError> = .None
+    if hyper.internal.may_fetch(found, times) {
+        let read = try read_metadata(i)
+        match read {
+            .Ok(m) => { hyper.internal.fetched(found, times, .Some(m.clone())); return m.clone() },
+            .Err(e) => { hyper.internal.fetched(found, times, .None); failed = .Some(e.clone()) },
+        }
+    }
+    let old: Option<Metadata> = std.sync.Shared.with_mutex(found, { s => match s.usable(times, now) { .Some(m) => .Some(m.to_owned()), .None => .None } })
+    old ?? fail failed ?? IssuerError.Unavailable { why: "the metadata of the provider is not there" }
+}
+
+priv fn read_metadata(i: Issuer) -> Metadata needs { http.Client } fails { IssuerError } {
+    let url = if i.openid { openid_url(i.issuer) } else { metadata_url(i.issuer) }
+    let most = i.timeout_ms.to_u64()
+    // A redirect is not followed: whoever answers here can name the keys.
+    let req = http.ClientRequest.get(url)
+        .with_timeout(http.ClientTimeout { connect_ms: most, headers_ms: most, total_ms: most, idle_ms: most })
+        .with_max_response_bytes(262_144)
+    let res = http.Client.execute(req) catch { _ => fail IssuerError.Unavailable { why: "the provider did not answer" } }
+    if res.status != 200 { fail IssuerError.Unavailable { why: "the metadata answered ${res.status}" } }
+    Metadata.parse(res.bytes(), i.issuer) catch { e => fail IssuerError.Refused { why: "the metadata is refused: $e" } }
+}
+
+/// The token, when a key of the issuer signed it.
+pub fn hyper.internal.issuer_verify(
+    i: Issuer, found: std.sync.Shared<std.sync.Mutex<hyper.internal.Fetched<Metadata>>>, keys: std.sync.Shared<std.sync.Mutex<hyper.internal.Fetched<hyper.jose.KeySet>>>, token: str,
+) -> hyper.jose.Jws needs { http.Client, std.sys.Clock } fails { IssuerError, hyper.jose.Error } {
+    let url = hyper.internal.issuer_metadata(i, found)?.jwks_uri
+    if url.is_empty() { fail IssuerError.Refused { why: "the provider has no jwks_uri" } }
+    hyper.internal.remote_verify(hyper.jose.RemoteKeys { url, timeout_ms: i.timeout_ms, rsa: i.rsa }, keys, token)?
+}
+
+/// The keys of an issuer, by its address:
+///
+///     hyper.oauth.IssuerKeys(hyper.oauth.Issuer { issuer: "https://id.example" }),
+///     hyper.oauth.resource.Tokens.Jwt("https://id.example", "https://api.example", false),
+///
+/// Give it a client without `http.Client.Redirects`, like [[hyper.jose.Keys.Remote]].
+pub layer IssuerKeys(move at: Issuer): hyper.jose.Keys needs { http.Client, std.sys.Clock } fails { hyper.BadConfig } {
+    let found: std.sync.Shared<std.sync.Mutex<hyper.internal.Fetched<Metadata>>> = metadata_state(at)?
+    let keys: std.sync.Shared<std.sync.Mutex<hyper.internal.Fetched<hyper.jose.KeySet>>> = hyper.internal.nothing_fetched<hyper.jose.KeySet>()
+
+    fn verify(token: str) -> hyper.jose.Jws fails { hyper.jose.Error } {
+        try { hyper.internal.issuer_verify(at, found, keys, token)? } catch {
+            IssuerError.Unavailable { .. } => fail .Unavailable,
+            IssuerError.Refused { .. } => fail .Unavailable,
+            e => fail e,
+        }
+    }
+}
+
+priv fn issuer_ok(i: Issuer) fails { hyper.BadConfig } {
+    if !is_issuer(i.issuer) { fail hyper.BadConfig { plugin: "oauth.issuer", reason: "the issuer is an https address without a query" } }
+}
+
+priv fn metadata_state(i: Issuer) -> std.sync.Shared<std.sync.Mutex<hyper.internal.Fetched<Metadata>>> fails { hyper.BadConfig } {
+    issuer_ok(i)?
+    hyper.internal.nothing_fetched<Metadata>()
+}

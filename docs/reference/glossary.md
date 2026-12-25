@@ -88,6 +88,10 @@ _Avoid_: Verifier, certificate
 What signs tokens with one algorithm. It holds a secret, and the program must wipe it.
 _Avoid_: Private key, issuer
 
+**Issuer**:
+The server that signs the tokens, by its address. Its metadata names its keys and its endpoints.
+_Avoid_: Identity provider, authority
+
 **Key set**:
 The keys of one issuer, as in a JWKS document.
 _Avoid_: Key ring, key store

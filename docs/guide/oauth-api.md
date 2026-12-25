@@ -13,7 +13,7 @@ The plugin `hyper.oauth.resource` takes the access tokens that an OAuth provider
 ```rust
 provide {
     http.Client.Host, BooksInMemory, Books.App,
-    hyper.jose.Keys.Remote(hyper.jose.RemoteKeys { url: "https://id.example/jwks" }),
+    hyper.oauth.IssuerKeys(hyper.oauth.Issuer { issuer: "https://id.example" }),
     hyper.oauth.resource.Tokens.Jwt("https://id.example", "https://api.example", false),
     hyper.oauth.resource.Guard(hyper.oauth.resource.Config {
         resource: "https://api.example",
@@ -28,6 +28,8 @@ The first two values of `Tokens.Jwt` are the issuer and the audience. A token mu
 Some providers write the type `JWT` into their access tokens. For them, the third value is `true`. The API then checks only the issuer, the audience, the times and `sub`.
 
 The caller is `sub`. A client that acts for itself has its own id there, and an account can have the same name. So when `sub` is the `client_id`, the caller is `client:` and the id.
+
+`IssuerKeys` takes the address of the issuer only, and reads in its metadata where the keys are. Both are fetched when the first token needs them, and stay in use for a day while the issuer does not answer. A server that is no OpenID provider has its metadata at another path, so set `openid: false` for it. With `Keys.Remote`, you give [the address of the keys](jwt.md#with-the-keys-of-an-issuer) yourself.
 
 ## Tokens of any form
 

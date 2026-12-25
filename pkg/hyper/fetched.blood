@@ -1,0 +1,76 @@
+/// A document of another server, such as the keys of an issuer: fetched when it is needed, and kept.
+///
+///     if fresh one in `state` is enough { use it }
+///     if hyper.internal.may_fetch(state, times) { hyper.internal.fetched(state, times, fetch it) }
+///     use the usable one in `state`, if there is one
+namespace hyper
+
+/// The times in milliseconds.
+pub struct hyper.internal.FetchTimes {
+    /// For how long the document is used before it is fetched again.
+    pub fresh: u64,
+    /// For how much longer it is used while no fetch works.
+    pub stale: u64,
+    /// The time between two fetches, and the one after a fetch that failed with nothing to use.
+    pub pause: u64,
+    pub retry: u64,
+    /// The most that one fetch takes.
+    pub most: u64,
+}
+
+/// What was fetched. A layer keeps it in a mutex.
+pub struct hyper.internal.Fetched<T> {
+    priv value: Option<T>,
+    /// When it came, on the clock of `std.sys.Clock.now`.
+    priv at: u64,
+    /// No fetch before this.
+    priv next: u64,
+    /// Another request fetches it, until this time at most.
+    priv busy: u64,
+}
+
+pub fn hyper.internal.nothing_fetched<T>() -> std.sync.Shared<std.sync.Mutex<hyper.internal.Fetched<T>>> {
+    std.sync.Shared.new_mutex<hyper.internal.Fetched<T>>(hyper.internal.Fetched<T> { value: .None, at: 0, next: 0, busy: 0 })
+}
+
+/// The milliseconds for the functions below.
+pub fn hyper.internal.fetch_clock() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+/// The document, when it needs no new fetch.
+pub fn hyper.internal.Fetched.fresh<T>(f: hyper.internal.Fetched<T>, times: hyper.internal.FetchTimes, now: u64) -> Option<view T> {
+    match f.value { .Some(v) if now.saturating_sub(f.at) < times.fresh => .Some(v), _ => .None }
+}
+
+/// The document, also while no fetch works.
+pub fn hyper.internal.Fetched.usable<T>(f: hyper.internal.Fetched<T>, times: hyper.internal.FetchTimes, now: u64) -> Option<view T> {
+    match f.value { .Some(v) if now.saturating_sub(f.at) < times.fresh.saturating_add(times.stale) => .Some(v), _ => .None }
+}
+
+priv enum FetchTurn { Fetch, Go, Wait }
+
+/// Whether this request has to fetch the document, and call [[hyper.internal.fetched]] in any case. Only one gets that task at a time. The others go on with the usable document at once, or wait here for the first one.
+pub fn hyper.internal.may_fetch<T>(state: std.sync.Shared<std.sync.Mutex<hyper.internal.Fetched<T>>>, times: hyper.internal.FetchTimes) -> bool needs { std.sys.Clock } {
+    let until = hyper.internal.fetch_clock().saturating_add(times.most)
+    while true {
+        let now = hyper.internal.fetch_clock()
+        let turn: FetchTurn = std.sync.Shared.with_mutex(state, { mut s =>
+            if now < s.busy { if s.usable(times, now) is .None { FetchTurn.Wait } else { FetchTurn.Go } } else if now < s.next { FetchTurn.Go } else {
+                s.busy = now.saturating_add(times.most)
+                FetchTurn.Fetch
+            }
+        })
+        if !(turn is .Wait) || now >= until { return turn is .Fetch }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    false
+}
+
+/// Ends the task of [[hyper.internal.may_fetch]]. `.None` says that the fetch failed, and the old document stays.
+pub fn hyper.internal.fetched<T: std.Clone>(state: std.sync.Shared<std.sync.Mutex<hyper.internal.Fetched<T>>>, times: hyper.internal.FetchTimes, value: Option<T>) needs { std.sys.Clock } {
+    let now = hyper.internal.fetch_clock()
+    std.sync.Shared.with_mutex(state, { mut s =>
+        if value is .Some(_) { s.value = value.clone(); s.at = now }
+        s.busy = 0
+        s.next = now.saturating_add(if s.value is .Some(_) { times.pause } else { times.retry })
+    })
+}

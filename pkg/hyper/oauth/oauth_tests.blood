@@ -134,3 +134,28 @@ test "random text never stops the program" (seed: u64) {
         let _ = (Error.parse(text), is_safe_url(text), openid_url(text), metadata_url(text), resource_url(text))
     }
 }
+
+test "an issuer is known by its address: its keys come from the metadata, and both outlive an outage" {
+    provide { std.sys.Random.Live, std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig.empty()), IssuerKeys(Issuer { issuer: "https://id.example" }) } {
+        let signer = hyper.jose.Signer.from_jwk(hyper.jose.generate_jwk(.ES256)?)?
+        defer hyper.jose.Signer.wipe(move signer)
+        let token = hyper.jose.sign(signer, "{}")?
+        assert (try hyper.jose.Keys.verify(token)) is .Err(.Unavailable)
+
+        let set = hyper.jose.KeySet.new()
+        set.add(signer.verifier())
+        http.ClientStubCtrl.on_get("/.well-known/openid-configuration", 200, "{\"issuer\":\"https://id.example\",\"jwks_uri\":\"https://id.example/deep/keys\"}")
+        http.ClientStubCtrl.on_get("/deep/keys", 200, set.to_json())
+        std.sys.Clock.Test.advance(std.time.seconds(5))
+        http.ClientStubCtrl.clear_requests()
+        for _ in 0..3 { assert (try hyper.jose.Keys.verify(token)).is_ok() }
+        assert http.ClientStubCtrl.request_count() == 2
+
+        http.ClientStubCtrl.clear_routes()
+        std.sys.Clock.Test.advance(std.time.seconds(20 * 3600))
+        assert (try hyper.jose.Keys.verify(token)).is_ok()
+        std.sys.Clock.Test.advance(std.time.seconds(5 * 3600))
+        assert (try hyper.jose.Keys.verify(token)) is .Err(.Unavailable)
+    }
+    assert (try issuer_ok(Issuer { issuer: "http://id.example" })).is_err()
+}

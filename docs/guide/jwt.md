@@ -40,6 +40,8 @@ The keys are fetched when the first token needs them. The fields of `RemoteKeys`
 
 A token with an unknown `kid` causes a fetch, so a new key of the issuer works at once. The `cooldown` limits this. The URL must use `https`, except on this machine.
 
+When you know the address of the issuer and not the one of its keys, provide `hyper.oauth.IssuerKeys(hyper.oauth.Issuer { issuer: "https://id.example" })` in place of `Keys.Remote`. The page [Take the tokens of an OAuth provider](oauth-api.md) says more.
+
 Do not add `http.Client.Redirects` to this client. Whoever answers the request for the keys can sign in as anyone.
 
 ## With a shared secret

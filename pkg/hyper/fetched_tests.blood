@@ -1,0 +1,26 @@
+namespace hyper
+
+priv const TIMES: hyper.internal.FetchTimes = hyper.internal.FetchTimes { fresh: 1000, stale: 1000, pause: 50, retry: 50, most: 5000 }
+
+/// One request: it fetches when it has to, and gives what it can use.
+priv fn asked(state: std.sync.Shared<std.sync.Mutex<hyper.internal.Fetched<str>>>, count: std.sync.Shared<std.sync.Atomic<u64>>) -> str needs { std.sys.Clock } {
+    if hyper.internal.may_fetch(state, TIMES) {
+        let _ = std.sync.Shared.with(count, { n => n.fetch_add(1, .SeqCst) })
+        std.sys.Clock.sleep(std.time.millis(100))
+        hyper.internal.fetched(state, TIMES, .Some("new"))
+    }
+    let now = hyper.internal.fetch_clock()
+    std.sync.Shared.with_mutex(state, { s => match s.usable(TIMES, now) { .Some(v) => v.to_owned(), .None => "nothing" } })
+}
+
+test "requests that come before the first document wait for it, and only one fetches" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let state = hyper.internal.nothing_fetched<str>()
+        let count = std.sync.Shared.new_atomic<u64>(0)
+        let got = std.tasks.par_map([0u64, 1, 2, 3], { _ => asked(state, count) })
+        assert got == ["new", "new", "new", "new"]
+        assert std.sync.Shared.with(count, { n => n.load(.SeqCst) }) == 1
+        std.sync.Shared.release_mutex(move state)
+        std.sync.Shared.release_atomic(move count)
+    }
+}
