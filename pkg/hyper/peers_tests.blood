@@ -1,0 +1,61 @@
+namespace hyper
+
+@derive(Api)
+shareable service Seen {
+    @hyper.get(path: "/seen", quick: true)
+    fn seen(c: Ctx) -> str
+}
+layer SeenLive: Seen { fn seen(c: Ctx) -> str { c.peer.clone() } }
+
+/// The socket that the server used last, which the test moves.
+shareable service LastSocket { fn now(ip: str); fn ip() -> str }
+layer LastSocketLive: LastSocket {
+    let last: std.sync.Shared<std.sync.Mutex<str>> = std.sync.Shared.new_mutex<str>("")
+    fn now(ip: str) { std.sync.Shared.with_mutex(last, { mut x => x = ip.clone() }) }
+    fn ip() -> str { std.sync.Shared.with_mutex(last, { mut x => x.clone() }) }
+}
+layer FromLastSocket: App needs { App, LastSocket } {
+    fn peer() -> str { LastSocket.ip() }
+    ..
+}
+
+fn asks() -> http.Request needs { App } fails { std.NotFound } {
+    let raw = std.bytes.Bytes.new()
+    raw.push_str("GET /seen HTTP/1.1\r\nHost: x\r\n\r\n")
+    let scan: u64 = 0
+    let .Whole { req, .. } = http.next_request(raw.view_of(), mut scan, 65536) else { fail std.NotFound {} }
+    let r = http.Request.from_wire(req, move raw)
+    r.route_id = App.spec().endpoints[0].route
+    r
+}
+
+/// Two callers connect, and then the one that came first gets its answer.
+fn first_of_two() -> (str, str, str) needs { App, http.Exchange, LastSocket } fails { std.NotFound } {
+    let (a, b) = (http.RequestMeta { conn_id: http.ConnId { slot: 1, gen: 1 } }, http.RequestMeta { conn_id: http.ConnId { slot: 2, gen: 1 } })
+    let (first, second) = (asks()?, asks()?)
+    LastSocket.now("192.0.2.1")
+    let _ = http.Exchange.check_head(a, first)
+    LastSocket.now("192.0.2.2")
+    let _ = http.Exchange.check_head(b, second)
+    let (one, two) = (answer_of(a, mut first), answer_of(b, mut second))
+
+    // The place of the first connection is free again, and another caller gets it.
+    let next = http.RequestMeta { conn_id: http.ConnId { slot: 1, gen: 2 } }
+    LastSocket.now("192.0.2.3")
+    let third = asks()?
+    let _ = http.Exchange.check_head(next, third)
+    LastSocket.now("192.0.2.2")
+    (one, two, answer_of(next, mut third))
+}
+fn answer_of(meta: http.RequestMeta, mut req: http.Request) -> str needs { http.Exchange } {
+    match http.Exchange.handle(meta, mut req, .Empty) { .Reply(r) => body_of(r), _ => "?" }
+}
+
+test "each caller keeps its own address, whatever socket the server used last" {
+    provide { SeenLive, Seen.App, LastSocketLive, FromLastSocket } {
+        let whole = provide { hyper.internal.Peers.Live, HttpWhole } { first_of_two()? }
+        assert whole == ("192.0.2.1", "192.0.2.2", "192.0.2.3")
+        let live = provide { http.SseHub.None, Source.None, SocketHub.None, HttpLive } { first_of_two()? }
+        assert live == whole
+    }
+}

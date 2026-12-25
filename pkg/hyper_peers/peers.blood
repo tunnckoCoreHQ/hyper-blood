@@ -34,8 +34,8 @@ pub layer PeerSlot.Live: PeerSlot {
     fn current() -> i32 { std.sync.Shared.with_mutex(seen, { p => p.now }) }
 }
 
-/// The network of the server, which notes the socket of each read and write. The server reads or
-/// writes the socket of a request right before it answers that request, all on one thread.
+/// The network of the server, which notes the socket of each read and write. The server asks for it when
+/// the first request of a connection arrives, right after it read that socket.
 pub layer PeerNet: std.sys.Net needs { std.sys.Net, PeerSlot } {
     fn accept(listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } {
         let fd = std.sys.Net.accept(listener)?

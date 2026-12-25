@@ -11,37 +11,11 @@ namespace hyper
 const WK_REST: u32 = 0xffff_fff0
 const WK_METHODS: [http.Method; 9] = [.Get, .Head, .Post, .Put, .Delete, .Patch, .Options, .Trace, .Query]
 
-/// The address behind each connection. The reactor asks for it when the first request of a
-/// connection arrives, because later it may work on many sockets before it answers one of them.
-priv shareable service WkPeers {
-    fn arrived(id: http.ConnId)
-    fn of(id: http.ConnId) -> str
-}
-
-priv struct WkPeer { conn: http.ConnId, ip: str }
-
-/// One entry for each place that a connection can take, so `max_conns` limits it.
-priv fn wk_no_peers() -> std.sync.Shared<std.sync.Mutex<Map<u32, WkPeer>>> { std.sync.Shared.new_mutex<Map<u32, WkPeer>>(Map.new()) }
-
-priv layer WkPeersLive: WkPeers needs { App } {
-    let known: std.sync.Shared<std.sync.Mutex<Map<u32, WkPeer>>> = wk_no_peers()
-
-    fn arrived(id: http.ConnId) {
-        let seen: bool = std.sync.Shared.with_mutex(known, { k => match k.get_view(id.slot) { .Some(p) => p.conn == id, .None => false } })
-        if seen { return }
-        let ip = App.peer()
-        std.sync.Shared.with_mutex(known, { mut k => k.insert(id.slot, WkPeer { conn: id, ip }) })
-    }
-    fn of(id: http.ConnId) -> str {
-        std.sync.Shared.with_mutex(known, { k => match k.get_view(id.slot) { .Some(p) if p.conn == id => p.ip.clone(), _ => "" } })
-    }
-}
-
 /// The routes as the app has them, without the ones of [[WkFront]], and the ones with `quick: true`.
 priv struct WkPlan { own: http.Router, quick: Vec<u32> }
 
-/// The side of the reactor. It gives the paths without a route to the workers too, and it notes who connected.
-priv layer WkFront(plan: view WkPlan): http.Exchange needs { http.Exchange, App, WkPeers } {
+/// The side of the reactor. It gives the paths without a route to the workers too.
+priv layer WkFront(plan: view WkPlan): http.Exchange needs { http.Exchange, App } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.Exchange.routes(mut b)?
         for i in 0..WK_METHODS.len() {
@@ -51,11 +25,6 @@ priv layer WkFront(plan: view WkPlan): http.Exchange needs { http.Exchange, App,
             wk_add_rest(mut trial, i)?
             if (try trial.compile()) is .Ok(_) { wk_add_rest(mut b, i)? }
         }
-    }
-
-    fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
-        WkPeers.arrived(meta.conn_id)
-        http.Exchange.check_head(meta, req)
     }
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
@@ -86,16 +55,16 @@ priv fn wk_router() -> http.Router needs { App } fails { http.RouteConflict } {
 }
 
 /// The side of the workers.
-priv layer WkHandler: http.WorkerHandler needs { App, WkPeers } fails { http.RouteConflict } {
+priv layer WkHandler: http.WorkerHandler needs { App, hyper.internal.Peers } fails { http.RouteConflict } {
     let own: http.Router = wk_router()?
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome { wk_answer(own, meta, mut req) }
 }
 
 /// Runs one operation, on whatever thread.
-priv fn wk_answer(own: http.Router, meta: http.RequestMeta, mut req: http.Request) -> http.Outcome needs { App, WkPeers } {
+priv fn wk_answer(own: http.Router, meta: http.RequestMeta, mut req: http.Request) -> http.Outcome needs { App, hyper.internal.Peers } {
     if meta.route_id >= WK_REST && meta.route_id != http.NO_ROUTE { wk_unmatch(own, mut req) }
     let c = Ctx.new(move req)
-    c.peer = WkPeers.of(meta.conn_id)
+    c.peer = hyper.internal.Peers.of(meta.conn_id)
     let answer = hyper.internal.answer(mut c)
 
     let open: bool = match c.live { .None => false, .Events { topics, .. } => !topics.is_empty(), _ => true }
@@ -122,9 +91,9 @@ priv fn wk_unmatch(own: http.Router, mut req: http.Request) {
 }
 
 /// Serves TLS, a Unix socket or answers that stay open, with `options.workers` threads beside this one.
-priv fn wk_serve(options: Serve, signals: std.sys.SignalWatcher) needs { App, http.Exchange, http.SseHub, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
+priv fn wk_serve(options: Serve, signals: std.sys.SignalWatcher) needs { App, hyper.internal.Peers, http.Exchange, http.SseHub, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
     let plan = WkPlan { own: wk_router()?, quick: wk_quick() }
-    provide { WkPeersLive, WkFront(plan), WkHandler } {
+    provide { WkFront(plan), WkHandler } {
         let workers = std.num.min<u64>(options.workers, http.WorkerPool.max_workers())
         let pool = try { http.WorkerPool.new(http.WorkerConfig {
             workers,

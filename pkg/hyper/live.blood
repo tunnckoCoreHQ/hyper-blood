@@ -87,7 +87,9 @@ pub fn chunks(mut c: Ctx, id: u64, content_type: str) -> http.Response {
 }
 
 /// Runs an [[App]] on the part of `pkg/http` that keeps answers open.
-pub layer HttpLive: http.Exchange needs { App, Source, hyper.internal.SocketLane, http.SseHub } {
+pub bundle HttpLive = { hyper.internal.Peers.Live, LiveExchange }
+
+priv layer LiveExchange: http.Exchange needs { App, hyper.internal.Peers, Source, hyper.internal.SocketLane, http.SseHub } {
     /// The body of each open answer, by the number of its request.
     let open: std.sync.Shared<std.sync.Mutex<Map<u64, u64>>> = std.sync.Shared.new_mutex<Map<u64, u64>>(Map.new())
     /// What the operation passed to [[upgrade]], by the number of its request.
@@ -95,9 +97,11 @@ pub layer HttpLive: http.Exchange needs { App, Source, hyper.internal.SocketLane
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { App.routes(mut b)? }
 
+    fn check_head(meta: http.RequestMeta, _req: http.Request) -> http.ExchangeHeadVerdict { let _ = hyper.internal.Peers.of(meta.conn_id); .Proceed }
+
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let c = Ctx.new(move req)
-        c.peer = App.peer()
+        c.peer = hyper.internal.Peers.of(meta.conn_id)
         let answer = hyper.internal.answer(mut c)
         let Ctx { req: back, live, .. } = move c
         req = move back

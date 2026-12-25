@@ -53,22 +53,25 @@ pub shareable service App {
     fn spec() -> Spec
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict }
     fn handle(mut c: Ctx) -> http.Response
-    /// The address of the socket that the server read last, or `""`. Only the thread of the server asks.
+    /// The address of the socket that the server used last, or `""`. Only the server asks, when the first request of a connection arrives.
     fn peer() -> str { "" }
 }
 
 /// Runs a [[App]] on `pkg/http`.
 pub layer Http: http.App needs { App } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { App.routes(mut b)? }
-    fn handle(mut req: http.Request) -> http.Response {
-        let c = Ctx.new(move req)
-        c.peer = App.peer()
-        let answer = hyper.internal.answer(mut c)
-        if c.live is .Socket { .. } && answer.status == 101 { answer = problem(501, "no_websockets", "This server does not run WebSockets.") }
-        let Ctx { req: back, .. } = move c
-        req = move back
-        answer
-    }
+    fn handle(mut req: http.Request) -> http.Response { ap_answer(mut req, App.peer()) }
+}
+
+/// Answers a request from `peer` whole, on a server that keeps no answer open.
+priv fn ap_answer(mut req: http.Request, peer: str) -> http.Response needs { App } {
+    let c = Ctx.new(move req)
+    c.peer = peer.clone()
+    let answer = hyper.internal.answer(mut c)
+    if c.live is .Socket { .. } && answer.status == 101 { answer = problem(501, "no_websockets", "This server does not run WebSockets.") }
+    let Ctx { req: back, .. } = move c
+    req = move back
+    answer
 }
 
 /// Serves the app on `127.0.0.1` until the process ends. [[run]] has the options and a clean stop.
