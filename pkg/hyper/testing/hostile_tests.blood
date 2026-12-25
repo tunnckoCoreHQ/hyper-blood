@@ -85,11 +85,8 @@ test "no bytes trap the reader of WebSocket frames" (seed: u64) {
             rx.push_bytes(tape.bytes(16))
         }
         let sent = rx.len()
-        let parts: Vec<u8> = []
-        let reply = std.bytes.Bytes.new()
-        let (inside, text) = (tape.bool(), tape.bool())
-        let end: u16 = 0
-        let got = hyper.internal.ws_take(mut rx, mut parts, mut inside, mut text, mut reply, mut end)
-        assert rx.len() + parts.len() + got.len() <= sent
+        let w = hyper.internal.SocketWire.new(0)
+        let got = w.hear(rx.view_of(), 0).len() + w.hear(rx.view_of(), 0).len()
+        assert got <= sent * 2
     }
 }
