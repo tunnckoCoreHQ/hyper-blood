@@ -236,8 +236,8 @@ const SPENT_MS: u64 = 600_000
 /// the result, which stays under the hash of the old token.
 priv fn refreshed(c: Client, kept: Kept) -> Spent needs { hyper.store.Store, Link, http.Client, std.sys.Clock, std.sys.Random } fails { Error, hyper.store.Unavailable } {
     let key = "oauth:refresh:${hyper.oauth.digest(kept.refresh)}"
-    // One refresh asks the provider for the tokens, its metadata and its keys, the keys at most twice, and each answer may take `timeout_ms`.
-    let hold_ms = c.timeout_ms.saturating_mul(4).saturating_add(10_000)
+    // One refresh asks the provider for its metadata, for the tokens and for its keys. The last two can each take two answers, and each answer may take `timeout_ms`.
+    let hold_ms = c.timeout_ms.saturating_mul(5).saturating_add(10_000)
     let turns = c.timeout_ms / 50 + 1
     for _ in 0..turns {
         let held = hyper.store.lock(key, hold_ms) catch {
@@ -272,12 +272,26 @@ priv fn refresh_once(c: Client, kept: Kept) -> Tokens needs { Link, http.Client,
         try {
             let claims = id_claims(c, Link.verify(t.id_token)?, Wanted { nonce: .None, access: t.access.clone() }, hyper.jose.now())?
             if claims.sub != kept.sub { fail bad_token("the new ID token is about another person") }
-        } catch { e => fail NoTokens.Other(e) }
+        } catch {
+            // The old refresh token is used up, so an outage of the keys must not throw the new one away. The tokens came straight from the provider, and the new ID token counts for nothing.
+            Error.Unavailable { .. } => {
+                if unchecked_subject(t.id_token) != kept.sub { fail NoTokens.Other(bad_token("the new ID token is about another person")) }
+                t.id_token = ""
+            },
+            e => fail NoTokens.Other(e),
+        }
     }
     // A provider that does not rotate sends no new refresh token, and the old one stays.
     if t.refresh.is_empty() { t.refresh = kept.refresh.clone() }
     if t.id_token.is_empty() { t.id_token = kept.id_token.clone() }
     t
+}
+
+/// The `sub` of a token whose signature nobody checked, to refuse a wrong one and never to accept a person.
+priv fn unchecked_subject(token: str) -> str {
+    let parts = token.split(".")
+    if parts.len() != 3 { return "" }
+    text_in(std.bytes.to_str(hyper.jose.unb64(parts[1]) ?? []) ?? "", "sub")
 }
 
 /// Puts a fresh access token into the request.
@@ -294,7 +308,7 @@ priv fn attach_token(c: Client, mut ctx: hyper.Ctx, kept: Kept) needs { hyper.st
     }
     // The request that sent the token writes the session. Another one writes it only when that request
     // is long over, because two writers at once would answer `409`.
-    if spent.at == 0 || hyper.internal.now_ms().saturating_sub(spent.at) > 10_000 { hyper.session.set(mut ctx, SESSION_KEY, std.json.encode(next)) }
+    if spent.at == 0 || hyper.internal.now_ms().saturating_sub(spent.at) > 10_000 { hyper.session.set_always(mut ctx, SESSION_KEY, std.json.encode(next)) }
     if !next.access.is_empty() { ctx.set(TOKEN_SLOT, next.access) }
 }
 

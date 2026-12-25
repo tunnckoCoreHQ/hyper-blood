@@ -97,6 +97,8 @@ fn calendar(c: hyper.Ctx) -> str {
 
 The plugin refreshes the token 30 seconds before it ends. When requests come at once, only one of them sends the refresh token. When the provider refuses it, `access_token` gives `.None`, and the person stays signed in.
 
+A new token stays also when your operation fails, and when the provider has an outage. It is never sent a second time, because many providers take that for theft and end the sign-in.
+
 With `dpop_jwk`, the token belongs to that key. Each request with it then needs a proof, for the same method and address:
 
 ```rust

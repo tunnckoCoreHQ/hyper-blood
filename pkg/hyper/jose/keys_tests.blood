@@ -68,6 +68,22 @@ test "the old keys stay while the issuer is down, and not forever" {
     }
 }
 
+test "a new key of an issuer that is down is no wrong key" {
+    provide { std.sys.Random.Live, std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let ((ta, ja), (tb, jb)) = (pair("a")?, pair("b")?)
+        provide { Keys.Remote(RemoteKeys { url: JWKS_URL }) } {
+            answers(200, key_set([ja]))
+            assert (try Keys.verify(ta)).is_ok()
+            answers(500, "")
+            std.sys.Clock.Test.advance(seconds(30))
+            for _ in 0..3 { assert (try Keys.verify(tb)) is .Err(.Unavailable) && (try Keys.verify(ta)).is_ok() }
+            answers(200, key_set([jb]))
+            std.sys.Clock.Test.advance(seconds(30))
+            assert (try Keys.verify(tb)).is_ok() && (try Keys.verify(ta)) is .Err(.UnknownKey)
+        }
+    }
+}
+
 test "without any key a token cannot be judged, and hopeless tokens cause no fetch" {
     provide { std.sys.Random.Live, std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
         let (ta, ja) = pair("a")?

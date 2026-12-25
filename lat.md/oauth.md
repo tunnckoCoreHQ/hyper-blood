@@ -46,6 +46,13 @@ The client asks [[pkg/hyper/oauth/client/link.blood]] for the metadata, a checke
 
 [[pkg/hyper/oauth/issuer.blood]] knows an issuer by its address, for the client and for an API. It finds the keys through the metadata, because each provider has them at another path.
 
+## A refresh token works once
+
+A provider that turns its refresh tokens takes a second use for theft, and ends the sign-in. So a new token is kept as soon as it is there, whatever happens to the request that got it.
+
+- An ID token beside it needs the keys of the provider. When those cannot be reached, the tokens count and the ID token does not. The client still reads who it names, and refuses another person.
+- One refresh has at most five answers to wait for, and the lock holds longer than all of them. A process that stands still for longer loses the lock, and then its own result still goes into its session.
+
 ## Both sides in one test
 
 [[pkg/hyper/oauth/both_tests.blood]] lets the client sign in at the provider, in one process and with each way to prove the client. Every other test of a side uses answers that somebody wrote by hand, so the two could move apart without a failure.

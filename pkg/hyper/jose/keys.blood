@@ -60,7 +60,7 @@ pub fn hyper.internal.remote_verify(c: RemoteKeys, state: std.sync.Shared<std.sy
         hyper.internal.fetched(state, times, match read { .Ok(set) => .Some(set.clone()), .Err(_) => .None })
     }
     let now = hyper.internal.fetch_clock()
-    let k = std.sync.Shared.with_mutex(state, { s => match s.usable(times, now) { .Some(set) => picked(set, head) ?? fail .UnknownKey, .None => fail .Unavailable } })
+    let k = std.sync.Shared.with_mutex(state, { s => match s.usable(times, now) { .Some(set) => picked(set, head) ?? if s.is_behind() { fail .Unavailable } else { fail .UnknownKey }, .None => fail .Unavailable } })
     verify(k, token)?
 }
 

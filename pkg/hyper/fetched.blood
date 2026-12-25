@@ -27,10 +27,12 @@ pub struct hyper.internal.Fetched<T> {
     priv next: u64,
     /// Another request fetches it, until this time at most.
     priv busy: u64,
+    /// Whether the last fetch failed, so the document may be behind.
+    priv failed: bool,
 }
 
 pub fn hyper.internal.nothing_fetched<T>() -> std.sync.Shared<std.sync.Mutex<hyper.internal.Fetched<T>>> {
-    std.sync.Shared.new_mutex<hyper.internal.Fetched<T>>(hyper.internal.Fetched<T> { value: .None, at: 0, next: 0, busy: 0 })
+    std.sync.Shared.new_mutex<hyper.internal.Fetched<T>>(hyper.internal.Fetched<T> { value: .None, at: 0, next: 0, busy: 0, failed: false })
 }
 
 /// The milliseconds for the functions below.
@@ -45,6 +47,9 @@ pub fn hyper.internal.Fetched.fresh<T>(f: hyper.internal.Fetched<T>, times: hype
 pub fn hyper.internal.Fetched.usable<T>(f: hyper.internal.Fetched<T>, times: hyper.internal.FetchTimes, now: u64) -> Option<view T> {
     match f.value { .Some(v) if now.saturating_sub(f.at) < times.fresh.saturating_add(times.stale) => .Some(v), _ => .None }
 }
+
+/// Whether the last fetch failed. What the document does not hold may then be only new.
+pub fn hyper.internal.Fetched.is_behind<T>(f: hyper.internal.Fetched<T>) -> bool { f.failed }
 
 priv enum FetchTurn { Fetch, Go, Wait }
 
@@ -71,6 +76,7 @@ pub fn hyper.internal.fetched<T: std.Clone>(state: std.sync.Shared<std.sync.Mute
     std.sync.Shared.with_mutex(state, { mut s =>
         if value is .Some(_) { s.value = value.clone(); s.at = now }
         s.busy = 0
+        s.failed = value is .None
         s.next = now.saturating_add(if s.value is .Some(_) { times.pause } else { times.retry })
     })
 }
