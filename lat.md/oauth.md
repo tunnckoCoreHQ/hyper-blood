@@ -46,6 +46,10 @@ The client asks [[pkg/hyper/oauth/client/link.blood]] for the metadata, a checke
 
 [[pkg/hyper/oauth/issuer.blood]] knows an issuer by its address, for the client and for an API. It finds the keys through the metadata, because each provider has them at another path.
 
+## Both sides in one test
+
+[[pkg/hyper/oauth/both_tests.blood]] lets the client sign in at the provider, in one process and with each way to prove the client. Every other test of a side uses answers that somebody wrote by hand, so the two could move apart without a failure.
+
 ## The API that takes tokens
 
 The plugin [[pkg/hyper/oauth/resource/resource.blood]] does not use `hyper.jwt`, because it must accept opaque tokens too and name the metadata of RFC 9728 in its challenge.

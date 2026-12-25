@@ -1,0 +1,99 @@
+/// The client of `hyper.oauth.client` signs people in at `hyper.oauth.provider`, in one process. Each side has tests with answers that somebody wrote by hand. Here the two have to agree.
+namespace hyper.oauth.both_tests
+
+const ISS: str = "https://id.example"
+const APP: str = "https://app.example/auth/id/callback"
+const SECRET: str = "0123456789abcdef0123456789abcdef"
+
+@derive(hyper.Api)
+shareable service Site {
+    @hyper.get(path: "/me", auth: true)
+    fn me(who: hyper.Principal) -> str
+    @hyper.get(path: "/token")
+    fn token(c: hyper.Ctx) -> str
+}
+layer SiteLive: Site {
+    fn me(who: hyper.Principal) -> str { who.subject.clone() }
+    fn token(c: hyper.Ctx) -> str { hyper.oauth.client.access_token(c) ?? "none" }
+}
+
+/// Ada is always signed in at the provider.
+layer People: hyper.oauth.provider.Accounts needs { std.sys.Clock } {
+    fn signed_in(mut c: hyper.Ctx) -> Option<hyper.oauth.provider.Login> { .Some(hyper.oauth.provider.Login { subject: "ada", auth_time: hyper.jose.now() }) }
+    fn sign_in(mut c: hyper.Ctx, ask: hyper.oauth.provider.Ask) -> http.Response { http.Response.empty(500) }
+    fn claims(subject: str, scopes: Vec<str>) -> Option<str> { .Some("{}") }
+}
+
+/// The network between the two: a request goes to the app inside of this layer.
+layer ToProvider: http.Client needs { http.Client, http.ClientStubCtrl, hyper.App } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        let target = req.url[ISS.len()..].clone()
+        let body = match req.body { .Text { data } | .Json { data } => data.clone(), .Bytes { data } => std.bytes.to_str(data) ?? "", .Empty => "" }
+        let lines = ""
+        for name in ["Authorization", "Content-Type", "DPoP"] { if req.headers.get(name) is .Some(v) { lines.push("$name: $v\r\n") } }
+        let r = hyper.call(req.method, target, lines, body)
+
+        let headers = http.ClientHeaders.new()
+        if r.header("Location") is .Some(to) { headers.set("Location", to) ?? () }
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(req.method, .Exact { path: target[0..target.find("?") ?? target.len()].clone() }, r.status, move headers, std.slice.to_vec(r.body.as_bytes())))
+        http.Client.open(req)?
+    }
+    ..
+}
+
+/// Our client, as it proves who it is.
+fn signing_in(auth: hyper.oauth.AuthMethod, jwk: str) -> hyper.oauth.client.Client {
+    hyper.oauth.client.Client {
+        name: "id", issuer: ISS.clone(), client_id: "web", redirect_uri: APP.clone(), auth, id_token_alg: .ES256, keep_tokens: true,
+        client_secret: if auth is .SecretBasic | .SecretPost { SECRET.clone() } else { "" }, key_jwk: if auth is .PrivateKeyJwt { jwk.clone() } else { "" },
+        scopes: ["openid", "offline_access"], params: [("resource", "https://app.example")],
+    }
+}
+/// The same client, as the provider knows it.
+fn registered(auth: hyper.oauth.AuthMethod, jwks: str) -> hyper.oauth.provider.Client {
+    hyper.oauth.provider.Client {
+        id: "web", name: "Web", redirect_uris: [APP.clone()], trusted: true, secret_hash: hyper.oauth.provider.hash_secret(SECRET), jwks: jwks.clone(),
+        auth: match auth { .None => .None, .PrivateKeyJwt => .PrivateKey, _ => .Secret },
+    }
+}
+
+test "the client signs in at the provider, refreshes, and signs out, however it proves itself" {
+    let (key, own) = provide { std.sys.Random.Live } { (hyper.jose.generate_jwk(.ES256)?, hyper.jose.generate_jwk(.EdDSA)?) }
+    let set = hyper.jose.KeySet.new()
+    set.add(hyper.jose.Key.from_jwk(own)?)
+    for (auth, pushed) in [(hyper.oauth.AuthMethod.SecretBasic, false), (.SecretPost, true), (.PrivateKeyJwt, true), (.None, false)] {
+        let there = hyper.oauth.provider.Config { issuer: ISS.clone(), resources: ["https://app.example"], require_pushed: pushed }
+        let api = hyper.oauth.resource.Config { resource: "https://app.example", authorization_servers: [ISS.clone()] }
+        provide {
+            std.sys.Clock.Test, std.sys.Random.Live, std.Log.Null, hyper.store.Memory(4_000_000), http.Client.Stub(.empty()),
+            SiteLive, Site.App, People, hyper.oauth.provider.Clients.Fixed([registered(auth, set.to_json())]), hyper.oauth.provider.Keys.Live([key.clone()], ""), hyper.oauth.provider.Provider(there), ToProvider,
+        } { provide {
+            SiteLive, Site.App, hyper.oauth.client.Accounts.Direct, hyper.oauth.client.Login(signing_in(auth, own)), hyper.session.Sessions(.{}),
+            hyper.oauth.IssuerKeys(hyper.oauth.Issuer { issuer: ISS.clone() }), hyper.oauth.resource.Tokens.Jwt(ISS, "https://app.example", false), hyper.oauth.resource.Guard(api),
+        } {
+            std.sys.Clock.TestControl.reset()
+            std.sys.Clock.TestControl.advance(std.time.seconds(1_800_000_000))
+            let ada = hyper.testing.Visitor {}
+            let there = ada.send(hyper.testing.get("/auth/id/login?return_to=/me")).header("Location") ?? ""
+            assert there.starts_with("$ISS/oauth/authorize?") && there.contains("request_uri=") == pushed
+            let back = http.Client.execute(http.ClientRequest.get(there))?.header("Location") ?? ""
+            assert back.starts_with("$APP?code=")
+            ada.send(hyper.testing.get(back["https://app.example".len()..].clone())).expect_header("Location", "/me")
+            ada.send(hyper.testing.get("/me")).expect_text("id:ada")
+
+            // The access token opens an API that knows only the address of the issuer.
+            let first = ada.send(hyper.testing.get("/token")).text()
+            hyper.testing.get("/me").bearer(first).send().expect_text("ada")
+            std.sys.Clock.TestControl.advance(std.time.seconds(1000))
+            hyper.testing.get("/me").bearer(first).send().expect_status(401)
+            let next = ada.send(hyper.testing.get("/token")).text()
+            assert next != first
+            hyper.testing.get("/me").bearer(next).send().expect_text("ada")
+
+            let out = ada.send(hyper.testing.post("/auth/id/logout")).header("Location") ?? ""
+            assert out.starts_with("$ISS/oauth/sign-out?id_token_hint=")
+            ada.send(hyper.testing.get("/me")).expect_status(401)
+        } }
+    }
+}
