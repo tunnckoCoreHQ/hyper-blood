@@ -1,0 +1,122 @@
+/// Connections that stay open, without a server and without waiting: WebSockets with [[Sockets]] and events with [[Streams]].
+///
+/// The app, its plugins and its hub are the real ones. Only the network between the hub and a caller is not there.
+namespace hyper.testing
+
+/// The WebSockets of a test. Provide `hyper.SocketHub.Memory` and the `hyper.Sockets` of your app.
+///
+///     let (hall, ada, bob) = (hyper.testing.Sockets.new(), hyper.testing.known("ada"), hyper.testing.known("bob"))
+///     let (a, b) = (hall.connect(mut ada, get("/chat/red")), hall.connect(mut bob, get("/chat/red")))
+///     hall.say(a, "hi")
+///     assert hall.heard(b) == [hyper.Message.Text("ada: hi")]
+pub struct Sockets { priv lines: Vec<Line> }
+pub fn Sockets.new() -> Sockets { Sockets { lines: [] } }
+
+priv struct Line { id: u64, heard: Vec<hyper.Message> = [], open: bool = true }
+
+/// The headers with which a client asks for a WebSocket. [[Sockets.connect]] adds them itself.
+pub fn Request.websocket(move r: Request) -> Request {
+    r.header("Connection", "Upgrade").header("Upgrade", "websocket").header("Sec-WebSocket-Version", "13").header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+}
+
+/// Opens a WebSocket, and gives its id in the hub. The test fails when the app refuses it.
+pub fn Sockets.connect(mut s: Sockets, mut v: Visitor, move r: Request) -> u64 needs { hyper.App, hyper.Sockets, hyper.internal.SocketLane, std.test.Asserts } {
+    let (reply, live) = v.open(r.websocket())
+    let key = match live { .Socket { key } => key, _ => { std.test.assert_msg(false, unmet(reply, "a WebSocket")); return 0 } }
+    // The hub gives the id. There is no socket behind this one, so nobody reads its number.
+    hyper.internal.SocketLane.adopt(-1, key, std.bytes.Bytes.new())
+    let id: u64 = 0
+    for entry in hyper.internal.SocketLane.arrivals() {
+        id = entry.id
+        s.lines.push(Line { id })
+        hyper.Sockets.opened(id, entry.key)
+    }
+    s.settle()
+    id
+}
+
+/// What the caller of `id` sends. After the end of its connection, nothing arrives.
+pub fn Sockets.say(mut s: Sockets, id: u64, text: str) needs { hyper.Sockets, hyper.internal.SocketLane } { s.send(id, .Text(text.clone())) }
+pub fn Sockets.send(mut s: Sockets, id: u64, message: hyper.Message) needs { hyper.Sockets, hyper.internal.SocketLane } {
+    if !s.is_open(id) { return }
+    hyper.Sockets.message(id, message)
+    s.settle()
+}
+
+/// Every message that the caller got since the last time.
+pub fn Sockets.heard(mut s: Sockets, id: u64) -> Vec<hyper.Message> needs { hyper.Sockets, hyper.internal.SocketLane } {
+    s.settle()
+    for line in mut s.lines { if line.id == id { return std.mem.replace(mut line.heard, []) } }
+    []
+}
+
+/// Whether neither side has ended the connection.
+pub fn Sockets.is_open(mut s: Sockets, id: u64) -> bool needs { hyper.Sockets, hyper.internal.SocketLane } {
+    s.settle()
+    s.lines.any({ l => l.id == id && l.open })
+}
+
+/// The caller goes away.
+pub fn Sockets.leave(mut s: Sockets, id: u64) needs { hyper.Sockets, hyper.internal.SocketLane } {
+    for line in mut s.lines {
+        if line.id != id || !line.open { continue }
+        line.open = false
+        hyper.internal.SocketLane.forget(id)
+        hyper.Sockets.closed(id)
+    }
+}
+
+/// Brings what the hub holds to its callers. The app can send more when a connection ends, so it goes on until nothing is left.
+priv fn Sockets.settle(mut s: Sockets) needs { hyper.Sockets, hyper.internal.SocketLane } {
+    loop {
+        let sent = hyper.internal.SocketLane.outgoing()
+        if sent.is_empty() { return }
+        for (id, bytes) in sent {
+            let .Frame { frame, .. } = http.ws_decode_frame(bytes.view_of(), bytes.len()) else { continue }
+            if frame.opcode == 8 { s.leave(id); continue }
+            let message = if frame.opcode == 1 { hyper.Message.Text(std.text.from_utf8_lossy(frame.payload.view_of())) } else { hyper.Message.Binary(frame.payload.clone()) }
+            for line in mut s.lines { if line.id == id && line.open { line.heard.push(message.clone()) } }
+        }
+    }
+}
+
+/// The event streams of a test. Provide `http.SseHub.Memory(http.SseHubConfig {})`, which needs `std.sys.Random`.
+///
+///     let (news, ada) = (hyper.testing.Streams.new(), hyper.testing.Visitor {})
+///     let a = news.open(mut ada, get("/news"))
+///     let _ = hyper.publish("news", hyper.Event { data: "hello" })
+///     assert news.heard(a) == [hyper.Event { data: "hello" }]
+pub struct Streams { priv streams: Vec<Stream>, priv next: u64 }
+pub fn Streams.new() -> Streams { Streams { streams: [], next: 1 } }
+
+priv struct Stream { id: u64, heard: Vec<hyper.Event> }
+
+/// Opens a stream of events, and gives its number. The test fails when the app answers with something else.
+pub fn Streams.open(mut s: Streams, mut v: Visitor, move r: Request) -> u64 needs { hyper.App, http.SseHub, std.test.Asserts } {
+    let (reply, live) = v.open(move r)
+    let id = s.next
+    s.next += 1
+    match live {
+        .Events { topics, first } => {
+            for t in topics { std.test.assert_msg(http.SseHub.subscribe(conn_of(id), t), unmet(reply, "a place in the hub for $t")) }
+            s.streams.push(Stream { id, heard: first })
+        },
+        // A stream without a topic is over after its first events.
+        _ => std.test.assert_msg(false, unmet(reply, "a stream that subscribes to a topic")),
+    }
+    id
+}
+
+priv fn conn_of(id: u64) -> http.ConnId { http.ConnId { slot: id.to_u32(), gen: 0 } }
+
+/// Every event that the caller got since the last time.
+pub fn Streams.heard(mut s: Streams, id: u64) -> Vec<hyper.Event> needs { http.SseHub } {
+    for d in http.SseHub.drain_pending() {
+        for one in mut s.streams { if conn_of(one.id) == d.conn { one.heard.push(hyper.Event { data: d.frame.data.clone(), event: d.frame.event.clone(), id: d.frame.id.clone() }) } }
+    }
+    for one in mut s.streams { if one.id == id { return std.mem.replace(mut one.heard, []) } }
+    []
+}
+
+/// The caller goes away. [[hyper.publish]] does not count it any more.
+pub fn Streams.leave(mut s: Streams, id: u64) needs { http.SseHub } { s.streams.retain { one => one.id != id }; http.SseHub.unsubscribe_all(conn_of(id)) }

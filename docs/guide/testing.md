@@ -88,6 +88,10 @@ What a request says by itself wins over its visitor. Two visitors share nothing,
 
 [`examples/sign_in`](https://github.com/tunnckoCoreHQ/hyper-blood/blob/master/examples/sign_in/main_tests.blood) has a whole test of a sign-in.
 
+## Answers that stay open
+
+`hyper.testing.Sockets` opens [WebSockets](sockets.md#test-it) and `hyper.testing.Streams` opens [event streams](live.md#test-it), without a server. A test says what a caller sends, and looks at what each one got.
+
 ## A store that is down
 
 `hyper.testing.StoreSwitch` goes right after a store. It turns the store off and on, so a test sees what your app answers then:

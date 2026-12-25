@@ -92,3 +92,11 @@ priv fn tn_refused(live: Live, lane: Lane) -> Option<http.Response> {
 }
 
 priv fn tn_no_sockets() -> http.Response { problem(501, "no_websockets", "This server does not run WebSockets.") }
+
+/// Takes the open part out of an answer in memory, as a server for all kinds of open answers does. [[hyper.testing]] plays the rest of it.
+pub fn hyper.internal.take_open(mut c: Ctx, mut answer: http.Response) -> Live needs { App } {
+    let declared = match App.spec().by_route(c.route()) { .Some(e) => e.stream, .None => true }
+    let settled = tn_settle(c, mut answer, if declared { Lane.Open { sockets: true } } else { .Worker })
+    c.live = .None
+    settled.live
+}
