@@ -131,6 +131,8 @@ pub struct Spec {
     pub defs: Defs = Defs {},
     /// The ways to sign in. An operation that needs a caller accepts each of them.
     pub schemes: Vec<Scheme> = [],
+    /// How `WWW-Authenticate` names them. See [[Spec.add_challenge]].
+    pub challenges: Vec<Challenge> = [],
     /// Where [[client_ip]] takes the address from. The layers that find it out say so here.
     pub address: Address = .Unknown,
     /// The plugins that guard something by the address of the caller, by name.

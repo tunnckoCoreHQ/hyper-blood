@@ -68,6 +68,8 @@ The caller is in `ctx.principal`, with its scopes and claims. A request without 
 | A scope is missing | `403` with `error="insufficient_scope"` and the scopes of the route |
 | The provider or its keys cannot be reached | `503` |
 
+With another way to sign in beside `Guard`, such as [a password](sign-in.md), the `401` names both. The order of the plugins does not matter for that.
+
 The OpenAPI document names the provider as the way to sign in.
 
 The metadata of RFC 9728 is at `/.well-known/oauth-protected-resource`, followed by the path of `resource`. Every site may read it.

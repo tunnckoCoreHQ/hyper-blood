@@ -17,54 +17,41 @@ pub layer Bearer(move options: Options): hyper.App needs { hyper.App, hyper.jose
     fn spec() -> hyper.Spec {
         let s = hyper.App.spec()
         s.add_scheme(hyper.Scheme { name: "jwt", proof: .Bearer { format: "JWT" } })
+        s.add_challenge(hyper.Challenge { scheme: "Bearer", params: [("realm", options.realm.clone())], names_scopes: true })
         for f in [invalid(), expired(), hyper.auth.DOWN] { s.add_failure(f) }
         s
     }
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { hyper.App.routes(mut b)? }
     fn handle(mut c: hyper.Ctx) -> http.Response {
         if c.principal is .None {
             let caller = try identify(c, options.expect)
             match caller {
                 .Ok(who) => c.principal = who.clone(),
-                .Err(e) => return refusal(e, options.realm),
+                .Err(e) => return refusal(mut c, e),
             }
         }
-        let answer = hyper.App.handle(mut c)
-        if answer.header("WWW-Authenticate") is .Some(_) { return answer }
-        if answer.status == 401 { return answer.with_header("WWW-Authenticate", challenge(options.realm)) }
-        if answer.status == 403 && hyper.auth.lacking(c) is .Some(scopes) {
-            return answer.with_header("WWW-Authenticate", "${challenge(options.realm)}, error=\"insufficient_scope\", scope=\"$scopes\"")
-        }
-        answer
+        hyper.App.handle(mut c)
     }
+    ..
 }
 
 /// The caller of a request, or nothing when it brings no bearer token.
 priv fn identify(c: hyper.Ctx, want: hyper.jose.Expect) -> Option<hyper.Principal> needs { hyper.jose.Keys, std.sys.Clock } fails { hyper.jose.Error } {
-    let .Some(header) = c.header("Authorization") else { return .None }
-    let scheme = "bearer"
-    if header.len() < scheme.len() || !header.is_char_boundary(scheme.len()) || !header[0..scheme.len()].eq_ignore_ascii_case(scheme) { return .None }
-    let rest = header[scheme.len()..header.len()]
-    if !rest.is_empty() && !rest.starts_with(" ") { return .None }
-
-    let token = rest.trim()
-    let claims = hyper.jose.Keys.verify("$token")?.claims(want, hyper.jose.now())?
+    let .Some(token) = hyper.auth.credential(c, "Bearer") else { return .None }
+    let claims = hyper.jose.Keys.verify(token)?.claims(want, hyper.jose.now())?
     // The token belongs to a key (RFC 7800), and this plugin asks for no proof of it.
     if hyper.jose.members(claims.json, 256)?.any({ m => m.name == "cnf" }) { fail .BadType }
     if claims.sub.is_empty() { fail .MissingClaim { claim: "sub" } }
     .Some(hyper.Principal { subject: claims.sub.clone(), scopes: claims.scopes(), scheme: "jwt", claims: claims.json.clone() })
 }
 
-priv fn challenge(realm: str) -> str { "Bearer realm=\"${realm.replace("\\", "").replace("\"", "")}\"" }
-
 /// The token is wrong in a way that a new sign-in may repair. The detail says which.
 priv fn invalid() -> hyper.FailureSpec { hyper.FailureSpec { status: 401, code: "invalid_token", message: "The token is not valid.", fix: "Send a valid token." } }
 priv fn expired() -> hyper.FailureSpec { hyper.FailureSpec { status: 401, code: "token_expired", message: "The token has expired.", fix: "Get a new token." } }
 
 /// RFC 6750 §3: `401 invalid_token`, or `503`.
-priv fn refusal(e: hyper.jose.Error, realm: str) -> http.Response {
+priv fn refusal(mut c: hyper.Ctx, e: hyper.jose.Error) -> http.Response {
     if e is .Unavailable { return hyper.auth.down() }
     let f = if e is .Expired { expired() } else { invalid() }
+    c.deny("Bearer", "invalid_token", e.message())
     hyper.problem(f.status, f.code, e.message(), f.fix)
-        .with_header("WWW-Authenticate", "${challenge(realm)}, error=\"invalid_token\", error_description=\"${e.message()}\"")
 }

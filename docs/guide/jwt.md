@@ -62,7 +62,7 @@ A route with `auth: true` or `scopes: ".."` needs a caller. The other routes wor
 | A scope is missing | `403` | `error="insufficient_scope"` and the scopes of the route |
 | The keys cannot be fetched, with the code `auth_unavailable` | `503` | |
 
-The option `realm` sets the name in the header.
+The option `realm` sets the name in the header. A `Bearer` with nothing behind it counts as no token.
 
 The outputs, such as the OpenAPI document, name the scheme `jwt` and these failures.
 

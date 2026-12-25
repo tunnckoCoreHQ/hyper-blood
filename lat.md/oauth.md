@@ -34,13 +34,13 @@ OpenID Connect names no hash for the `at_hash` of an `EdDSA` token. [[pkg/hyper/
 
 The proofs of DPoP are in [[pkg/hyper/oauth/dpop.blood]], for the client, the API and a provider. A proof works once, so its `jti` goes into the store.
 
-The plugin [[pkg/hyper/oauth/resource/dpop.blood]] stands apart from `Guard`, because only it needs a store. It also checks the token, and makes the caller. The order is the proof, the token, and then the store. Before that, a stranger with keys of their own could push used proofs out of a full store. `Guard` answers for a token that `Dpop` refused, because it knows the metadata of the API. A missing `Dpop` closes the API to such tokens, and never opens it.
+The plugin [[pkg/hyper/oauth/resource/dpop.blood]] stands apart from `Guard`, because only it needs a store. It also checks the token, and makes the caller. The order is the proof, the token, and then the store. Before that, a stranger with keys of their own could push used proofs out of a full store. `Dpop` answers for a token that it refuses, and the challenge of `Guard` still names the metadata of the API. A missing `Dpop` closes the API to such tokens, and never opens it.
 
 A client repeats a request only for the error `use_dpop_nonce`. Every other error can mean that the code or the refresh token is used up.
 
 ## The API that takes tokens
 
-The plugin [[pkg/hyper/oauth/resource/resource.blood]] does not use `hyper.jwt`, because it must accept opaque tokens too and name the metadata of RFC 9728 in each refusal.
+The plugin [[pkg/hyper/oauth/resource/resource.blood]] does not use `hyper.jwt`, because it must accept opaque tokens too and name the metadata of RFC 9728 in its challenge.
 
 - The type `at+jwt` is required by default. Without it, an ID token of the same issuer could open the API.
 - A token with `cnf` needs the proof of its key. To take it as a bearer token would make a stolen one useful.

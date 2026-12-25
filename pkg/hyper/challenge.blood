@@ -1,0 +1,92 @@
+/// The header `WWW-Authenticate`, which tells a caller how to sign in.
+///
+/// A plugin that finds the caller says in its `spec` which challenge is its own, and [[Ctx.deny]] when a credential is wrong. It never writes the header. So a refusal names every way to sign in, wherever it comes from and in whatever order the plugins stand.
+namespace hyper
+
+/// One way to sign in, as `WWW-Authenticate` names it: `Bearer realm="api"`.
+@derive(Eq, Show)
+pub struct Challenge {
+    /// `Bearer`, `Basic` or `DPoP`.
+    pub scheme: str,
+    /// The parameters without quotes. What a header cannot hold is left out.
+    pub params: Vec<(str, str)> = [],
+    /// Whether a refusal names the scopes of the operation, and `insufficient_scope` when the caller lacks one (RFC 6750).
+    pub names_scopes: bool = false,
+}
+
+/// What was wrong with the credential of this request.
+priv struct Denied { scheme: str, error: str, why: str }
+
+/// Adds the challenge of a plugin. Two with the same scheme become one, with the parameters of both.
+pub fn Spec.add_challenge(mut s: Spec, c: Challenge) { s.challenges.push(c.clone()) }
+
+/// Notes that the caller sent a credential of `scheme` that is wrong. The plugin then answers with a `401`, and the challenge says `error` and `why`.
+pub fn Ctx.deny(mut c: Ctx, scheme: str, error: str, why: str = "") { c.denied.push(Denied { scheme: scheme.clone(), error: error.clone(), why: why.clone() }) }
+
+/// The order of the parameters. The others follow by name.
+priv const CH_ORDER: [str; 7] = ["realm", "charset", "error", "error_description", "scope", "resource_metadata", "algs"]
+
+/// Writes the challenges on a `401` or a `403` that has none. An operation or a plugin that wrote its own keeps it.
+priv fn ch_write(c: Ctx, mut answer: http.Response) needs { App } {
+    if c.reply_header(answer, "WWW-Authenticate").is_some() { return }
+    let s = App.spec()
+    if s.challenges.is_empty() { return }
+
+    let scopes = match s.by_route(c.route()) { .Some(e) => e.scopes.clone(), .None => [] }
+    let lacks = c.principal is .Some(who) && scopes.any({ x => !who.scopes.contains(x) })
+    // A `403` for another reason is not about signing in.
+    if answer.status == 403 && !lacks { return }
+
+    let all = ch_merged([x.clone() for x in s.challenges if answer.status == 401 || x.names_scopes])
+    for one in mut all {
+        if answer.status == 403 { ch_put(mut one, "error", "insufficient_scope") }
+        if answer.status == 401 && c.denied.find({ d => d.scheme.eq_ignore_ascii_case(one.scheme) }) is .Some(d) {
+            ch_put(mut one, "error", d.error)
+            if !d.why.is_empty() { ch_put(mut one, "error_description", d.why) }
+        } else if one.names_scopes && !scopes.is_empty() { ch_put(mut one, "scope", std.text.join(scopes, " ")) }
+    }
+    if all.is_empty() { return }
+    // Some clients read only the first scheme, and some keep only the last line, so there is one line and `Bearer` starts it.
+    all.sort_by({ a, b => std.text.cmp(ch_rank(a.scheme), ch_rank(b.scheme)) })
+    let line = std.text.join([ch_text(x) for x in all], ", ")
+    answer = std.mem.replace(mut answer, http.Response.empty(200)).with_header("WWW-Authenticate", line)
+}
+
+/// One challenge for each scheme.
+priv fn ch_merged(given: Vec<Challenge>) -> Vec<Challenge> {
+    let all: Vec<Challenge> = []
+    for one in given {
+        let at = all.find_index({ x => x.scheme.eq_ignore_ascii_case(one.scheme) }) ?? all.len()
+        if at == all.len() { all.push(Challenge { scheme: one.scheme.clone() }) }
+        all[at].names_scopes = all[at].names_scopes || one.names_scopes
+        for (k, v) in one.params { ch_put(mut all[at], k, v) }
+    }
+    all
+}
+
+/// The smaller text wins when two plugins do not agree, so that their order does not matter.
+priv fn ch_put(mut c: Challenge, name: str, value: str) {
+    for i in 0..c.params.len() {
+        if c.params[i].0 != name { continue }
+        if value < c.params[i].1 { c.params[i] = (name.clone(), value.clone()) }
+        return
+    }
+    c.params.push((name.clone(), value.clone()))
+}
+
+priv fn ch_rank(scheme: str) -> str { match std.text.ascii_lower_str(scheme) { "bearer" => "0", "dpop" => "1", other => other.clone() } }
+
+priv fn ch_text(c: Challenge) -> str {
+    let parts: Vec<str> = []
+    for name in CH_ORDER { for (k, v) in c.params { if k == name { parts.push("$k=${ch_quoted(v)}") } } }
+    for (k, v) in c.params { if !CH_ORDER.any({ name => name == k }) { parts.push("$k=${ch_quoted(v)}") } }
+    if parts.is_empty() { c.scheme.clone() } else { "${c.scheme} ${std.text.join(parts, ", ")}" }
+}
+
+/// `text` as a quoted string. Nothing in it can end the string or the header.
+priv fn ch_quoted(text: str) -> str {
+    let out: str = "\""
+    for ch in text.chars() { if ch >= 32 && ch < 127 && ch != 34 && ch != 92 { std.text.push_byte(mut out, ch.to_u8()) } }
+    out.push("\"")
+    out
+}

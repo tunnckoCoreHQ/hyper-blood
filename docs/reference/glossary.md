@@ -68,6 +68,10 @@ _Avoid_: Lease, mutex, claim
 Who sends the request, as a `hyper.Principal`. An auth plugin finds it out.
 _Avoid_: User, identity
 
+**Challenge**:
+What a refusal says about one way to sign in, in the header `WWW-Authenticate`. An auth plugin adds its own to the spec.
+_Avoid_: Auth header, realm
+
 **Failure**:
 An error type that an operation may answer with, with its status and code.
 _Avoid_: Exception
