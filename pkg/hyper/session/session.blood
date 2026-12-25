@@ -60,6 +60,8 @@ struct Record {
     created: u64,
     seen: u64,
     agent: str = "",
+    acr: str = "",
+    amr: Vec<str> = [],
     data: Map<str, str> = Map.new(),
 }
 
@@ -87,6 +89,8 @@ struct Live {
     act: Act = Act.Stay,
     subject: str = "",
     scopes: Vec<str> = [],
+    acr: str = "",
+    amr: Vec<str> = [],
     /// Whether the next session starts without the data of this one.
     fresh: bool = false,
     everywhere: bool = false,
@@ -127,7 +131,9 @@ pub fn set(mut c: hyper.Ctx, key: str, value: str) { change(mut c, key, .Some(va
 pub fn remove(mut c: hyper.Ctx, key: str) { change(mut c, key, .None) }
 
 /// Signs the caller in, under a new id. It counts only when the answer of the operation is below 400. The values of a session without a subject stay, and the values of another subject do not.
-pub fn sign_in(mut c: hyper.Ctx, subject: str, scopes: Vec<str> = []) {
+///
+/// `acr` says how strong the proof was, and `amr` how it was done, after RFC 8176: `pwd`, `otp`, `hwk`. [[signed_in]] gives them back.
+pub fn sign_in(mut c: hyper.Ctx, subject: str, scopes: Vec<str> = [], acr: str = "", amr: Vec<str> = []) {
     if subject.is_empty() { return }
     let live = live_of(c)
     if live.record is .Some(r) {
@@ -136,8 +142,28 @@ pub fn sign_in(mut c: hyper.Ctx, subject: str, scopes: Vec<str> = []) {
     live.act = Act.SignIn
     live.subject = subject.clone()
     live.scopes = scopes.clone()
+    live.acr = acr.clone()
+    live.amr = amr.clone()
     keep(mut c, live)
     c.principal = .Some(hyper.Principal { subject: subject.clone(), scopes: scopes.clone(), scheme: "session" })
+}
+
+/// When and how the person of a session proved who they are.
+@derive(Eq, Show)
+pub struct SignedIn {
+    pub subject: str,
+    /// The time of [[sign_in]] in milliseconds since 1970, and not of the last use.
+    pub at_ms: u64,
+    pub acr: str,
+    pub amr: Vec<str>,
+}
+
+/// The sign-in of the session, whoever `c.principal` is: a request can bring a token or a password too. A [[sign_in]] of this request counts from the next one.
+pub fn signed_in(c: hyper.Ctx) -> Option<SignedIn> {
+    let live = live_of(c)
+    let .Some(r) = live.record else { return .None }
+    if r.subject.is_empty() || live.act is .SignOut { return .None }
+    .Some(SignedIn { subject: r.subject.clone(), at_ms: r.created, acr: r.acr.clone(), amr: r.amr.clone() })
 }
 
 /// Changes the scopes of the signed-in caller, under a new id. Like [[sign_in]], it counts only when the operation goes well.
@@ -364,7 +390,7 @@ priv fn commit(c: hyper.Ctx, live: Live, config: Config) -> Outcome needs { hype
             Outcome.Issue { id: write_new(r, now, config)?, max_age_s: config.absolute_ms / 1000 }
         },
         .SignIn => {
-            let r = Record { handle: random_text(9)?, subject: live.subject.clone(), scopes: live.scopes.clone(), created: now, seen: now, agent: agent_of(c) }
+            let r = Record { handle: random_text(9)?, subject: live.subject.clone(), scopes: live.scopes.clone(), acr: live.acr.clone(), amr: live.amr.clone(), created: now, seen: now, agent: agent_of(c) }
             let old = retire(live)?
             if old is .Some(o) {
                 if !live.fresh { r.data = o.data.clone() }

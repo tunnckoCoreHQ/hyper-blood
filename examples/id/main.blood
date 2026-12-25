@@ -19,58 +19,39 @@ pub shareable service Notes {
 
     /// The sign-in page.
     @hyper.get(path: "/login", hidden: true)
-    fn login(to: str) -> http.Response
+    fn login(c: hyper.Ctx, to: str) -> http.Response
 
     @hyper.post(path: "/login", hidden: true)
     @hyper.form(form)
-    fn enter(form: LoginForm) -> http.Response
+    fn enter(mut c: hyper.Ctx, form: LoginForm) -> http.Response
 }
 
 @derive(hyper.Schema)
 pub struct LoginForm { pub name: str, pub password: str, pub to: str }
 
-pub layer NotesLive: Notes needs { hyper.store.Store, std.sys.Random, std.sys.Clock } {
+pub layer NotesLive: Notes {
     fn me(who: hyper.Principal) -> str { who.subject.clone() }
 
-    fn login(to: str) -> http.Response {
+    fn login(c: hyper.Ctx, to: str) -> http.Response {
         let b = http.HtmlBuf.new()
         b.raw("<!doctype html><title>Sign in</title><form method=\"post\" action=\"/login\"><input name=\"name\" placeholder=\"Name\"><input name=\"password\" type=\"password\">")
         b.void_elem("input", [("type", "hidden"), ("name", "to"), ("value", hyper.oauth.local_path(to))])
+        // Somebody who is signed in already proves it again, for a client that asks for that.
+        b.void_elem("input", [("type", "hidden"), ("name", "csrf_token"), ("value", hyper.session.csrf_token(c) ?? "")])
         b.raw("<button>Sign in</button></form>")
         http.Response.html(200, b.finish())
     }
 
-    fn enter(form: LoginForm) -> http.Response {
+    fn enter(mut c: hyper.Ctx, form: LoginForm) -> http.Response {
         if form.password != "demo" || form.name.is_empty() || form.name.contains(" ") { return hyper.problem(403, "wrong_password", "The name or the password is wrong.") }
-        let made: Option<str> = try start_session(form.name)
-        let .Some(id) = made else { return hyper.problem(503, "not_ready", "The service is not ready.") }
-        // A real app adds `Secure`, which needs https.
-        http.Response.empty(303).with_header("Location", hyper.oauth.local_path(form.to)).with_header("Set-Cookie", "sid=$id; HttpOnly; SameSite=Lax; Path=/")
+        hyper.session.sign_in(mut c, form.name, [], "", ["pwd"])
+        http.Response.empty(303).with_header("Location", hyper.oauth.local_path(form.to))
     }
 }
 
-priv fn start_session(name: str) -> str needs { hyper.store.Store, std.sys.Random, std.sys.Clock } fails { std.os.Errno, hyper.store.Unavailable } {
-    let id = hyper.oauth.random_text()?
-    hyper.store.Store.set("session:${hyper.oauth.digest(id)}", "$name ${hyper.jose.now()}", 3_600_000)?
-    id
-}
-
-pub layer People: hyper.oauth.provider.Accounts needs { hyper.store.Store } {
-    fn signed_in(mut c: hyper.Ctx) -> Option<hyper.oauth.provider.Login> {
-        let id = http.Cookie.get(c.header("Cookie") ?? "", "sid") ?? ""
-        let kept = hyper.store.Store.get("session:${hyper.oauth.digest(id)}") ?? .None
-        let parts = (kept ?? "").split(" ")
-        if parts.len() != 2 { return .None }
-        .Some(hyper.oauth.provider.Login { subject: parts[0].clone(), auth_time: std.num.parse_i64(parts[1]) ?? 0, amr: ["pwd"] })
-    }
+pub layer People: hyper.oauth.provider.Accounts {
     fn sign_in(mut c: hyper.Ctx, ask: hyper.oauth.provider.Ask) -> http.Response {
         http.Response.empty(303).with_header("Location", login_address(ask.return_to))
-    }
-    fn page(mut c: hyper.Ctx, page: hyper.oauth.provider.Page) -> http.Response { hyper.oauth.provider.plain_page(page) }
-    fn sign_out(mut c: hyper.Ctx) {
-        let id = http.Cookie.get(c.header("Cookie") ?? "", "sid") ?? ""
-        let _ = try hyper.store.Store.delete("session:${hyper.oauth.digest(id)}")
-        c.set_header("Set-Cookie", "sid=; Max-Age=0; HttpOnly; SameSite=Lax; Path=/")
     }
     fn claims(subject: str, scopes: Vec<str>) -> Option<str> {
         .Some(if scopes.contains("email") { "{\"email\":${std.json.encode("$subject@example.com")},\"email_verified\":false}" } else { "{}" })
@@ -108,6 +89,8 @@ pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict, hyper.BadConfig
         hyper.oauth.provider.OwnTokens(ISSUER, "$ISSUER/api")
         hyper.oauth.resource.Guard(hyper.oauth.resource.Config { resource: "$ISSUER/api", authorization_servers: [ISSUER], scopes: ["notes"] })
         hyper.oauth.provider.Provider(config)
+        // Cookies do not know the port, so the names differ from those of the app on the same machine.
+        hyper.session.Sessions(hyper.session.Config { cookie: "id-session", csrf_cookie: "id-csrf" })
         hyper_peers.SocketPeers
     } {
         std.sys.Stdio.eprintln("$ISSUER/.well-known/openid-configuration")

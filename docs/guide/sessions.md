@@ -27,7 +27,8 @@ fn login(mut c: hyper.Ctx, who: Login) -> str fails { LoginError } {
 
 | Function | What it does |
 | --- | --- |
-| `sign_in(mut c, subject, scopes)` | Signs the caller in, under a new id |
+| `sign_in(mut c, subject, scopes, acr, amr)` | Signs the caller in, under a new id. The last two say how strong the proof was and how it was done, and most apps leave them out |
+| `signed_in(c)` | Who signed in, when, and how. It is about the session, also when the request brings a token |
 | `set_scopes(mut c, scopes)` | Changes what the caller may do, under a new id |
 | `sign_out(mut c)` | Ends this session, also when the operation fails after it |
 | `sign_out_everywhere(mut c)` | Ends every session of the caller |
@@ -82,6 +83,7 @@ await fetch("/count", { method: "POST", headers: { "X-CSRF-Token": token } })
 - `csrf: hyper.csrf.Config { trusted_origins: ["https://admin.example.com"] }` lets another origin in. It still needs the token.
 - A page without scripts sends the token as the field `csrf_token` of its form. Your operation does not have to know that field.
 - `@hyper.meta(csrf: "off")` on an operation turns both checks off, such as for a sign-in provider that answers with a `POST`.
+- A plugin that checks the requests to its own paths by itself says so with [`guard_themselves`](api.md#paths-settings-and-failures-of-a-plugin).
 
 ## Two requests at once
 

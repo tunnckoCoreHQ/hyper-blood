@@ -14,7 +14,11 @@ Each step replaces the entry with `swap`, so of two requests with the same code 
 
 ## The app owns the person
 
-The provider has no password, no session and no page of its own. The service `Accounts` in [[pkg/hyper/oauth/provider/accounts.blood]] is the whole border.
+The provider has no password and no session of its own. The service `Accounts` in [[pkg/hyper/oauth/provider/accounts.blood]] is the whole border, and [[pkg/hyper/session/session.blood]] answers for the session part of it.
+
+An app writes the sign-in page and the claims, because only the app knows them. It can still write the other functions, for a session that is not ours. The time of the sign-in comes from the record of the session and not from `c.principal`, because a request can bring a token of somebody else beside its cookie.
+
+The forms carry a ticket and the provider looks at the origin, so its paths tell the session plugin that they need no CSRF token. An authorization request may even come from another site with a `POST`.
 
 The consent page has a ticket of its own, which is not the one in the address of the sign-in. Somebody who sends the address to another person knows that ticket, and could answer the page in their name.
 

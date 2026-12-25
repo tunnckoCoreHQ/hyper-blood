@@ -27,7 +27,7 @@ class Browser {
       const action = body.match(/<form[^>]*action="([^"]+)"/)?.[1];
       if (action && url.startsWith(ID)) {
         const form: Record<string, string> = { name: "ada", password: "demo", decision: "allow" };
-        for (const m of body.matchAll(/name="(to|ticket)" value="([^"]*)"/g)) form[m[1]!] = m[2]!.replaceAll("&amp;", "&");
+        for (const m of body.matchAll(/name="(to|ticket|csrf_token)" value="([^"]*)"/g)) form[m[1]!] = m[2]!.replaceAll("&amp;", "&");
         r = await this.go(new URL(action, url).href, form);
         body = await r.text();
       }
