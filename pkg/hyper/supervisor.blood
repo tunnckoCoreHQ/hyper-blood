@@ -117,7 +117,7 @@ priv fn sp_now() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_00
 /// The parent: it starts the children, starts them again, and stops them on a signal. Returns the
 /// exit code for the program.
 priv fn sp_watch(options: Serve, children: u64) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
-    sp_ready(options, children)?
+    let place = sp_ready(options, children)?
     let signals = std.sys.Signals.open([.Int, .Term])?
     defer signals.close() ?? ()
 
@@ -134,12 +134,12 @@ priv fn sp_watch(options: Serve, children: u64) -> u8 needs { std.sys.Clock, std
             stopping = true
         }
 
-        if sp_look(mut slots, options, up, stopping) is .Some(end) {
+        if sp_look(mut slots, place, up, stopping) is .Some(end) {
             code = end
             stopping = true
         }
         if stopping && sp_idle(slots) { break }
-        if !up { up = sp_answers(options) }
+        if !up { up = place.is_up() }
     }
     for s in move slots { let SpSlot { run, .. } = move s; if move run is .Some(c) { std.sys.IoChild.abort(move c) } }
     code
@@ -147,19 +147,19 @@ priv fn sp_watch(options: Serve, children: u64) -> u8 needs { std.sys.Clock, std
 
 /// Looks at every child once: takes the ones that ended, and starts new ones unless the server stops.
 /// When the whole program has to end, it stops the others and returns the exit code.
-priv fn sp_look(mut slots: Vec<SpSlot>, options: Serve, up: bool, stopping: bool) -> Option<u8> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+priv fn sp_look(mut slots: Vec<SpSlot>, place: Place, up: bool, stopping: bool) -> Option<u8> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let end: Option<u8> = .None
     for i in 0..slots.len() {
         let ended = sp_ended(mut slots[i])
         if stopping || end is .Some(_) { continue }
-        end = sp_turn(mut slots[i], options, Child { index: i, count: slots.len() }, ended, up)
+        end = sp_turn(mut slots[i], place, Child { index: i, count: slots.len() }, ended, up)
         if end is .Some(_) { sp_signal(slots, 15) }
     }
     end
 }
 
-priv fn sp_turn(mut slot: SpSlot, options: Serve, child: Child, ended: Option<std.sys.Exit>, up: bool) -> Option<u8> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
-    if ended is .Some(exit) && sp_after(mut slot, options, child.index, exit, up) is .Some(end) { return .Some(end) }
+priv fn sp_turn(mut slot: SpSlot, place: Place, child: Child, ended: Option<std.sys.Exit>, up: bool) -> Option<u8> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if ended is .Some(exit) && sp_after(mut slot, place, child.index, exit, up) is .Some(end) { return .Some(end) }
     sp_fill(mut slot, child, up)
 }
 
@@ -171,10 +171,10 @@ priv fn sp_idle(slots: Vec<SpSlot>) -> bool {
 
 /// Says in the log how child `index` ended, and sets when the next one may start. Returns the exit
 /// code when the whole program has to end.
-priv fn sp_after(mut slot: SpSlot, options: Serve, index: u64, exit: std.sys.Exit, up: bool) -> Option<u8> needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+priv fn sp_after(mut slot: SpSlot, place: Place, index: u64, exit: std.sys.Exit, up: bool) -> Option<u8> needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     let lived = sp_now().saturating_sub(slot.since)
     slot.early = if lived < SP_YOUNG_MS { slot.early + 1 } else { 0 }
-    if !options.unix.is_empty() { std.sys.Fs.remove(options.unix) ?? () }
+    place.tidy()
 
     match sp_next(exit, up, slot.early) {
         .Again(pause) => {
@@ -205,26 +205,15 @@ priv fn sp_fill(mut slot: SpSlot, child: Child, up: bool) -> Option<u8> needs { 
     }
 }
 
-/// Refuses what no child could serve, before one starts.
-priv fn sp_ready(options: Serve, children: u64) needs { std.sys.Fs, std.sys.Net } fails { std.sys.IoError } {
+/// The place for the children. It refuses what no child could serve, before one starts.
+priv fn sp_ready(options: Serve, children: u64) -> Place needs { std.sys.Fs, std.sys.Net } fails { std.sys.IoError } {
     if children == 0 || children > SP_MOST { fail std.sys.io(.Invalid, "$children children, but a supervisor has 1 to $SP_MOST") }
-    if options.unix.is_empty() {
-        if options.port == 0 { fail std.sys.io(.Invalid, "a supervisor needs a fixed port") }
-        std.sys.Net.close(http.listen_on(if options.public { http.ANY_ADDR } else { http.LOOPBACK }, options.port)?)?
-        return
-    }
-    if children > 1 { fail std.sys.io(.Invalid, "only one child can listen on a Unix socket") }
-    if std.sys.Fs.exists(options.unix)? { fail std.sys.io(.Exists, options.unix) }
-}
-
-/// Whether the server opened its port or its Unix socket.
-priv fn sp_answers(options: Serve) -> bool needs { std.sys.Fs, std.sys.Net } {
-    if !options.unix.is_empty() { return std.sys.Fs.exists(options.unix) ?? false }
-    let to = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(http.LOOPBACK), options.port)
-    match (try std.sys.Net.connect(to, .Some(std.os.Timespec { sec: 1, nsec: 0 }))) {
-        .Ok(socket) => { std.sys.Net.close_quiet(move socket); true },
-        .Err(_) => false,
-    }
+    let own = options.clone()
+    own.child = Child { index: 0, count: children }
+    let place = own.place()?
+    if options.port == 0 && !(place is .Unix { .. }) { fail std.sys.io(.Invalid, "a supervisor needs a fixed port") }
+    place.check_free()?
+    place
 }
 
 priv fn sp_start(child: Child) -> std.sys.IoChild needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {

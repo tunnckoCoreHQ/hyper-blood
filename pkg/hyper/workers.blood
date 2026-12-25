@@ -81,7 +81,7 @@ priv fn wk_unmatch(own: http.Router, mut req: http.Request) {
 }
 
 /// Serves TLS, a Unix socket or answers that stay open, with `options.workers` threads beside this one.
-priv fn wk_serve(options: Serve, signals: std.sys.SignalWatcher) needs { App, hyper.internal.Peers, http.Exchange, http.SseHub, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
+priv fn wk_serve(options: Serve, place: Place, signals: std.sys.SignalWatcher) needs { App, hyper.internal.Peers, http.Exchange, http.SseHub, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
     let plan = WkPlan { own: wk_router()?, quick: wk_quick() }
     provide { WkFront(plan), WkHandler } {
         let workers = std.num.min<u64>(options.workers, http.WorkerPool.max_workers())
@@ -95,7 +95,7 @@ priv fn wk_serve(options: Serve, signals: std.sys.SignalWatcher) needs { App, hy
         scope {
             let crew = fork { pool.run() }
             try {
-                provide { http.WorkerLane.FromPool(pool) } { sv_listen(options, signals)? }
+                provide { http.WorkerLane.FromPool(pool) } { sv_listen(options, place, signals)? }
             } catch {
                 e => { pool.close(); crew.join_ok(); fail e },
             }

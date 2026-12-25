@@ -38,6 +38,7 @@ The core is small, and every output and plugin reads it. The decision is in [[00
 - [[pkg/hyper/client_ip.blood]] is the address of the caller.
 - [[pkg/hyper/env.blood]] reads the configuration of an app from the environment.
 - [[pkg/hyper/reply.blood]] is what holds for every answer. [[pkg/hyper/server.blood]] listens and stops.
+- [[pkg/hyper/place.blood]] says where a server listens. `Serve` stays a flat list of fields, because `Serve { port: 3000 }` is what most apps write. The file turns it into a port, a port with TLS or a Unix socket, and refuses what does not fit together. Before that, a `key` without a `cert` served plain HTTP.
 - [[pkg/hyper/supervisor.blood]] runs the server in child processes. The decision is in [[0003-a-child-serves]].
 - [[pkg/hyper/crew.blood]] runs the threads behind a port, and [[pkg/hyper/workers.blood]] has what a worker does with a request.
 - [[pkg/hyper/turn.blood]] runs one request through the app and settles what becomes of an answer that stays open. The operation asks for it in the context, and the response beside it looks like a complete and empty one. So each server calls this file with what it can keep open, and a plugin asks `Ctx.is_whole`. Before that, a body in parts went out empty with `200` from a server that cannot send it, and the cache kept the empty one.
