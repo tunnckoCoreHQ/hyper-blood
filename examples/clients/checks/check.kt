@@ -34,6 +34,12 @@ fun main() {
     val invalid = fails<ValidationFailedException> { api.items.list("acme", limit = 500u) }
     same(listOf(invalid.status, invalid.issues[0].path), listOf(400, "query.limit"))
 
+    same(api.items.labels(), listOf("", "", ""))
+    same(api.items.labels(labels = listOf("a b"), ranks = listOf(7u), tags = listOf("x,y")), listOf("a b", "7", "x,y"))
+    val three = api.items.labels(labels = listOf("a", "b&c", "d=e"), ranks = listOf(1u, 2u, 3u), tags = listOf("x", "y", "z"))
+    same(three, listOf("a|b&c|d=e", "1|2|3", "x|y|z"))
+    for (item in listOf("a,b", "", " ")) fails<IllegalArgumentException> { api.items.labels(labels = listOf("ok", item)) }
+
     same(api.items.search("é+ä&=*~"), Search("é+ä&=*~", limit = 20u, sizes = emptyList()))
     val sizes = listOf(Size.Small, Size.ExtraLarge)
     same(api.items.search("5", limit = 7u, after = most, exact = true, sizes = sizes), Search("5", 7u, most, true, sizes))

@@ -6,6 +6,8 @@
 
 The kinds of a body and of a reply are enums there, and no language reads a media type. A new kind then stops the compiler in each of the 15 languages, where a text would fall into the last case and print code that is wrong.
 
+The plan also says how a value goes out: once, again for each item, or as one line with commas for a list in a header. The server splits such a line and drops what is empty. So a client refuses an item with a comma, because it would arrive as two, and an item without a character, because it would not arrive.
+
 A field that is not required is optional in the client too, also in a reply. The spec does not say whether the server leaves an unset field out, so a client can't promise that it is there.
 
 The app in `examples/clients` uses every feature of the spec, and `examples/clients/run.sh <language>` is the proof for a language. It generates the client, compiles it with the strict compiler, and runs a program that calls every operation and gets each failure. It needs the toolchain of the language, so CI runs only the tests of the generator.

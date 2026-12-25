@@ -25,6 +25,11 @@ fails shop_closed shop items_get 1
 same "$(shop items_list acme)" '["0","-","","acme","-"]'
 same "$(shop items_list acme --limit 5 --size small --tags 'a&b' --tags 'c d' --sid s1)" '["5","small","a&b+c d","acme","s1"]'
 fails validation_failed shop items_list acme --limit 500
+same "$(shop items_labels)" '["","",""]'
+same "$(shop items_labels --labels 'a b' --ranks 7 --tags x,y)" '["a b","7","x,y"]'
+same "$(shop items_labels --labels a --ranks 1 --tags x --labels 'b&c' --ranks 2 --tags y --labels d=e --ranks 3 --tags z)" '["a|b&c|d=e","1|2|3","x|y|z"]'
+for item in a,b '' ' '; do refuses shop items_labels --labels ok --labels "$item"; done
+
 same "$(shop items_search 'é+ä&=')" '{"q":"é+ä&=","limit":20,"after":null,"exact":null,"sizes":[]}'
 same "$(shop items_search 5 --limit 7 --after $most --exact true --sizes small --sizes extra-large)" "{\"q\":\"5\",\"limit\":7,\"after\":$most,\"exact\":true,\"sizes\":[\"small\",\"extra-large\"]}"
 

@@ -213,6 +213,20 @@ internal sealed class Core(ClientOptions options)
         }
     }
 
+    /// <summary>A header has its list in one line.</summary>
+    public static void AddJoined<T>(List<KeyValuePair<string, string>> to, string name, IEnumerable<T>? values)
+    {
+        var items = (values ?? []).Select(value => Text(value)).OfType<string>().ToList();
+        if (items.Exists(item => string.IsNullOrWhiteSpace(item) || item.Contains(',')))
+        {
+            throw new ArgumentException($"an item of the header {name} is empty or has a comma, which separates the items");
+        }
+        if (items.Count > 0)
+        {
+            to.Add(new(name, string.Join(",", items)));
+        }
+    }
+
     public static string Pairs(List<KeyValuePair<string, string>> pairs) =>
         string.Join("&", pairs.Select(pair => $"{Uri.EscapeDataString(pair.Key)}={Uri.EscapeDataString(pair.Value)}"));
 
@@ -374,7 +388,7 @@ priv fn cs_method(p: Plan, mut c: Code, op: PlanOp) {
     }
     c.line("var call = new Call(${lit(op.method)}, ${std.text.join(path, " + ")});")
     for a in op.args {
-        let add = if a.ty is .List { .. } { "Core.AddAll" } else { "Core.Add" }
+        let add = match a.sends { .Once => "Core.Add", .Repeated => "Core.AddAll", .Joined => "Core.AddJoined" }
         match a.place {
             .Query => c.line("$add(call.Query, ${lit(a.wire)}, ${a.id});"),
             .Header => c.line("$add(call.Headers, ${lit(a.wire)}, ${a.id});"),
@@ -385,7 +399,7 @@ priv fn cs_method(p: Plan, mut c: Code, op: PlanOp) {
                     .Json => c.line("call.Body = JsonSerializer.SerializeToUtf8Bytes<${cs_type(p, a.ty)}>(${a.id}, Core.Json);"),
                     .Form => {
                         c.line("var form = new List<KeyValuePair<string, string>>();")
-                        if a.ty is .Ref { name } { for f in p.form_args(a.ty) { c.line("${if f.ty is .List { .. } { "Core.AddAll" } else { "Core.Add" }}(form, ${lit(f.wire)}, ${a.id}.${if f.id == p.type_id(name) { "${f.id}Value" } else { f.id.clone() }});") } }
+                        if a.ty is .Ref { name } { for f in p.form_args(a.ty) { c.line("${if f.sends is .Repeated { "Core.AddAll" } else { "Core.Add" }}(form, ${lit(f.wire)}, ${a.id}.${if f.id == p.type_id(name) { "${f.id}Value" } else { f.id.clone() }});") } }
                         c.line("call.Body = Encoding.UTF8.GetBytes(Core.Pairs(form));")
                     },
                     .Bytes | .None => c.line("call.Body = ${a.id};"),

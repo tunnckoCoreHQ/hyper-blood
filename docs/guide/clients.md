@@ -45,6 +45,8 @@ Operations with `hidden: true` stay out of every client, with the types that onl
 
 A client does not follow a redirect, so your credentials never reach another host. A path parameter that is empty, `.` or `..` is refused before anything is sent, because a URL drops those and would reach another operation.
 
+A list in a query or a form has its name again for each item. A list in a header is one line with commas, so an item that is empty or has a comma is refused as well. An empty list sends nothing.
+
 ## TypeScript
 
 ```ts

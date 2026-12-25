@@ -177,6 +177,17 @@ priv const EX_RUNTIME: str = r##"
     # The rest of a path, which keeps its slashes.
     def rest(value), do: value |> String.split("/") |> Enum.map_join("/", &segment/1)
 
+    # A header has its list in one line.
+    def joined(name, list) do
+      items = for item <- list || [], item != nil, do: text(item)
+
+      if Enum.any?(items, &(String.trim(&1) == "" or String.contains?(&1, ","))) do
+        raise ArgumentError, "an item of the header #{name} is empty or has a comma, which separates the items"
+      end
+
+      if items != [], do: Enum.join(items, ",")
+    end
+
     # Leaves out the names whose value is not set.
     def drop(fields, optional), do: Map.reject(fields, fn {name, value} -> value == nil and name in optional end)
 
@@ -315,6 +326,12 @@ priv fn ex_declare(p: Plan, mut c: Code, t: PlanType) {
     }
 }
 
+/// An argument with its name on the wire.
+priv fn ex_pair(p: Plan, a: PlanArg) -> str {
+    let value = if a.optional { ex_turn(p, .Maybe { inner: Box.new(a.ty.clone()) }, "opts[:${a.id}]", "write") } else { ex_turn(p, a.ty, a.id, "write") }
+    "{${ex_lit(a.wire)}, ${if a.sends is .Joined { "Core.joined(${ex_lit(a.wire)}, $value)" } else { value }}}"
+}
+
 priv fn ex_method(p: Plan, mut c: Code, op: PlanOp) {
     let may = optional(op.args)
     ex_method_doc(p, mut c, op)
@@ -341,7 +358,7 @@ priv fn ex_method(p: Plan, mut c: Code, op: PlanOp) {
     }
     let call: Vec<str> = []
     for (key, place) in [("query", Place.Query), ("headers", Place.Header), ("cookies", Place.Cookie)] {
-        let pairs = ["{${ex_lit(a.wire)}, ${if a.optional { ex_turn(p, .Maybe { inner: Box.new(a.ty.clone()) }, "opts[:${a.id}]", "write") } else { ex_turn(p, a.ty, a.id, "write") }}}" for a in op.args if a.place == place]
+        let pairs = [ex_pair(p, a) for a in op.args if a.place == place]
         if pairs.len() > 0 { call.push("$key: [${std.text.join(pairs, ", ")}]") }
     }
     if op.args.find({ a => a.place is .Body }) is .Some(body) {

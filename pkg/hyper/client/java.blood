@@ -162,6 +162,17 @@ priv const JAVA_RUNTIME: str = r#"
         }
     }
 
+    /** A header has its list in one line. */
+    private static void addJoined(List<String[]> to, String name, List<?> values) {
+        var items = values == null ? List.<String>of() : values.stream().filter(item -> item != null).map(item -> text(item)).toList();
+        if (items.stream().anyMatch(item -> item.isBlank() || item.contains(","))) {
+            throw new IllegalArgumentException("an item of the header " + name + " is empty or has a comma, which separates the items");
+        }
+        if (!items.isEmpty()) {
+            to.add(new String[] {name, String.join(",", items)});
+        }
+    }
+
     private static String escape(String text) {
         return URLEncoder.encode(text, StandardCharsets.UTF_8).replace("+", "%20").replace("*", "%2A").replace("%7E", "~");
     }
@@ -438,9 +449,10 @@ priv fn java_method(p: Plan, mut c: Code, op: PlanOp, main: str) {
     c.line("var call = new Call(${lit(op.method)}, ${std.text.join(path, " + ")});")
     for a in op.args {
         let at = if a.optional { "options.${a.id}" } else { a.id.clone() }
+        let add = if a.sends is .Joined { "$main.addJoined" } else { "$main.add" }
         match a.place {
             .Query => c.line("$main.add(call.query, ${lit(a.wire)}, $at);"),
-            .Header => c.line("$main.add(call.headers, ${lit(a.wire)}, $at);"),
+            .Header => c.line("$add(call.headers, ${lit(a.wire)}, $at);"),
             .Cookie => c.line("$main.add(call.cookies, ${lit(a.wire)}, $at);"),
             .Path => (),
             .Body => java_body(p, mut c, op, a, main),

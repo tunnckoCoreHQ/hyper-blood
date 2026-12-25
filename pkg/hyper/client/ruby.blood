@@ -133,6 +133,14 @@ priv const RUBY_RUNTIME: str = r##"
     # The rest of a path, which keeps its slashes.
     def self.rest(value) = value.split("/", -1).then { |parts| parts.empty? ? [""] : parts }.map { |part| segment(part) }.join("/")
 
+    # A header has its list in one line.
+    def self.joined(name, list)
+      items = (list || []).compact.map { |item| text(item) }
+      raise ArgumentError, "an item of the header #{name} is empty or has a comma, which separates the items" if items.any? { |item| item.strip.empty? || item.include?(",") }
+
+      items.join(",") unless items.empty?
+    end
+
     # Leaves out the names whose value is not set.
     def self.drop(fields, *optional) = fields.reject { |name, value| value.nil? && optional.include?(name) }
   end
@@ -258,7 +266,7 @@ priv fn ruby_declare(p: Plan, mut c: Code, t: PlanType) {
 }
 
 priv fn ruby_pairs(op: PlanOp, place: Place) -> str {
-    std.text.join(["[${ruby_lit(a.wire)}, ${a.id}]" for a in op.args if a.place == place], ", ")
+    std.text.join(["[${ruby_lit(a.wire)}, ${if a.sends is .Joined { "Core.joined(${ruby_lit(a.wire)}, ${a.id})" } else { a.id.clone() }}]" for a in op.args if a.place == place], ", ")
 }
 
 priv fn ruby_method(p: Plan, mut c: Code, op: PlanOp) {

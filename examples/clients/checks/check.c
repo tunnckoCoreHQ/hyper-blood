@@ -55,6 +55,29 @@ int main(void) {
     CHECK(shop_items_list(api, a, "acme", &some, &texts, &e) == SHOP_ERROR_VALIDATION_FAILED && e.status == 400 && e.issue_count == 1);
     SAME(e.issues[0].path, "query.limit");
 
+    CHECK(shop_items_labels(api, a, NULL, &texts, &e) == SHOP_OK && texts.len == 3);
+    for (size_t i = 0; i < 3; i++) SAME(texts.items[i], "");
+    const char *label[] = {"a", "b&c", "d=e"}, *query[] = {"x,y", "y", "z"};
+    uint32_t rank[] = {1, 2, 3};
+    shop_string_array label_list = {label, 1}, query_list = {query, 1};
+    shop_u32_array rank_list = {rank, 1};
+    shop_items_labels_options lists = {.labels = &label_list, .ranks = &rank_list, .tags = &query_list};
+    CHECK(shop_items_labels(api, a, &lists, &texts, &e) == SHOP_OK);
+    SAME(texts.items[0], "a");
+    SAME(texts.items[1], "1");
+    SAME(texts.items[2], "x,y");
+    label_list.len = rank_list.len = query_list.len = 3;
+    query[0] = "x";
+    CHECK(shop_items_labels(api, a, &lists, &texts, &e) == SHOP_OK);
+    SAME(texts.items[0], "a|b&c|d=e");
+    SAME(texts.items[1], "1|2|3");
+    SAME(texts.items[2], "x|y|z");
+    const char *wrong[] = {"a,b", "", " "};
+    for (size_t i = 0; i < 3; i++) {
+        label[2] = wrong[i];
+        CHECK(shop_items_labels(api, a, &lists, &texts, &e) == SHOP_ERROR_ARGUMENT);
+    }
+
     shop_search found;
     CHECK(shop_items_search(api, a, "é+ä&=", NULL, &found, &e) == SHOP_OK && *found.limit == 20 && !found.after && found.sizes->len == 0);
     SAME(found.q, "é+ä&=");

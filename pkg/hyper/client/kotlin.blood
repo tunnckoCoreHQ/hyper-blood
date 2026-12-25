@@ -88,6 +88,13 @@ private inline fun <reified T> MutableList<Pair<String, String>>.putAll(name: St
     values?.forEach { put(name, it) }
 }
 
+/** A header has its list in one line. */
+private inline fun <reified T> MutableList<Pair<String, String>>.putJoined(name: String, values: List<T>?) {
+    val items = values.orEmpty().mapNotNull { text(it) }
+    require(items.none { it.isBlank() || ',' in it }) { "an item of the header $name is empty or has a comma, which separates the items" }
+    if (items.isNotEmpty()) add(name to items.joinToString(","))
+}
+
 private fun escape(text: String): String = URLEncoder.encode(text, Charsets.UTF_8).replace("+", "%20").replace("*", "%2A").replace("%7E", "~")
 
 private fun pairs(list: List<Pair<String, String>>): String = list.joinToString("&") { (name, value) -> "${escape(name)}=${escape(value)}" }
@@ -272,7 +279,7 @@ priv fn kt_method(p: Plan, mut c: Code, op: PlanOp) {
     }
     c.line("val call = Call(${lit(op.method)}, ${std.text.join(path, " + ")})")
     for a in op.args {
-        let put = if a.ty is .List { .. } { "putAll" } else { "put" }
+        let put = match a.sends { .Once => "put", .Repeated => "putAll", .Joined => "putJoined" }
         match a.place {
             .Query => c.line("call.query.$put(${dollar_lit(a.wire)}, ${a.id})"),
             .Header => c.line("call.headers.$put(${dollar_lit(a.wire)}, ${a.id})"),
@@ -296,7 +303,7 @@ priv fn kt_body(p: Plan, mut c: Code, op: PlanOp, a: PlanArg) {
         .Json => c.line("call.body = json.encodeToString(${a.id}).toByteArray()"),
         .Form => {
             c.line("val form = mutableListOf<Pair<String, String>>()")
-            for f in p.form_args(a.ty) { c.line("form.${if f.ty is .List { .. } { "putAll" } else { "put" }}(${dollar_lit(f.wire)}, ${a.id}.${f.id})") }
+            for f in p.form_args(a.ty) { c.line("form.${if f.sends is .Repeated { "putAll" } else { "put" }}(${dollar_lit(f.wire)}, ${a.id}.${f.id})") }
             c.line("call.body = pairs(form).toByteArray()")
         },
         .Bytes | .None => c.line("call.body = ${a.id}"),

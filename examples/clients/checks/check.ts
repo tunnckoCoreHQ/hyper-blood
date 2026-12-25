@@ -37,6 +37,13 @@ same(
 const invalid = await fails(ValidationFailedError, shop.items.list({ tenant: "acme", limit: 500 }))
 same([invalid.status, invalid.issues[0]?.path], [400, "query.limit"])
 
+same(await shop.items.labels(), ["", "", ""])
+same(await shop.items.labels({ labels: ["a b"], ranks: [7], tags: ["x,y"] }), ["a b", "7", "x,y"])
+same(await shop.items.labels({ labels: ["a", "b&c", "d=e"], ranks: [1, 2, 3], tags: ["x", "y", "z"] }), ["a|b&c|d=e", "1|2|3", "x|y|z"])
+for (const item of ["a,b", "", " "]) {
+  same(await shop.items.labels({ labels: ["ok", item] }).then(() => "sent", (error: unknown) => error instanceof TypeError), true)
+}
+
 same(await shop.items.search({ q: "é+ä&=" }), { q: "é+ä&=", limit: 20, sizes: [] })
 const search = { q: "5", limit: 7, after: max, exact: true, sizes: ["small", "extra-large"] as const }
 same(await shop.items.search({ ...search, sizes: [...search.sizes] }), search)

@@ -38,6 +38,17 @@ fn main() -> Result<(), Error> {
     let invalid = fails(Code::ValidationFailed, api.items().list("acme", &ItemsListOptions { limit: Some(500), ..Default::default() }));
     assert_eq!((invalid.status, invalid.issues[0].path.as_str()), (400, "query.limit"));
 
+    assert_eq!(api.items().labels(&Default::default())?, ["", "", ""]);
+    let one = ItemsLabelsOptions { labels: Some(vec!["a b".into()]), ranks: Some(vec![7]), tags: Some(vec!["x,y".into()]) };
+    assert_eq!(api.items().labels(&one)?, ["a b", "7", "x,y"]);
+    let words = |all: [&str; 3]| Some(all.map(String::from).to_vec());
+    let three = ItemsLabelsOptions { labels: words(["a", "b&c", "d=e"]), ranks: Some(vec![1, 2, 3]), tags: words(["x", "y", "z"]) };
+    assert_eq!(api.items().labels(&three)?, ["a|b&c|d=e", "1|2|3", "x|y|z"]);
+    for item in ["a,b", "", " "] {
+        let options = ItemsLabelsOptions { labels: Some(vec!["ok".into(), item.into()]), ..Default::default() };
+        assert!(matches!(api.items().labels(&options), Err(Error::Argument(_))));
+    }
+
     let plain = Search { q: "é+ä&=".into(), limit: Some(20), after: None, exact: None, sizes: Some(vec![]) };
     assert_eq!(api.items().search("é+ä&=", &Default::default())?, plain);
     let sizes = Some(vec![Size::Small, Size::ExtraLarge]);

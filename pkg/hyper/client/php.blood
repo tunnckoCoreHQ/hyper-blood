@@ -345,6 +345,27 @@ final readonly class Core
         return implode('/', array_map(self::segment(...), explode('/', $value)));
     }
 
+    /**
+     * A header has its list in one line.
+     *
+     * @param list<mixed>|null $items
+     */
+    public static function joined(string $name, ?array $items): ?string
+    {
+        $out = [];
+        foreach ($items ?? [] as $item) {
+            if ($item === null) {
+                continue;
+            }
+            $text = self::text($item);
+            if (trim($text) === '' || str_contains($text, ',')) {
+                throw new \InvalidArgumentException("an item of the header $name is empty or has a comma, which separates the items");
+            }
+            $out[] = $text;
+        }
+        return $out === [] ? null : implode(',', $out);
+    }
+
     /** The transport over curl. It follows no redirect, so the credentials never reach another host. */
     public static function curl(Request $request): Response
     {
@@ -543,7 +564,8 @@ priv fn php_pairs(p: Plan, op: PlanOp, place: Place) -> str {
         if a.place != place { continue }
         let at = "$$${a.id}"
         let write = php_write(p, a.ty, at)
-        out.push("[${php_lit(a.wire)}, ${if a.optional && write != at { "$at === null ? null : $write" } else { write }}]")
+        let value = if a.optional && write != at { "$at === null ? null : $write" } else { write }
+        out.push("[${php_lit(a.wire)}, ${if a.sends is .Joined { "Core::joined(${php_lit(a.wire)}, $value)" } else { value }}]")
     }
     std.text.join(out, ", ")
 }

@@ -174,6 +174,26 @@ fn add<T: Serialize + ?Sized>(to: &mut Vec<(&'static str, String)>, name: &'stat
     Ok(())
 }
 
+/// Adds a list of a header in one line.
+#[allow(dead_code)]
+fn join<'a, T: Serialize + 'a>(to: &mut Vec<(&'static str, String)>, name: &'static str, items: impl IntoIterator<Item = &'a T>) -> Result<(), Error> {
+    let mut line = String::new();
+    for item in items {
+        let Some(text) = text(item)? else { continue };
+        if text.trim().is_empty() || text.contains(',') {
+            return Err(Error::Argument(format!("an item of the header {name} is empty or has a comma, which separates the items")));
+        }
+        if !line.is_empty() {
+            line.push(',');
+        }
+        line.push_str(&text);
+    }
+    if !line.is_empty() {
+        to.push((name, line));
+    }
+    Ok(())
+}
+
 /// A value outside JSON: a string stays as it is.
 fn text<T: Serialize + ?Sized>(value: &T) -> Result<Option<String>, Error> {
     match serde_json::to_value(value).map_err(argument)? {
@@ -413,11 +433,11 @@ priv fn rust_method(p: Plan, mut c: Code, op: PlanOp) {
         }
     }
     for a in op.args {
-        let list: bool = a.ty is .List { .. }
+        let list: bool = a.sends is .Repeated
         let at = rust_from(p, a)
         match a.place {
             .Query => rust_add(mut c, "call.query", a.wire, at, list),
-            .Header => rust_add(mut c, "call.headers", a.wire, at, list),
+            .Header => if a.sends is .Joined { c.line("join(&mut call.headers, ${lit(a.wire)}, $at)?;") } else { rust_add(mut c, "call.headers", a.wire, at, false) },
             .Cookie => rust_add(mut c, "call.cookies", a.wire, at, list),
             .Path => (),
             .Body => rust_body(p, mut c, op, a),
@@ -455,7 +475,7 @@ priv fn rust_body(p: Plan, mut c: Code, op: PlanOp, a: PlanArg) {
         .Form => {
             c.line("let mut form = Vec::new();")
             for f in p.form_args(a.ty) {
-                let many: bool = f.ty is .List { .. }
+                let many: bool = f.sends is .Repeated
                 rust_add(mut c, "form", f.wire, if many && f.optional { "${a.id}.${f.id}.iter().flatten()" } else { "&${a.id}.${f.id}" }, many)
             }
             c.line("call.body = pairs(&form).into_bytes();")
@@ -469,7 +489,7 @@ priv fn rust_body(p: Plan, mut c: Code, op: PlanOp, a: PlanArg) {
 pub fn rust(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
     let p = plan(spec, options, Style {
         fields: "snake_case", args: "snake_case", methods: "snake_case", reserved: RUST_RESERVED, types_taken: RUST_TYPES,
-        args_taken: "call options item form text pairs escape argument add failure base64", failure: "", failures_apart: "Unknown",
+        args_taken: "call options item form text pairs join escape argument add failure base64", failure: "", failures_apart: "Unknown",
     })
     let c = Code {}
     c.lines("//! ", "//! ", p.head())

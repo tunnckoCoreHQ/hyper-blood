@@ -7,9 +7,9 @@ struct Note { text: str, tags: Vec<str> = [] }
 @derive(hyper.Api)
 shareable service Echo {
     @hyper.get(path: "/one/{id}/of/{kind}")
-    @hyper.headers(trace: "X-Trace")
+    @hyper.headers(trace: "X-Trace", marks: "X-Mark")
     @hyper.cookies(left, right)
-    fn one(id: str, kind: str, q: Vec<str>, trace: Option<str>, left: Option<str>, right: Option<str>) -> str
+    fn one(id: str, kind: str, q: Vec<str>, marks: Vec<str>, trace: Option<str>, left: Option<str>, right: Option<str>) -> str
     @hyper.get(path: "/file/*rest")
     fn file(rest: str) -> str
     @hyper.post(path: "/note")
@@ -19,7 +19,7 @@ shareable service Echo {
     fn form(form: Note) -> str
 }
 layer EchoLive: Echo {
-    fn one(id: str, kind: str, q: Vec<str>, trace: Option<str>, left: Option<str>, right: Option<str>) -> str { "$id|$kind|${std.text.join(q, ",")}|${trace ?? ""}|${left ?? ""}|${right ?? ""}" }
+    fn one(id: str, kind: str, q: Vec<str>, marks: Vec<str>, trace: Option<str>, left: Option<str>, right: Option<str>) -> str { "$id|$kind|${std.text.join(q, ",")}|${trace ?? ""}${std.text.join(marks, "+")}|${left ?? ""}|${right ?? ""}" }
     fn file(rest: str) -> str { rest.clone() }
     fn note(body: Option<Note>) -> str { match body { .Some(n) => n.text.clone(), .None => "nothing" } }
     fn form(form: Note) -> str { "${form.text} ${std.text.join(form.tags, ",")}" }
@@ -48,7 +48,7 @@ test "every value arrives at the operation as it was" {
             assert sent("file", [("rest", ["$odd/x"])]) == "$odd/x"
             assert sent("form", [], .Some(.Value { value: std.json.decode<std.json.Value>("{\"text\":${std.json.encode(odd)},\"tags\":[\"1\",\"&2\"]}")? })) == "$odd 1,&2"
         }
-        assert sent("one", [("id", ["1"]), ("kind", ["k"]), ("trace", ["t 1"]), ("left", ["l"]), ("right", ["r"])]) == "1|k||t 1|l|r"
+        assert sent("one", [("id", ["1"]), ("kind", ["k"]), ("trace", ["t 1"]), ("marks", ["m", "n o"]), ("left", ["l"]), ("right", ["r"])]) == "1|k||t 1m+n o|l|r"
         assert sent("note", [], note("{\"text\":\"x\"}")) == "x" && sent("note", [], note("null")) == "nothing"
     }
 }
@@ -58,5 +58,6 @@ test "what a place cannot hold is named, all of it at once" {
         for bad in ["", ".", "..", "a/b"] { assert sent("one", [("id", [bad.clone()]), ("kind", ["k"])]) == "id invalid" }
         for bad in ["", "a//b", "../a", "a/.."] { assert sent("file", [("rest", [bad.clone()])]) == "rest invalid" }
         assert sent("one", [("id", ["1"]), ("trace", ["a\r\nCookie: x"]), ("left", ["a;b"])]) == "trace invalid, left invalid, kind missing"
+        for bad in ["a,b", "", " "] { assert sent("one", [("id", ["1"]), ("kind", ["k"]), ("marks", ["ok", bad.clone()])]) == "marks invalid" }
     }
 }

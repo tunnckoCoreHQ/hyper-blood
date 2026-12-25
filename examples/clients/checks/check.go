@@ -64,6 +64,14 @@ func main() {
 	invalid := fails(shop.ErrValidationFailed, failure(api.Items.List(ctx, "acme", &shop.ItemsListOptions{Limit: shop.Ptr(uint32(500))})))
 	same([]any{invalid.Status, invalid.Issues[0].Path}, []any{400, "query.limit"})
 
+	same(ok(api.Items.Labels(ctx, nil)), []string{"", "", ""})
+	same(ok(api.Items.Labels(ctx, &shop.ItemsLabelsOptions{Labels: []string{"a b"}, Ranks: []uint32{7}, Tags: []string{"x,y"}})), []string{"a b", "7", "x,y"})
+	many := shop.ItemsLabelsOptions{Labels: []string{"a", "b&c", "d=e"}, Ranks: []uint32{1, 2, 3}, Tags: []string{"x", "y", "z"}}
+	same(ok(api.Items.Labels(ctx, &many)), []string{"a|b&c|d=e", "1|2|3", "x|y|z"})
+	for _, item := range []string{"a,b", "", " "} {
+		same(failure(api.Items.Labels(ctx, &shop.ItemsLabelsOptions{Labels: []string{"ok", item}})) != nil, true)
+	}
+
 	same(ok(api.Items.Search(ctx, "é+ä&=", nil)), shop.Search{Q: "é+ä&=", Limit: shop.Ptr(uint32(20)), Sizes: []shop.Size{}})
 	sizes := []shop.Size{shop.SizeSmall, shop.SizeExtraLarge}
 	same(ok(api.Items.Search(ctx, "5", &shop.ItemsSearchOptions{Limit: shop.Ptr(uint32(7)), After: shop.Ptr(most), Exact: shop.Ptr(true), Sizes: sizes})),

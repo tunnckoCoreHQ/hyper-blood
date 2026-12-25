@@ -183,6 +183,13 @@ function segment(value: unknown): string {
 function rest(value: unknown): string {
   return text(value).split("/").map(segment).join("/")
 }
+
+/** A header has its list in one line. */
+function joined(name: string, list: readonly unknown[] | undefined): string | undefined {
+  const items = (list ?? []).filter((item) => item !== undefined && item !== null).map(text)
+  if (items.some((item) => item.trim() === "" || item.includes(","))) throw new TypeError(`an item of the header ${name} is empty or has a comma, which separates the items`)
+  return items.length > 0 ? items.join(",") : undefined
+}
 "#
 
 priv fn ts_type(p: Plan, ty: hyper.Type) -> str {
@@ -323,7 +330,7 @@ priv fn ts_reader(p: Plan, mut c: Code, t: PlanType) {
 
 /// `a.b` as pairs for a query, the headers or the cookies.
 priv fn ts_pairs(op: PlanOp, place: Place) -> str {
-    std.text.join(["[${lit(a.wire)}, input.${a.id}]" for a in op.args if a.place == place], ", ")
+    std.text.join(["[${lit(a.wire)}, ${if a.sends is .Joined { "joined(${lit(a.wire)}, input.${a.id})" } else { "input.${a.id}" }}]" for a in op.args if a.place == place], ", ")
 }
 
 priv fn ts_method(p: Plan, mut c: Code, op: PlanOp) {

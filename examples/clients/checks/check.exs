@@ -37,6 +37,11 @@ defmodule Run do
     same({invalid.status, hd(invalid.issues).path}, {400, "query.limit"})
     refuses(fn -> ItemsApi.list(api, "acme", limits: 5) end)
 
+    same(ItemsApi.labels(api), {:ok, ["", "", ""]})
+    same(ItemsApi.labels(api, labels: ["a b"], ranks: [7], tags: ["x,y"]), {:ok, ["a b", "7", "x,y"]})
+    same(ItemsApi.labels(api, labels: ["a", "b&c", "d=e"], ranks: [1, 2, 3], tags: ["x", "y", "z"]), {:ok, ["a|b&c|d=e", "1|2|3", "x|y|z"]})
+    for item <- ["a,b", "", " "], do: refuses(fn -> ItemsApi.labels(api, labels: ["ok", item]) end)
+
     same(ItemsApi.search(api, "é+ä&="), {:ok, %Search{q: "é+ä&=", limit: 20, sizes: []}})
     search = [limit: 7, after_: most, exact: true, sizes: [:small, :extra_large]]
     same(ItemsApi.search(api, "5", search), {:ok, struct!(%Search{q: "5"}, search)})

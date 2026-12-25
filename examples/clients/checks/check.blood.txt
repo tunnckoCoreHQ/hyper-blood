@@ -37,6 +37,11 @@ fn run(base: str) needs { http.Client } fails { shop.Error } {
     let invalid = failed(try api.items_list("acme", shop.ItemsListOptions { limit: .Some(500) }))
     assert invalid.status == 400 && invalid.issues[0].path == "query.limit"
 
+    assert api.items_labels()? == ["", "", ""]
+    assert api.items_labels(shop.ItemsLabelsOptions { labels: .Some(["a b"]), ranks: .Some([7]), tags: .Some(["x,y"]) })? == ["a b", "7", "x,y"]
+    assert api.items_labels(shop.ItemsLabelsOptions { labels: .Some(["a", "b&c", "d=e"]), ranks: .Some([1, 2, 3]), tags: .Some(["x", "y", "z"]) })? == ["a|b&c|d=e", "1|2|3", "x|y|z"]
+    for item in ["a,b", "", " "] { assert failed(try api.items_labels(shop.ItemsLabelsOptions { labels: .Some(["ok", item.clone()]) })).code == "refused" }
+
     assert api.items_search("é+ä&=")? == shop.Search { q: "é+ä&=", limit: .Some(20), sizes: .Some([]) }
     let sizes: Vec<shop.Size> = [shop.Size.Small, shop.Size.ExtraLarge]
     let full = shop.ItemsSearchOptions { limit: .Some(7), after: .Some(most), exact: .Some(true), sizes: .Some(sizes.clone()) }
