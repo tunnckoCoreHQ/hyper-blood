@@ -401,7 +401,7 @@ priv fn rust_method(p: Plan, mut c: Code, op: PlanOp) {
     let params: Vec<str> = ["&self"]
     for a in need { params.push("${a.id}: ${rust_arg(p, a.ty)}") }
     if may.len() > 0 { params.push("options: &${op.type_id}") }
-    let result = if op.reply == "*/*" { "http::Response<Vec<u8>>" } else { rust_type(p, op.reply_ty) }
+    let result = if op.reply is .Whole { "http::Response<Vec<u8>>" } else { rust_type(p, op.reply_ty) }
     c.open("pub fn ${op.id}(${std.text.join(params, ", ")}) -> Result<$result, Error> {")
     c.line("let mut call = Call::new(${lit(op.method)});")
     for part in op.parts {
@@ -424,11 +424,11 @@ priv fn rust_method(p: Plan, mut c: Code, op: PlanOp) {
         }
     }
     c.line(match op.reply {
-        "" => "self.client.send(call).map(|_| ())",
-        "*/*" => "self.client.send(call)",
-        "text/plain" => "self.client.text(call)",
-        "application/octet-stream" => "self.client.send(call).map(http::Response::into_body)",
-        _ => "self.client.json(call)",
+        .Nothing => "self.client.send(call).map(|_| ())",
+        .Whole => "self.client.send(call)",
+        .Text => "self.client.text(call)",
+        .Bytes => "self.client.send(call).map(http::Response::into_body)",
+        .Json => "self.client.json(call)",
     })
     c.close("}")
 }
@@ -451,8 +451,8 @@ priv fn rust_method_doc(mut c: Code, op: PlanOp) {
 
 priv fn rust_body(p: Plan, mut c: Code, op: PlanOp, a: PlanArg) {
     match op.body {
-        "application/json" => c.line("call.body = serde_json::to_vec(${rust_ref(p, a)}).map_err(argument)?;"),
-        "application/x-www-form-urlencoded" => {
+        .Json => c.line("call.body = serde_json::to_vec(${rust_ref(p, a)}).map_err(argument)?;"),
+        .Form => {
             c.line("let mut form = Vec::new();")
             for f in p.form_args(a.ty) {
                 let many: bool = f.ty is .List { .. }
@@ -460,9 +460,9 @@ priv fn rust_body(p: Plan, mut c: Code, op: PlanOp, a: PlanArg) {
             }
             c.line("call.body = pairs(&form).into_bytes();")
         },
-        _ => c.line("call.body = ${a.id}.to_vec();"),
+        .Bytes | .None => c.line("call.body = ${a.id}.to_vec();"),
     }
-    c.line("call.media = Some(${lit(op.body)});")
+    c.line("call.media = Some(${lit(op.media)});")
 }
 
 /// A crate: `Cargo.toml` and `src/lib.rs`.

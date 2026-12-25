@@ -266,7 +266,7 @@ priv fn ruby_method(p: Plan, mut c: Code, op: PlanOp) {
     let docs: Vec<str> = []
     if op.deprecated { docs.push("@deprecated") }
     for a in op.args { docs.push("@param ${a.id} [${ruby_type(p, a.ty)}${if a.optional { ", nil" } else { "" }}] ${a.doc.replace("\n", " ")}".trim_end()) }
-    docs.push("@return [${if op.reply == "*/*" { "Response" } else { ruby_type(p, op.reply_ty) }}]")
+    docs.push("@return [${if op.reply is .Whole { "Response" } else { ruby_type(p, op.reply_ty) }}]")
     for f in op.failures { docs.push("@raise [${f.id}] ${f.message.replace("\n", " ")}") }
     ruby_doc(mut c, "${op.doc}\n\n${std.text.join(docs, "\n")}")
     let params = [if a.optional { "${a.id}: nil" } else { a.id.clone() } for a in op.args]
@@ -287,19 +287,19 @@ priv fn ruby_method(p: Plan, mut c: Code, op: PlanOp) {
     if op.args.find({ a => a.place is .Body }) is .Some(body) {
         let write = ruby_turn(p, body.ty, body.id, "write", 0)
         call.push(match op.body {
-            "application/json" => "body: JSON.generate($write)",
-            "application/x-www-form-urlencoded" => "body: Core.pairs($write)",
-            _ => "body: ${body.id}",
+            .Json => "body: JSON.generate($write)",
+            .Form => "body: Core.pairs($write)",
+            .Bytes | .None => "body: ${body.id}",
         })
-        call.push("media: ${ruby_lit(op.body)}")
+        call.push("media: ${ruby_lit(op.media)}")
     }
     let send = "@core.call(${std.text.join(call, ", ")})"
     match op.reply {
-        "" => { c.line(send); c.line("nil") },
-        "*/*" => c.line(send),
-        "text/plain" => c.line("$send.body.dup.force_encoding(Encoding::UTF_8)"),
-        "application/octet-stream" => c.line("$send.body.b"),
-        _ => c.line("@core.json($send) { |v| ${ruby_turn(p, op.reply_ty, "v", "read", 0)} }"),
+        .Nothing => { c.line(send); c.line("nil") },
+        .Whole => c.line(send),
+        .Text => c.line("$send.body.dup.force_encoding(Encoding::UTF_8)"),
+        .Bytes => c.line("$send.body.b"),
+        .Json => c.line("@core.json($send) { |v| ${ruby_turn(p, op.reply_ty, "v", "read", 0)} }"),
     }
     c.close("end")
 }

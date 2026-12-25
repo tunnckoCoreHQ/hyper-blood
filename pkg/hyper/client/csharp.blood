@@ -362,7 +362,7 @@ priv fn cs_method(p: Plan, mut c: Code, op: PlanOp) {
     if op.deprecated { c.line("[Obsolete(\"The API marks this operation as deprecated.\")]") }
     let params = ["${if a.optional { cs_optional(p, a.ty) } else { cs_type(p, a.ty) }} ${a.id}${if a.optional { " = null" } else { "" }}" for a in op.args]
     params.push("CancellationToken cancel = default")
-    let result = match op.reply { "" => "Task", "*/*" => "Task<HttpResponseMessage>", _ => "Task<${cs_type(p, op.reply_ty)}>" }
+    let result = match op.reply { .Nothing => "Task", .Whole => "Task<HttpResponseMessage>", .Json | .Text | .Bytes => "Task<${cs_type(p, op.reply_ty)}>" }
     c.line("public $result ${op.id}Async(${std.text.join(params, ", ")})")
     c.open("{")
     let path: Vec<str> = []
@@ -382,23 +382,23 @@ priv fn cs_method(p: Plan, mut c: Code, op: PlanOp) {
             .Path => (),
             .Body => {
                 match op.body {
-                    "application/json" => c.line("call.Body = JsonSerializer.SerializeToUtf8Bytes<${cs_type(p, a.ty)}>(${a.id}, Core.Json);"),
-                    "application/x-www-form-urlencoded" => {
+                    .Json => c.line("call.Body = JsonSerializer.SerializeToUtf8Bytes<${cs_type(p, a.ty)}>(${a.id}, Core.Json);"),
+                    .Form => {
                         c.line("var form = new List<KeyValuePair<string, string>>();")
                         if a.ty is .Ref { name } { for f in p.form_args(a.ty) { c.line("${if f.ty is .List { .. } { "Core.AddAll" } else { "Core.Add" }}(form, ${lit(f.wire)}, ${a.id}.${if f.id == p.type_id(name) { "${f.id}Value" } else { f.id.clone() }});") } }
                         c.line("call.Body = Encoding.UTF8.GetBytes(Core.Pairs(form));")
                     },
-                    _ => c.line("call.Body = ${a.id};"),
+                    .Bytes | .None => c.line("call.Body = ${a.id};"),
                 }
-                c.line("call.Media = ${lit(op.body)};")
+                c.line("call.Media = ${lit(op.media)};")
             },
         }
     }
     c.line("return core.${match op.reply {
-        "" | "application/octet-stream" => "BytesAsync",
-        "*/*" => "SendAsync",
-        "text/plain" => "TextAsync",
-        _ => "JsonAsync<${cs_type(p, op.reply_ty)}>",
+        .Nothing | .Bytes => "BytesAsync",
+        .Whole => "SendAsync",
+        .Text => "TextAsync",
+        .Json => "JsonAsync<${cs_type(p, op.reply_ty)}>",
     }}(call, cancel);")
     c.close("}")
 }

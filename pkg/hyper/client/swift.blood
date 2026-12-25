@@ -467,7 +467,7 @@ priv fn swift_method(p: Plan, mut c: Code, op: PlanOp) {
     swift_doc(mut c, std.text.join(docs, "\n\n"))
     if op.deprecated { c.line("@available(*, deprecated, message: \"The API marks this operation as deprecated.\")") }
     let params = ["${a.id}: ${swift_type(p, a.ty)}${if a.optional { "? = nil" } else { "" }}" for a in op.args]
-    let result = match op.reply { "" => "", "*/*" => " -> (Data, HTTPURLResponse)", _ => " -> ${swift_type(p, op.reply_ty)}" }
+    let result = match op.reply { .Nothing => "", .Whole => " -> (Data, HTTPURLResponse)", .Json | .Text | .Bytes => " -> ${swift_type(p, op.reply_ty)}" }
     c.open("public func ${op.id}(${std.text.join(params, ", ")}) async throws$result {")
     c.line("var call = Call(${lit(op.method)})")
     for part in op.parts {
@@ -487,26 +487,26 @@ priv fn swift_method(p: Plan, mut c: Code, op: PlanOp) {
         }
     }
     c.line(match op.reply {
-        "" => "_ = try await core.send(call)",
-        "*/*" => "return try await core.send(call)",
-        "text/plain" => "return String(decoding: try await core.send(call).0, as: UTF8.self)",
-        "application/octet-stream" => "return try await core.send(call).0",
-        _ => "return try await core.json(call)",
+        .Nothing => "_ = try await core.send(call)",
+        .Whole => "return try await core.send(call)",
+        .Text => "return String(decoding: try await core.send(call).0, as: UTF8.self)",
+        .Bytes => "return try await core.send(call).0",
+        .Json => "return try await core.json(call)",
     })
     c.close("}")
 }
 
 priv fn swift_body(p: Plan, mut c: Code, op: PlanOp, a: PlanArg) {
     match op.body {
-        "application/json" => c.line("call.body = try JSONEncoder().encode(${a.id})"),
-        "application/x-www-form-urlencoded" => {
+        .Json => c.line("call.body = try JSONEncoder().encode(${a.id})"),
+        .Form => {
             c.line("var form: [(String, String)] = []")
             for f in p.form_args(a.ty) { c.line("${if f.ty is .List { .. } { "try Core.addAll" } else { "try Core.add" }}(&form, ${swift_lit(f.wire)}, ${a.id}.${f.id})") }
             c.line("call.body = Data(Core.pairs(form).utf8)")
         },
-        _ => c.line("call.body = ${a.id}"),
+        .Bytes | .None => c.line("call.body = ${a.id}"),
     }
-    c.line("call.media = ${lit(op.body)}")
+    c.line("call.media = ${lit(op.media)}")
 }
 
 /// One file, `<Package>.swift`, for Swift 5.10 or later.

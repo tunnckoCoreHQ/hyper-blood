@@ -325,7 +325,7 @@ priv fn ex_method(p: Plan, mut c: Code, op: PlanOp) {
         types.push("[${std.text.join(["${a.id}: ${ex_type(p, a.ty)}" for a in may], ", ")}]")
         params.push("opts \\\\ []")
     }
-    let good = match op.reply { "" => ":ok", "*/*" => "{:ok, Response.t()}", _ => "{:ok, ${ex_type(p, op.reply_ty)}}" }
+    let good = match op.reply { .Nothing => ":ok", .Whole => "{:ok, Response.t()}", .Json | .Text | .Bytes => "{:ok, ${ex_type(p, op.reply_ty)}}" }
     c.line("@spec ${op.id}(${std.text.join(types, ", ")}) :: $good | {:error, Error.t()}")
     c.open("def ${op.id}(${std.text.join(params, ", ")}) do")
     if may.len() > 0 { c.line("opts = Keyword.validate!(opts, [${std.text.join([":${a.id}" for a in may], ", ")}])") }
@@ -347,18 +347,18 @@ priv fn ex_method(p: Plan, mut c: Code, op: PlanOp) {
     if op.args.find({ a => a.place is .Body }) is .Some(body) {
         let write = ex_turn(p, body.ty, body.id, "write")
         call.push(match op.body {
-            "application/json" => "body: JSON.encode!($write)",
-            "application/x-www-form-urlencoded" => "body: Core.pairs($write)",
-            _ => "body: ${body.id}",
+            .Json => "body: JSON.encode!($write)",
+            .Form => "body: Core.pairs($write)",
+            .Bytes | .None => "body: ${body.id}",
         })
-        call.push("media: ${ex_lit(op.body)}")
+        call.push("media: ${ex_lit(op.media)}")
     }
     let sent = "client, ${ex_lit(op.method)}, ${std.text.join(path, " <> ")}, [${std.text.join(call, ", ")}]"
     match op.reply {
-        "" => c.line("with {:ok, _} <- Core.call($sent), do: :ok"),
-        "*/*" => c.line("Core.call($sent)"),
-        "text/plain" | "application/octet-stream" => c.line("with {:ok, reply} <- Core.call($sent), do: {:ok, reply.body}"),
-        _ => c.line("Core.json($sent, fn x -> ${ex_turn(p, op.reply_ty, "x", "read")} end)"),
+        .Nothing => c.line("with {:ok, _} <- Core.call($sent), do: :ok"),
+        .Whole => c.line("Core.call($sent)"),
+        .Text | .Bytes => c.line("with {:ok, reply} <- Core.call($sent), do: {:ok, reply.body}"),
+        .Json => c.line("Core.json($sent, fn x -> ${ex_turn(p, op.reply_ty, "x", "read")} end)"),
     }
     c.close("end")
 }

@@ -549,7 +549,7 @@ priv fn php_pairs(p: Plan, op: PlanOp, place: Place) -> str {
 }
 
 priv fn php_method(p: Plan, mut c: Code, op: PlanOp) {
-    let result = if op.reply == "*/*" { "Response" } else { php_type(p, op.reply_ty, false) }
+    let result = if op.reply is .Whole { "Response" } else { php_type(p, op.reply_ty, false) }
     let docs: Vec<str> = []
     for a in op.args { docs.push("@param ${php_doc_type(p, a.ty)}${if a.optional { "|null" } else { "" }} $$${a.id} ${a.doc.replace("\n", " ")}".trim_end()) }
     if op.reply_ty is .List { .. } | .Dict { .. } { docs.push("@return ${php_doc_type(p, op.reply_ty)}") }
@@ -577,18 +577,18 @@ priv fn php_method(p: Plan, mut c: Code, op: PlanOp) {
     if op.args.find({ a => a.place is .Body }) is .Some(body) {
         let write = php_write(p, body.ty, "$$${body.id}")
         call.push(match op.body {
-            "application/json" => "body: Json::write($write)",
-            "application/x-www-form-urlencoded" => "body: Core::form($write)",
-            _ => "body: $$${body.id}",
+            .Json => "body: Json::write($write)",
+            .Form => "body: Core::form($write)",
+            .Bytes | .None => "body: $$${body.id}",
         })
-        call.push("media: ${php_lit(op.body)}")
+        call.push("media: ${php_lit(op.media)}")
     }
     let send = "$$this->core->send(${std.text.join(call, ", ")})"
     match op.reply {
-        "" => c.line("$send;"),
-        "*/*" => c.line("return $send;"),
-        "text/plain" | "application/octet-stream" => c.line("return $send->body;"),
-        _ => c.line("return $$this->core->json($send, static fn (mixed $$v): ${php_type(p, op.reply_ty, false)} => ${php_read(p, op.reply_ty, "$$v")});"),
+        .Nothing => c.line("$send;"),
+        .Whole => c.line("return $send;"),
+        .Text | .Bytes => c.line("return $send->body;"),
+        .Json => c.line("return $$this->core->json($send, static fn (mixed $$v): ${php_type(p, op.reply_ty, false)} => ${php_read(p, op.reply_ty, "$$v")});"),
     }
     c.close("}")
 }

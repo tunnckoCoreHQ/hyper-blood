@@ -407,7 +407,7 @@ priv fn py_pairs(p: Plan, op: PlanOp, place: Place) -> str {
 }
 
 priv fn py_method(p: Plan, mut c: Code, op: PlanOp, b: str) {
-    let result = if op.reply == "*/*" { "Response" } else { py_type(p, op.reply_ty, b) }
+    let result = if op.reply is .Whole { "Response" } else { py_type(p, op.reply_ty, b) }
     c.line("")
     if op.deprecated { c.line("# Deprecated.") }
     if op.args.len() == 0 { c.open("def ${op.id}(self) -> $result:") } else {
@@ -443,19 +443,19 @@ priv fn py_method(p: Plan, mut c: Code, op: PlanOp, b: str) {
     if op.args.find({ a => a.place is .Body }) is .Some(body) {
         let written = py_turn(p, body.ty, body.id, "write", 0)
         call.push(match op.body {
-            "application/json" => "body=_dump($written).encode()",
-            "application/x-www-form-urlencoded" => "body=_form($written)",
-            _ => "body=${body.id}",
+            .Json => "body=_dump($written).encode()",
+            .Form => "body=_form($written)",
+            .Bytes | .None => "body=${body.id}",
         })
-        call.push("media=${lit(op.body)}")
+        call.push("media=${lit(op.media)}")
     }
     let send = "self._core.send(${std.text.join(call, ", ")})"
     match op.reply {
-        "" => c.line(send),
-        "*/*" => c.line("return $send"),
-        "text/plain" => c.line("return $send.body.decode()"),
-        "application/octet-stream" => c.line("return $send.body"),
-        _ => {
+        .Nothing => c.line(send),
+        .Whole => c.line("return $send"),
+        .Text => c.line("return $send.body.decode()"),
+        .Bytes => c.line("return $send.body"),
+        .Json => {
             c.line("reply = $send")
             c.line("result: $result = self._core.json(reply, lambda v: ${py_turn(p, op.reply_ty, "v", "read", 0)})")
             c.line("return result")

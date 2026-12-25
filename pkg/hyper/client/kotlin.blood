@@ -261,7 +261,7 @@ priv fn kt_method(p: Plan, mut c: Code, op: PlanOp) {
     c.doc(if docs.len() == 0 { op.doc.clone() } else { "${op.doc}\n\n${std.text.join(docs, "\n")}" })
     if op.deprecated { c.line("@Deprecated(\"The API marks this operation as deprecated.\")") }
     let params = ["${a.id}: ${kt_type(p, a.ty)}${if a.optional { "? = null" } else { "" }}" for a in op.args]
-    let result = if op.reply == "*/*" { "Response" } else { kt_type(p, op.reply_ty) }
+    let result = if op.reply is .Whole { "Response" } else { kt_type(p, op.reply_ty) }
     c.open("public fun ${op.id}(${std.text.join(params, ", ")})${if result == "Unit" { "" } else { ": $result" }} {")
     let path: Vec<str> = []
     for part in op.parts {
@@ -282,26 +282,26 @@ priv fn kt_method(p: Plan, mut c: Code, op: PlanOp) {
         }
     }
     c.line(match op.reply {
-        "" => "core.send(call)",
-        "*/*" => "return core.send(call)",
-        "text/plain" => "return core.send(call).body.decodeToString()",
-        "application/octet-stream" => "return core.send(call).body",
-        _ => "return core.read(call)",
+        .Nothing => "core.send(call)",
+        .Whole => "return core.send(call)",
+        .Text => "return core.send(call).body.decodeToString()",
+        .Bytes => "return core.send(call).body",
+        .Json => "return core.read(call)",
     })
     c.close("}")
 }
 
 priv fn kt_body(p: Plan, mut c: Code, op: PlanOp, a: PlanArg) {
     match op.body {
-        "application/json" => c.line("call.body = json.encodeToString(${a.id}).toByteArray()"),
-        "application/x-www-form-urlencoded" => {
+        .Json => c.line("call.body = json.encodeToString(${a.id}).toByteArray()"),
+        .Form => {
             c.line("val form = mutableListOf<Pair<String, String>>()")
             for f in p.form_args(a.ty) { c.line("form.${if f.ty is .List { .. } { "putAll" } else { "put" }}(${dollar_lit(f.wire)}, ${a.id}.${f.id})") }
             c.line("call.body = pairs(form).toByteArray()")
         },
-        _ => c.line("call.body = ${a.id}"),
+        .Bytes | .None => c.line("call.body = ${a.id}"),
     }
-    c.line("call.media = ${lit(op.body)}")
+    c.line("call.media = ${lit(op.media)}")
 }
 
 /// One file, `<Package>.kt`.

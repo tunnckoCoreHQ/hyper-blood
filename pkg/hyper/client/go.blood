@@ -501,9 +501,9 @@ priv fn go_method(p: Plan, mut c: Code, g: PlanGroup, op: PlanOp) {
     for a in need { params.push("${a.id} ${go_type(p, a.ty)}") }
     if may.len() > 0 { params.push("options *${op.type_id}") }
     let result = match op.reply {
-        "" => "error",
-        "*/*" => "(*http.Response, error)",
-        _ => "(${if op.reply_ty is .Maybe { inner } { go_optional(p, std.Box.get(inner)) } else { go_type(p, op.reply_ty) }}, error)",
+        .Nothing => "error",
+        .Whole => "(*http.Response, error)",
+        .Json | .Text | .Bytes => "(${if op.reply_ty is .Maybe { inner } { go_optional(p, std.Box.get(inner)) } else { go_type(p, op.reply_ty) }}, error)",
     }
     c.open("func (a *${g.type_id}) ${op.id}(${std.text.join(params, ", ")}) $result {")
     c.line("in := newCall(${lit(op.method)})")
@@ -535,11 +535,11 @@ priv fn go_method(p: Plan, mut c: Code, g: PlanGroup, op: PlanOp) {
         c.close("}")
     }
     match op.reply {
-        "" => { c.line("_, _, err := a.client.bytes(ctx, in)"); c.line("return err") },
-        "*/*" => c.line("return a.client.do(ctx, in)"),
-        "text/plain" => { c.line("body, _, err := a.client.bytes(ctx, in)"); c.line("return string(body), err") },
-        "application/octet-stream" => { c.line("body, _, err := a.client.bytes(ctx, in)"); c.line("return body, err") },
-        _ => c.line("return read[${if op.reply_ty is .Maybe { inner } { go_optional(p, std.Box.get(inner)) } else { go_type(p, op.reply_ty) }}](ctx, a.client, in)"),
+        .Nothing => { c.line("_, _, err := a.client.bytes(ctx, in)"); c.line("return err") },
+        .Whole => c.line("return a.client.do(ctx, in)"),
+        .Text => { c.line("body, _, err := a.client.bytes(ctx, in)"); c.line("return string(body), err") },
+        .Bytes => { c.line("body, _, err := a.client.bytes(ctx, in)"); c.line("return body, err") },
+        .Json => c.line("return read[${if op.reply_ty is .Maybe { inner } { go_optional(p, std.Box.get(inner)) } else { go_type(p, op.reply_ty) }}](ctx, a.client, in)"),
     }
     c.close("}")
 }
@@ -556,13 +556,13 @@ priv fn go_method_doc(mut c: Code, op: PlanOp) {
 
 priv fn go_body(p: Plan, mut c: Code, op: PlanOp, a: PlanArg) {
     match op.body {
-        "application/json" => { go_fill(p, mut c, a.id, a.ty); c.line("in.json(${a.id})") },
-        "application/x-www-form-urlencoded" => {
+        .Json => { go_fill(p, mut c, a.id, a.ty); c.line("in.json(${a.id})") },
+        .Form => {
             c.line("form := url.Values{}")
             for f in p.form_args(a.ty) { go_add(mut c, "in.addTo(form", f, "${a.id}.${f.id}") }
-            c.line("in.body, in.media = []byte(form.Encode()), ${lit(op.body)}")
+            c.line("in.body, in.media = []byte(form.Encode()), ${lit(op.media)}")
         },
-        _ => c.line("in.body, in.media = ${a.id}, ${lit(op.body)}"),
+        .Bytes | .None => c.line("in.body, in.media = ${a.id}, ${lit(op.media)}"),
     }
 }
 
