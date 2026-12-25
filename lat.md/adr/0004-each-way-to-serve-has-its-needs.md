@@ -6,8 +6,8 @@ An app starts with `hyper.serve`, `hyper.run`, `hyper.run_live`, `hyper.run_sock
 
 Each function names in `needs` what the app must provide for it, and nothing else. So the compiler says what is missing, and an app without events never hears of a hub.
 
-- `serve` needs no task pool. It is the first line that a new user writes, and it has no options.
-- `run` adds the pool, the options and a clean stop.
+- `serve` needs no task pool. It is the first line that a new user writes, and it has no options. It stops as cleanly as the others.
+- `run` adds the pool and the options.
 - `run_live` adds the hub for events and the `hyper.Source` of bodies. `run_sockets` adds the WebSockets to that.
 - `hyper.cli.run` is the whole command line of a program, and its `serve` runs under the supervisor.
 - `supervise` cannot be an option of `run`. The parent must not build the layers of the app, and `run` is called inside them. [[0003-a-child-serves]] has the reason.

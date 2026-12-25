@@ -150,6 +150,8 @@ pub fn fetch_calendar(token: str) -> str { token.clone() }
 
 pub fn fetch_rate(currency: str) -> f64 fails { BankDown } { fail .BankDown }
 
+pub fn tick() {}
+
 pub fn read_rows() -> Vec<str> { [] }
 
 fn empty_request() -> hyper.Ctx fails { std.NotFound } {

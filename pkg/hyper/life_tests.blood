@@ -1,0 +1,79 @@
+namespace hyper
+
+@derive(Api)
+shareable service Brief {
+    @hyper.get(path: "/brief")
+    fn brief() -> str
+}
+layer BriefLive: Brief { fn brief() -> str { "" } }
+
+/// Two more seconds after a signal, and a note of each time that the app was asked.
+layer Lingers(seconds: u64): App needs { App } {
+    let asked: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+    fn stopping() -> u64 { std.sync.Shared.with_mutex(asked, { mut n => n += 1; if n == 1 { seconds * 1000 } else { 1_000_000 } }) }
+    ..
+}
+
+/// Whether the server stops now.
+fn over(life: Life) -> bool needs { App, std.sys.Clock, std.sys.Poll, std.sys.Signals } { provide { LifeTicker(life) } { http.Ticker.on_tick(0) is .Stop } }
+
+test "a server stops at the signal, and one whose app wants more time stops after it" {
+    provide { std.sys.Clock.Test, std.sys.Signals.Test, std.sys.Poll.Live, BriefLive, Brief.App } {
+        std.sys.Clock.TestControl.advance(std.time.seconds(100))
+        let life = lf_begin(Serve {})?
+        let before = over(life)
+        std.sys.Signals.Test.inject(.Term)
+        let (at_once, after) = (over(life), over(life))
+        lf_end(move life)
+        assert !before && at_once && after
+
+        provide { Lingers(2) } {
+            let life = lf_begin(Serve {})?
+            std.sys.Signals.Test.inject(.Term)
+            let first = over(life)
+            std.sys.Clock.TestControl.advance(std.time.millis(1900))
+            let soon = over(life)
+            std.sys.Clock.TestControl.advance(std.time.millis(200))
+            let then = over(life)
+            lf_end(move life)
+            assert !first && !soon && then
+        }
+        provide { Lingers(2) } {
+            let life = lf_begin(Serve {})?
+            std.sys.Signals.Test.inject(.Term)
+            let first = over(life)
+            // Somebody presses Ctrl-C again.
+            std.sys.Signals.Test.inject(.Int)
+            let second = over(life)
+            lf_end(move life)
+            assert !first && second
+        }
+    }
+}
+
+test "a signal is held for as long as the body runs, also around a server and around another body" {
+    provide { std.sys.Clock.Test, std.sys.Signals.Test, std.sys.Poll.Live, BriefLive, Brief.App } {
+        let inside = stoppable() {
+            stoppable() {
+                let life = lf_begin(Serve {}) ?? { return (false, false) }
+                std.sys.Signals.Test.inject(.Term)
+                let stops = over(life)
+                lf_end(move life)
+                (std.sys.Signals.Test.is_watching(.Term), stops)
+            }?
+        }?
+        assert inside == (true, true) && !std.sys.Signals.Test.is_watching(.Term)
+    }
+}
+
+test "the readiness probe says that the app leaves, before the server closes" {
+    provide { std.sys.Clock.Test, std.sys.Signals.Test, std.sys.Poll.Live, std.Log.Null, BriefLive, Brief.App, hyper.health.NoChecks, hyper.health.Drain.Live, hyper.health.Plugin(hyper.health.Config { leave_ms: 5000 }) } {
+        let life = lf_begin(Serve {})?
+        let ready = hyper.testing.get("/readyz").send().status()
+        std.sys.Signals.Test.inject(.Term)
+        let stops = over(life)
+        let leaving = hyper.testing.get("/readyz").send().status()
+        lf_end(move life)
+        assert ready == 200 && !stops && leaving == 503
+    }
+}

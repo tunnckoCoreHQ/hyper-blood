@@ -262,11 +262,6 @@ pub fn hyper.internal.sp_orphan() -> bool needs { std.sys.Poll } {
     (std.sys.Poll.wait(mut queue, mut news, .Some(0)) ?? 0) > 0
 }
 
-/// Ends a server whose parent is gone.
-priv layer SpLeash(child: Child): http.Ticker needs { std.sys.Poll } {
-    fn on_tick(_now_ms: u64) -> http.TickAction { if child.count > 0 && hyper.internal.sp_orphan() { .Stop } else { .Continue } }
-}
-
 /// Why this server cannot be one of several: a plugin keeps something in the memory of its process.
 priv fn sp_apart(s: Spec, child: Child) -> Option<str> {
     if child.count < 2 || s.own_memory.is_empty() { return .None }

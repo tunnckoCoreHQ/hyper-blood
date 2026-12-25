@@ -66,9 +66,24 @@ kill "$parent"
 wait "$parent"
 
 port=$((port + 1))
-timeout 10 "$app" supervise "$port" 1 missing.pem 2> "$out/log"
+timeout 10 "$app" supervise "$port" 1 missing.pem missing.key 2> "$out/log"
 is "a certificate that is missing ends the start" $? 1
 is "a start that failed is not repeated" "$(grep -c 'starts again' "$out/log")" 0
 is "a start that failed leaves no child" "$(gone)" 0
+
+for way in serve run alone; do
+  port=$((port + 1))
+  "$app" beside "$port" "$way" 2> "$out/log" &
+  parent=$!
+  comes_up
+  get '/slow?ms=1000' > "$out/slow" &
+  slow=$!
+  sleep 0.3
+  kill -TERM "$parent"
+  wait "$slow"
+  is "a stop finishes the open request of '$way' with a task beside it" "$(cat "$out/slow")" 200
+  wait "$parent"
+  is "a stop of '$way' ends with 0" $? 0
+done
 
 exit $failed
