@@ -44,6 +44,8 @@ The client asks [[pkg/hyper/oauth/client/link.blood]] for the metadata, a checke
 
 `Login` provides the link for each request over the state that it holds. A bundle could hold the state in a layer of its own, but a bundle of Blood takes no arguments.
 
+[[pkg/hyper/oauth/issuer.blood]] knows an issuer by its address, for the client and for an API. It finds the keys through the metadata, because each provider has them at another path.
+
 ## The API that takes tokens
 
 The plugin [[pkg/hyper/oauth/resource/resource.blood]] does not use `hyper.jwt`, because it must accept opaque tokens too and name the metadata of RFC 9728 in its challenge.

@@ -3,7 +3,7 @@
 ///
 ///     provide {
 ///         http.Client.Host, Books.App,
-///         hyper.jose.Keys.Remote(.{ url: "https://id.example/jwks" }),
+///         hyper.oauth.IssuerKeys(.{ issuer: "https://id.example" }),
 ///         hyper.oauth.resource.Tokens.Jwt("https://id.example", "https://api.example"),
 ///         hyper.oauth.resource.Guard(.{ resource: "https://api.example", authorization_servers: ["https://id.example"] }),
 ///     } { hyper.serve(8080)? }

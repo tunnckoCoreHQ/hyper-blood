@@ -4,7 +4,7 @@
 ///
 /// With `OIDC_DPOP_JWK`, a private JWK, the access tokens belong to that key.
 /// Register `http://localhost:8080/auth/id/callback` as the redirect address. `OIDC_ALG` is the algorithm
-/// of the ID tokens, else `RS256`, and `OIDC_JWKS` the address of the keys, else `<issuer>/jwks`.
+/// of the ID tokens, else `RS256`.
 ///
 /// `examples/oauth/run.sh` starts it together with the provider in `examples/id`.
 namespace oauth
@@ -58,11 +58,10 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict, hyper.store.Unavailab
         let local = issuer.starts_with("http://localhost")
         let outside = http.ClientReactorConfig.default().with_allow_http(local).with_allow_private_ips(local)
         let api = hyper.oauth.resource.Config { resource: HOME.clone(), authorization_servers: [issuer.clone()], scopes: ["notes:read"] }
-        let keys = std.sys.Env.var("OIDC_JWKS") ?? "$issuer/jwks"
         provide {
             http.Client.Reactor(outside), hyper.store.Memory(64 * 1024 * 1024), SiteLive, Site.App,
             hyper.oauth.client.Accounts.Direct, hyper.oauth.client.Login(id), hyper.session.Sessions(hyper.session.Config {}),
-            hyper.jose.Keys.Remote(hyper.jose.RemoteKeys { url: keys }),
+            hyper.oauth.IssuerKeys(hyper.oauth.Issuer { issuer: issuer.clone() }),
             hyper.oauth.resource.Tokens.Jwt(issuer, HOME, false), hyper.oauth.resource.Guard(api),
             hyper.oauth.resource.Dpop(HOME),
         } {

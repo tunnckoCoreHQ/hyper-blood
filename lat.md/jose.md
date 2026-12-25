@@ -34,7 +34,11 @@ JOSE writes `r || s`, and `pkg/tls` reads and writes DER. The conversion is in [
 
 The layer `Keys.Remote` in [[pkg/hyper/jose/keys.blood]] fetches on demand, because a layer has no task of its own. A token with an algorithm for shared secrets never causes a fetch.
 
+[[pkg/hyper/fetched.blood]] holds what was fetched, for the keys and for the metadata of an issuer. Only one request fetches at a time. The others go on with the old document, and wait when there is none yet: right after a start, all of them would else answer `503` for a moment.
+
 Old keys outlive a failed fetch, so an outage of the issuer does not sign everybody out. The time is limited, because a withdrawn key would else work for as long as somebody blocks the fetch.
+
+A request copies its key out of the lock, and checks the signature outside of it. So the workers do not wait for each other.
 
 ## The JWT plugin
 

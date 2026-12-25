@@ -428,8 +428,8 @@ priv fn answered(c: Client, paths: Paths, mut ctx: hyper.Ctx, at: Option<u32>) -
 pub layer Login(move config: Client): hyper.App needs { hyper.App, Accounts, hyper.store.Store, http.Client, std.sys.Clock, std.sys.Random, std.Log } fails { hyper.BadConfig } {
     let paths: Paths = paths_of(config)?
     let own: hyper.OwnPaths = own_paths(config, paths)
-    let found: std.sync.Shared<std.sync.Mutex<Found>> = nothing_found()
-    let keys: std.sync.Shared<std.sync.Mutex<hyper.jose.RemoteState>> = no_keys()
+    let found: std.sync.Shared<std.sync.Mutex<hyper.internal.Fetched<hyper.oauth.Metadata>>> = hyper.internal.nothing_fetched<hyper.oauth.Metadata>()
+    let keys: std.sync.Shared<std.sync.Mutex<hyper.internal.Fetched<hyper.jose.KeySet>>> = hyper.internal.nothing_fetched<hyper.jose.KeySet>()
     let proofs: std.sync.Shared<std.sync.Mutex<hyper.jose.Signers>> = dpop_keys(config)?
     defer hyper.jose.Signers.wipe(move proofs)
     let signers: std.sync.Shared<std.sync.Mutex<hyper.jose.Signers>> = client_keys(config)?

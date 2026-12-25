@@ -13,7 +13,7 @@ blood build --dev id.main -o "$out/id"
 blood build --dev oauth.main -o "$out/oauth"
 
 "$out/id" &
-OIDC_ISSUER=http://localhost:4000 OIDC_JWKS=http://localhost:4000/oauth/jwks OIDC_ALG=ES256 \
+OIDC_ISSUER=http://localhost:4000 OIDC_ALG=ES256 \
   OIDC_CLIENT_ID=web OIDC_CLIENT_SECRET=not-a-secret-because-it-is-in-the-repo "$out/oauth" &
 
 if [ "${1:-}" = check ]; then bun examples/oauth/check.ts; else wait; fi
