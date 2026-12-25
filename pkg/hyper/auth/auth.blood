@@ -16,22 +16,6 @@ pub fn digest(text: str) -> str { std.enc.hex_32(std.crypto.sha256(text)) }
 /// Whether two texts are equal, in a time that depends on their lengths only.
 pub fn same(a: str, b: str) -> bool { std.crypto.ct_eq(a, b) }
 
-/// Adds the challenge that a `401` needs. The app may answer `401` with no plugin involved.
-pub fn challenged(move answer: http.Response, challenge: str) -> http.Response {
-    if answer.status != 401 { return answer }
-    answer.with_added_header("WWW-Authenticate", challenge)
-}
-
-/// `realm` as a quoted string: nothing in it can end the string or the header.
-pub fn quoted(realm: str) -> str {
-    let out: str = "\""
-    for c in realm.chars() {
-        if c >= 32 && c < 127 && c != 34 && c != 92 { std.text.push_byte(mut out, c.to_u8()) }
-    }
-    out.push("\"")
-    out
-}
-
 /// `401` for a credential that is present and wrong.
 pub fn refused(what: str) -> http.Response { refusal(what).response() }
 pub fn refusal(what: str) -> hyper.FailureSpec {
@@ -42,10 +26,3 @@ pub fn refusal(what: str) -> hyper.FailureSpec {
 pub const DOWN: hyper.FailureSpec = hyper.FailureSpec { status: 503, code: "auth_unavailable", message: "Sign-in cannot be checked right now.", fix: "Try again shortly." }
 
 pub fn down() -> http.Response { DOWN.response().with_header("Retry-After", "5") }
-
-/// The scopes of the route, when the caller lacks one of them.
-pub fn lacking(c: hyper.Ctx) -> Option<str> needs { hyper.App } {
-    let .Some(who) = c.principal else { return .None }
-    let .Some(e) = hyper.App.spec().by_route(c.route()) else { return .None }
-    if e.scopes.any({ s => !who.scopes.contains(s) }) { .Some(std.text.join(e.scopes, " ")) } else { .None }
-}

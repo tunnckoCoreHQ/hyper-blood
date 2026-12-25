@@ -2,7 +2,7 @@
 namespace hyper.oauth.resource
 
 /// Finds the caller of a request with `Authorization: DPoP`: it checks the proof and the token, and remembers
-/// the proof only when both are good. Put it after [[Guard]] in `provide`, which answers for a bad token.
+/// the proof only when both are good. Put it after [[Guard]] in `provide`: a token that `Guard` sees first has no proof yet, so it is refused.
 ///
 /// `resource` is the address of the API that clients see: a proof names the address of its request, and
 /// behind a proxy the app does not know that address.
@@ -12,6 +12,8 @@ pub layer Dpop(resource: str): hyper.App needs { hyper.App, Tokens, hyper.store.
     fn spec() -> hyper.Spec {
         let s = hyper.App.spec()
         hyper.store.note_memory(mut s, "hyper.oauth.resource.Dpop")
+        s.add_challenge(hyper.Challenge { scheme: "DPoP", params: [("algs", std.text.join(std.slice.to_vec(hyper.oauth.DPOP_ALGS), " "))] })
+        s.add_failure(hyper.store.DOWN)
         s
     }
     fn handle(mut c: hyper.Ctx) -> http.Response {
@@ -23,26 +25,19 @@ pub layer Dpop(resource: str): hyper.App needs { hyper.App, Tokens, hyper.store.
                 hyper.oauth.use_proof(p)?
                 c.principal = .Some(who)
             } catch {
-                Refused.Invalid { why } => c.set(REFUSED, why),
+                Refused.Invalid { why } => return denied(mut c, why),
                 Refused.Unavailable => return hyper.auth.down(),
-                hyper.oauth.Error { error, error_description, .. } =>
+                hyper.oauth.Error { error, error_description, .. } => {
+                    c.deny("DPoP", error, error_description)
                     return hyper.problem(401, "invalid_dpop_proof", "The DPoP proof is not valid.", "Send a new proof for this request.")
-                        .with_header("WWW-Authenticate", "${proofs()}, error=\"$error\", error_description=\"$error_description\""),
+                },
                 hyper.store.Unavailable { .. } => return hyper.store.down(),
             }
         }
-        let answer = hyper.App.handle(mut c)
-        if answer.status != 401 { return answer }
-        // One line for both, because some clients keep only the last of two lines.
-        match answer.header("WWW-Authenticate") {
-            .Some(bearer) => answer.with_header("WWW-Authenticate", "$bearer, ${proofs()}"),
-            .None => answer.with_header("WWW-Authenticate", proofs()),
-        }
+        hyper.App.handle(mut c)
     }
     ..
 }
-
-priv fn proofs() -> str { "DPoP algs=\"${std.text.join(std.slice.to_vec(hyper.oauth.DPOP_ALGS), " ")}\"" }
 
 priv fn origin_of(resource: str) -> str fails { hyper.BadConfig } {
     if !hyper.oauth.is_issuer(resource) { fail bad("the resource is an https address without a query") }

@@ -21,6 +21,8 @@ pub struct Ctx {
     pub vars: Map<str, str> = Map.new(),
     /// What [[Ctx.set_header]] got. An empty name is one that [[Ctx.set_reply]] took away.
     priv reply_headers: Vec<(str, str)> = [],
+    /// What [[Ctx.deny]] got.
+    priv denied: Vec<Denied> = [],
     /// The address of the socket, or `""`. [[client_ip]] is the address of the caller.
     pub peer: str = "",
     /// Whether this server speaks TLS with the caller by itself.

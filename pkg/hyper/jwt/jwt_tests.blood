@@ -59,7 +59,7 @@ test "a good token is the caller" {
 test "no token is 401 only where a caller is needed, and names no error" {
     provide { std.sys.Clock.Fixed, hyper.jose.Keys.Fixed(keys()?), Notes.Live, Notes.App, Bearer(options()) } {
         assert ask(.Get, "/open", "").status == 200
-        for authorization in ["", "Basic YTpi", "Bearerx y"] {
+        for authorization in ["", "Basic YTpi", "Bearerx y", "Bearer", "Bearer "] {
             let r = ask(.Get, "/me", authorization)
             assert r.status == 401
             assert challenge_of(r) == "Bearer realm=\"api\""
@@ -71,7 +71,7 @@ test "a wrong token is 401 invalid_token on every route" {
     provide { std.sys.Clock.Fixed, hyper.jose.Keys.Fixed(keys()?), Notes.Live, Notes.App, Bearer(options()) } {
         let good = token("{\"sub\":\"ada\",\"exp\":60}")?
         let wrong = [
-            "", "a.b.c", "bnVsbA.bnVsbA.x", "W10.W10.x", "..", "$good=", "$good!", "$good $good", "é",
+            "a.b.c", "bnVsbA.bnVsbA.x", "W10.W10.x", "..", "$good=", "$good!", "$good $good", "é",
             token("{\"sub\":\"ada\",\"exp\":\"60\"}")?, token("{\"sub\":\"ada\"}")?, token("{\"exp\":60}")?, token("[]")?,
         ]
         for t in wrong {

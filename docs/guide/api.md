@@ -221,6 +221,40 @@ layer Limit: hyper.App needs { hyper.App } {
 
 `Endpoint.add_failure` adds it to one operation, for a plugin that guards only some of them.
 
+### A plugin that finds the caller
+
+Such a plugin sets `c.principal`, and the app refuses who lacks a scope. The plugin never writes the header `WWW-Authenticate`. It says once what its challenge is, and `c.deny` notes what was wrong with a credential:
+
+```rust
+layer Badge: hyper.App needs { hyper.App } {
+    fn spec() -> hyper.Spec {
+        let s = hyper.App.spec()
+        s.add_scheme(hyper.Scheme { name: "badge", proof: .Bearer { format: "" } })
+        s.add_challenge(hyper.Challenge { scheme: "Bearer", params: [("realm", "books")], names_scopes: true })
+        s.add_failure(hyper.auth.refusal("badge"))
+        s
+    }
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        if c.principal is .None {
+            if hyper.auth.credential(c, "Bearer") is .Some(badge) {
+                if badge != "ada" {
+                    c.deny("Bearer", "invalid_token", "Nobody has this badge.")
+                    return hyper.auth.refused("badge")
+                }
+                c.principal = .Some(hyper.Principal { subject: "ada", scopes: [], scheme: "badge" })
+            }
+        }
+        hyper.App.handle(mut c)
+    }
+    ..
+}
+```
+
+- Each `401` then names every way to sign in, in one line and with `Bearer` first. The order of the plugins does not matter.
+- Two plugins with the same scheme share one challenge.
+- With `names_scopes`, a refusal names the scopes of the operation, and a `403` for a missing scope says `insufficient_scope`. A `403` for another reason has no challenge.
+- An answer that has the header already keeps it.
+
 ## The address of the caller
 
 `hyper.client_ip(c)` is the IP address of the caller, or `""` when it is unknown. It never reads a header by default, because any client can send `X-Forwarded-For`.

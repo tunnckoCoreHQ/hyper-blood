@@ -59,6 +59,7 @@ pub layer Auth(config: Config): hyper.App needs { hyper.App, Users, hyper.store.
         hyper.store.note_memory(mut s, "hyper.basic")
         s.needs_address.push("hyper.basic")
         s.add_scheme(hyper.Scheme { name: "basic", proof: .Basic })
+        s.add_challenge(hyper.Challenge { scheme: "Basic", params: [("realm", config.realm.clone()), ("charset", "UTF-8")] })
         s.add_failure(hyper.auth.refusal("password"))
         s.add_failure(LOCKED)
         s.add_failure(hyper.store.DOWN)
@@ -66,16 +67,13 @@ pub layer Auth(config: Config): hyper.App needs { hyper.App, Users, hyper.store.
     }
 
     fn handle(mut c: hyper.Ctx) -> http.Response {
-        let challenge = "Basic realm=${hyper.auth.quoted(config.realm)}, charset=\"UTF-8\""
         if c.principal is .None {
             if hyper.auth.credential(c, "Basic") is .Some(given) {
-                let who = try { caller(c, given, config)? } catch {
-                    http.Answered { answer } => return hyper.auth.challenged(answer, challenge),
-                }
+                let who = try { caller(c, given, config)? } catch { http.Answered { answer } => return answer }
                 c.principal = .Some(who)
             }
         }
-        hyper.auth.challenged(hyper.App.handle(mut c), challenge)
+        hyper.App.handle(mut c)
     }
     ..
 }

@@ -17,6 +17,7 @@ pub fn hyper.internal.answer(mut c: Ctx) -> http.Response needs { App } {
         .Some(name) => problem(400, "method_override_rejected", "$name does not change the method of a request.", "Send the request with the method itself."),
         .None => App.handle(mut c),
     }
+    if answer.status == 401 || answer.status == 403 { ch_write(c, mut answer) }
     for (name, value) in c.reply_headers {
         if !name.is_empty() { answer = answer.with_added_header(name, value) }
     }

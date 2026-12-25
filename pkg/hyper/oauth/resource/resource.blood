@@ -165,6 +165,7 @@ pub layer Guard(move config: Config): hyper.App needs { hyper.App, Tokens } fail
             name: "oauth",
             proof: .OAuth { metadata: hyper.oauth.metadata_url(config.authorization_servers[0]), scopes: [(x.clone(), x.clone()) for x in config.scopes] },
         })
+        s.add_challenge(hyper.Challenge { scheme: "Bearer", params: [("resource_metadata", ready.url.clone())], names_scopes: true })
         s.add_failure(hyper.FailureSpec { status: 401, code: "invalid_token", message: "The access token is not valid.", fix: "Send a valid token." })
         s.add_failure(hyper.auth.DOWN)
         s
@@ -180,32 +181,26 @@ pub layer Guard(move config: Config): hyper.App needs { hyper.App, Tokens } fail
                 match result {
                     .Ok(who) => c.principal = .Some(who.clone()),
                     .Err(.Unavailable) => return hyper.auth.down(),
-                    .Err(.Invalid { why }) =>
-                        return hyper.problem(401, "invalid_token", why, "Send a valid token.")
-                            .with_header("WWW-Authenticate", challenge(ready, "invalid_token", why, "")),
+                    .Err(.Invalid { why }) => return denied(mut c, why),
                 }
             }
         }
-        let answer = hyper.App.handle(mut c)
-        if answer.header("WWW-Authenticate").is_some() { return answer }
-        if answer.status == 401 { return answer.with_header("WWW-Authenticate", challenge(ready, "", "", scopes_of(c.route()))) }
-        if answer.status == 403 && hyper.auth.lacking(c) is .Some(scopes) { return answer.with_header("WWW-Authenticate", challenge(ready, "insufficient_scope", "", scopes)) }
-        answer
+        hyper.App.handle(mut c)
     }
     ..
 }
 
-/// Why [[Dpop]] refused the token of this request.
-const REFUSED: str = "hyper.oauth.refused"
+/// Refuses a token that is wrong. RFC 9449 §7.1 names its reasons for `DPoP` as RFC 6750 does for `Bearer`, so both can say it.
+fn denied(mut c: hyper.Ctx, why: str) -> http.Response {
+    c.deny("Bearer", "invalid_token", why)
+    hyper.problem(401, "invalid_token", why, "Send a valid token.")
+}
 
 /// What the token of the request says, or `.None` without one. [[Dpop]] has already seen a token with the
-/// scheme `DPoP`: a good one made the caller. Without `Dpop`, such a token has no proof.
+/// scheme `DPoP`, and a request with a good one has its caller. Without `Dpop`, such a token has no proof.
 priv fn checked(c: hyper.Ctx) -> Option<Result<hyper.Principal, Refused>> needs { Tokens } {
-    if hyper.auth.credential(c, "DPoP") is .Some(token) {
-        if c.get(REFUSED) is .Some(why) { return .Some(.Err(invalid(why))) }
-        return .Some(try admit(token, .Some("")))
-    }
-    match c.req.bearer() { .Some(token) => .Some(try admit(token, .None)), .None => .None }
+    if hyper.auth.credential(c, "DPoP") is .Some(token) { return .Some(try admit(token, .Some(""))) }
+    match hyper.auth.credential(c, "Bearer") { .Some(token) => .Some(try admit(token, .None)), .None => .None }
 }
 
 priv fn admit(token: str, proven: Option<str>) -> hyper.Principal needs { Tokens } fails { Refused } {
@@ -238,17 +233,4 @@ priv fn prepared(c: Config) -> Ready fails { hyper.BadConfig } {
 priv fn described(r: Ready) -> http.Response {
     http.Response { status: 200, content_type: "application/json", headers: "", body: http.Body.Text(r.json.clone()) }
         .with_header("Cache-Control", "public, max-age=3600").with_header("Access-Control-Allow-Origin", "*")
-}
-
-priv fn scopes_of(route: u32) -> str needs { hyper.App } {
-    match hyper.App.spec().by_route(route) { .Some(e) => std.text.join(e.scopes, " "), .None => "" }
-}
-
-priv fn challenge(r: Ready, error: str, why: str, scopes: str) -> str {
-    let parts: Vec<str> = []
-    if !error.is_empty() { parts.push("error=\"$error\"") }
-    if !why.is_empty() { parts.push("error_description=\"${hyper.oauth.plain(why)}\"") }
-    if !scopes.is_empty() { parts.push("scope=\"${hyper.oauth.plain(scopes)}\"") }
-    parts.push("resource_metadata=\"${r.url}\"")
-    "Bearer ${std.text.join(parts, ", ")}"
 }

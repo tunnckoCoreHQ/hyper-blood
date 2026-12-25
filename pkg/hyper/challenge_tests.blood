@@ -1,0 +1,85 @@
+/// What a refused caller learns, with every pair of the plugins that find the caller, in both orders.
+namespace hyper.challenge_tests
+
+@derive(hyper.Api)
+shareable service Safe {
+    @hyper.get(path: "/any", auth: true)
+    fn any() -> str
+    @hyper.get(path: "/scoped", scopes: "read write")
+    fn scoped() -> str
+    @hyper.get(path: "/own")
+    fn own() -> http.Response
+    @hyper.get(path: "/no")
+    fn no() -> http.Response
+}
+layer SafeLive: Safe {
+    fn any() -> str { "" }
+    fn scoped() -> str { "" }
+    fn own() -> http.Response { http.Response.text(401, "").with_header("WWW-Authenticate", "Custom") }
+    fn no() -> http.Response { http.Response.text(403, "") }
+}
+
+const KEY: str = "0123456789abcdef0123456789abcdef"
+
+/// `good` is a token of ada with the scope `read`.
+layer FakeTokens: hyper.oauth.resource.Tokens {
+    fn check(token: str) -> hyper.Principal fails { hyper.oauth.resource.Refused } {
+        if token != "good" { fail .Invalid { why: "It \"broke\"." } }
+        hyper.Principal { subject: "ada", scopes: ["read"], scheme: "oauth" }
+    }
+}
+
+fn guard() -> hyper.oauth.resource.Config { hyper.oauth.resource.Config { resource: "https://api.example", authorization_servers: ["https://id.example"] } }
+
+fn asked(path: str, headers: str = "") -> str needs { hyper.App } {
+    let r = hyper.call(.Get, path, headers)
+    let all = hyper.internal.header_lines(r.headers, "WWW-Authenticate")
+    "${r.status} ${std.text.join(all, " | ")}"
+}
+
+const META: str = "resource_metadata=\"https://api.example/.well-known/oauth-protected-resource\""
+const BASIC: str = "Basic realm=\"staff\", charset=\"UTF-8\""
+
+/// What `Guard` and `basic.Auth` say together.
+fn check_guard_and_basic() needs { hyper.App, std.test.Asserts } {
+    assert asked("/any") == "401 Bearer $META, $BASIC"
+    assert asked("/scoped") == "401 Bearer scope=\"read write\", $META, $BASIC"
+    // The wrong credential is named at its own scheme.
+    assert asked("/any", "Authorization: Bearer bad\r\n") == "401 Bearer error=\"invalid_token\", error_description=\"It broke.\", $META, $BASIC"
+    assert asked("/any", "Authorization: Basic Og==\r\n") == "401 Bearer $META, $BASIC"
+    // Signing in with a password does not give a scope, so only `Bearer` speaks.
+    assert asked("/scoped", "Authorization: Bearer good\r\n") == "403 Bearer error=\"insufficient_scope\", scope=\"read write\", $META"
+}
+
+test "a refusal names every way to sign in, in whatever order the plugins stand" {
+    let ada = hyper.basic.User.of("ada", "correct horse battery")?
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), SafeLive, Safe.App, FakeTokens, hyper.basic.Static([ada]) } {
+        provide { hyper.oauth.resource.Guard(guard()), hyper.basic.Auth(hyper.basic.Config { realm: "staff" }) } { check_guard_and_basic() }
+        provide { hyper.basic.Auth(hyper.basic.Config { realm: "staff" }), hyper.oauth.resource.Guard(guard()) } { check_guard_and_basic() }
+    }
+}
+
+test "two plugins with one scheme give one challenge" {
+    let ci = hyper.api_key.Key.of("ci", KEY, ["read", "write"])?
+    provide { std.sys.Clock.Test, SafeLive, Safe.App, FakeTokens, hyper.api_key.Static([ci]) } {
+        let want = "401 Bearer realm=\"api\", $META"
+        provide { hyper.oauth.resource.Guard(guard()), hyper.api_key.Auth(hyper.api_key.Config { prefix: "0" }) } { assert asked("/any") == want && asked("/scoped", "X-API-Key: $KEY\r\n") == "200 " }
+        provide { hyper.api_key.Auth(hyper.api_key.Config { prefix: "0" }), hyper.oauth.resource.Guard(guard()) } { assert asked("/any") == want && asked("/scoped", "X-API-Key: $KEY\r\n") == "200 " }
+    }
+}
+
+test "a proof of possession stands behind Bearer, and its error at its own scheme" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), SafeLive, Safe.App, FakeTokens, hyper.oauth.resource.Guard(guard()), hyper.oauth.resource.Dpop("https://api.example") } {
+        assert asked("/any").starts_with("401 Bearer $META, DPoP algs=\"")
+        let bad = asked("/any", "Authorization: DPoP good\r\n")
+        assert bad.starts_with("401 Bearer $META, DPoP error=\"invalid_dpop_proof\"")
+    }
+}
+
+test "an answer with a challenge of its own keeps it, and a refusal for another reason gets none" {
+    let ci = hyper.api_key.Key.of("ci", KEY)?
+    provide { SafeLive, Safe.App, hyper.api_key.Static([ci]), hyper.api_key.Auth(hyper.api_key.Config {}) } {
+        assert asked("/own") == "401 Custom" && asked("/no", "X-API-Key: $KEY\r\n") == "403 "
+    }
+    provide { SafeLive, Safe.App } { assert asked("/any") == "401 " }
+}
