@@ -214,6 +214,14 @@ def _rest(value: Any) -> str:
     return "/".join(_segment(part) for part in _text(value).split("/"))
 
 
+def _joined(name: str, items: list[Any] | None) -> str | None:
+    # A header has its list in one line.
+    out = [_text(item) for item in items or [] if item is not None]
+    if any(not item.strip() or "," in item for item in out):
+        raise ValueError(f"an item of the header {name} is empty or has a comma, which separates the items")
+    return ",".join(out) or None
+
+
 def _drop(value: dict[str, Any], *optional: str) -> dict[str, Any]:
     return {name: item for name, item in value.items() if item is not None or name not in optional}
 "#
@@ -403,7 +411,7 @@ priv fn py_writer(p: Plan, mut c: Code, t: PlanType) {
 }
 
 priv fn py_pairs(p: Plan, op: PlanOp, place: Place) -> str {
-    std.text.join(["(${lit(a.wire)}, ${a.id})" for a in op.args if a.place == place], ", ")
+    std.text.join(["(${lit(a.wire)}, ${if a.sends is .Joined { "_joined(${lit(a.wire)}, ${a.id})" } else { a.id.clone() }})" for a in op.args if a.place == place], ", ")
 }
 
 priv fn py_method(p: Plan, mut c: Code, op: PlanOp, b: str) {

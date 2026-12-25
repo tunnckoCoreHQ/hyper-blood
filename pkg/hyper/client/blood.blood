@@ -88,6 +88,18 @@ priv fn rest(mut path: str, x: str) fails { Error } {
     }
 }
 
+/// Adds a list of a header in one line.
+priv fn join<T: std.Json>(mut to: Vec<(str, str)>, name: str, items: Vec<T>) fails { Error } {
+    let line: str = ""
+    for x in items {
+        let text = text_of(x) ?? continue
+        if text.trim().is_empty() || text.contains(",") { fail .Refused { reason: "an item of the header $name is empty or has a comma, which separates the items" } }
+        if !line.is_empty() { line.push(",") }
+        line.push(text)
+    }
+    if !line.is_empty() { to.push((name.clone(), line)) }
+}
+
 priv fn pairs(list: Vec<(str, str)>) -> str {
     let out: str = ""
     for (name, value) in list {
@@ -236,7 +248,7 @@ priv fn blood_declare(p: Plan, mut c: Code, t: PlanType) {
 }
 
 priv fn blood_add(mut c: Code, to: str, a: PlanArg, at: str) {
-    let list: bool = a.ty is .List { .. }
+    let list: bool = a.sends is .Repeated
     if a.optional && list { c.line("for x in $at ?? [] { add(mut $to, ${blood_lit(a.wire)}, x) }") }
     else if list { c.line("for x in $at { add(mut $to, ${blood_lit(a.wire)}, x) }") }
     else { c.line("add(mut $to, ${blood_lit(a.wire)}, $at)") }
@@ -273,7 +285,7 @@ priv fn blood_method(p: Plan, mut c: Code, op: PlanOp) {
         let at = if a.optional { "options.${a.field}" } else { a.id.clone() }
         match a.place {
             .Query => blood_add(mut c, "call.query", a, at),
-            .Header => blood_add(mut c, "call.headers", a, at),
+            .Header => if a.sends is .Joined { c.line("join(mut call.headers, ${blood_lit(a.wire)}, $at${if a.optional { " ?? []" } else { "" }})?") } else { blood_add(mut c, "call.headers", a, at) },
             .Cookie => blood_add(mut c, "call.cookies", a, at),
             .Path => (),
             .Body => blood_body(p, mut c, op, a),
@@ -316,7 +328,7 @@ priv fn blood_body(p: Plan, mut c: Code, op: PlanOp, a: PlanArg) {
 pub fn blood(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
     let p = plan(spec, options, Style {
         fields: "snake_case", args: "snake_case", methods: "snake_case", reserved: BLOOD_RESERVED, types_taken: BLOOD_TYPES,
-        args_taken: "c call options form x add segment rest pairs send read read_text http std", failure: "", failures_apart: "Other Refused Request Unexpected", joined: true,
+        args_taken: "c call options form x add join segment rest pairs send read read_text http std", failure: "", failures_apart: "Other Refused Request Unexpected", joined: true,
     })
     let c = Code {}
     blood_doc(mut c, p.head())

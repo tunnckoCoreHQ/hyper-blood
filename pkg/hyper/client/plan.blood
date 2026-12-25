@@ -66,9 +66,23 @@ priv struct PlanGroup { id: str, type_id: str, name: str, ops: Vec<PlanOp> }
 @derive(Copy, Eq)
 priv enum Place { Path, Query, Header, Cookie, Body }
 
+/// How a value goes out. The plan decides it, and a language only writes it.
+@derive(Copy, Eq)
+priv enum Sends {
+    /// One text under its name.
+    Once,
+    /// A list, with the name again for each item.
+    Repeated,
+    /// A list in a header: one line with a comma between the items, as OpenAPI writes it, and no line without an item.
+    /// The server splits there and drops what is empty, so a client refuses an item that has a comma or no character that is seen.
+    Joined,
+}
+
+priv fn sends(place: Place, ty: hyper.Type) -> Sends { if !(ty is .List { .. }) { .Once } else if place is .Header { .Joined } else { .Repeated } }
+
 /// `ty` is never a `Maybe`: `optional` says that the argument can be left out.
 /// `field` is its name in a struct of options.
-priv struct PlanArg { id: str, field: str, wire: str, place: Place, ty: hyper.Type, optional: bool, doc: str }
+priv struct PlanArg { id: str, field: str, wire: str, place: Place, sends: Sends, ty: hyper.Type, optional: bool, doc: str }
 
 /// `/items/{id}` is the text `/items/` and the argument `id`.
 priv enum Part { Text { text: str }, Arg { id: str, rest: bool } }
@@ -178,7 +192,7 @@ pub fn Plan.shape_of(p: Plan, name: str) -> Option<PlanShape> {
 pub fn Plan.form_args(p: Plan, ty: hyper.Type) -> Vec<PlanArg> {
     let .Ref { name } = ty else { return [] }
     let .Some(.Object { fields }) = p.shape_of(name) else { return [] }
-    [PlanArg { id: f.id.clone(), field: f.id.clone(), wire: f.wire.clone(), place: .Body, ty: f.ty.clone(), optional: f.optional, doc: f.doc.clone() } for f in fields]
+    [PlanArg { id: f.id.clone(), field: f.id.clone(), wire: f.wire.clone(), place: .Body, sends: sends(.Body, f.ty), ty: f.ty.clone(), optional: f.optional, doc: f.doc.clone() } for f in fields]
 }
 
 /// The arguments that a caller has to give, and the ones that it can leave out.
@@ -293,12 +307,12 @@ priv fn plan_op(e: hyper.Endpoint, spec: hyper.Spec, style: Style, mut names: Na
         let ty = settle(p.ty, spec.defs)
         // A capture in the path has the name of the parameter in Blood.
         let wire = if place is .Path { p.name.clone() } else { p.wire.clone() }
-        let arg = PlanArg { id: ids.give(p.name, style.args, style), field: fields.give(p.name, style.fields, style), wire, place, ty: ty.clone(), optional: !p.required, doc: describe(p.doc, p.rules, ty, p.default_json) }
+        let arg = PlanArg { id: ids.give(p.name, style.args, style), field: fields.give(p.name, style.fields, style), wire, place, sends: sends(place, ty), ty: ty.clone(), optional: !p.required, doc: describe(p.doc, p.rules, ty, p.default_json) }
         if p.required { need.push(arg) } else { may.push(arg) }
     }
     if !e.body.media.is_empty() {
         need.push(PlanArg {
-            id: ids.give("body", style.args, style), field: fields.give("body", style.fields, style), wire: "body", place: .Body, ty: inside(e.body.ty, spec.defs), optional: false, doc: "",
+            id: ids.give("body", style.args, style), field: fields.give("body", style.fields, style), wire: "body", place: .Body, sends: .Once, ty: inside(e.body.ty, spec.defs), optional: false, doc: "",
         })
     }
     for a in may { need.push(a.clone()) }

@@ -36,6 +36,12 @@ same(api.items.list("acme", limit=5, size=s.Size.SMALL, tags=["a&b", "c d"], sid
 invalid = fails(s.ValidationFailedError, lambda: api.items.list("acme", limit=500))
 same((invalid.status, invalid.issues[0].path), (400, "query.limit"))
 
+same(api.items.labels(), ["", "", ""])
+same(api.items.labels(labels=["a b"], ranks=[7], tags=["x,y"]), ["a b", "7", "x,y"])
+same(api.items.labels(labels=["a", "b&c", "d=e"], ranks=[1, 2, 3], tags=["x", "y", "z"]), ["a|b&c|d=e", "1|2|3", "x|y|z"])
+for odd in ("a,b", "", " "):
+    fails(ValueError, lambda: api.items.labels(labels=["ok", odd]))
+
 same(api.items.search("é+ä&="), s.Search(q="é+ä&=", limit=20, sizes=[]))
 wanted = s.Search(q="5", limit=7, after=MAX, exact=True, sizes=[s.Size.SMALL, s.Size.EXTRA_LARGE])
 same(api.items.search("5", limit=7, after=MAX, exact=True, sizes=[s.Size.SMALL, s.Size.EXTRA_LARGE]), wanted)

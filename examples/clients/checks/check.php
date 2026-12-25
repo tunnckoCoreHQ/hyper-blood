@@ -44,6 +44,13 @@ same($api->items->list('acme', limit: 5, size: S\Size::Small, tags: ['a&b', 'c d
 $invalid = fails(S\ValidationFailedException::class, fn () => $api->items->list('acme', limit: 500));
 same([$invalid->status, $invalid->issues[0]->path], [400, 'query.limit']);
 
+same($api->items->labels(), ['', '', '']);
+same($api->items->labels(labels: ['a b'], ranks: [7], tags: ['x,y']), ['a b', '7', 'x,y']);
+same($api->items->labels(labels: ['a', 'b&c', 'd=e'], ranks: [1, 2, 3], tags: ['x', 'y', 'z']), ['a|b&c|d=e', '1|2|3', 'x|y|z']);
+foreach (['a,b', '', ' '] as $item) {
+    fails(InvalidArgumentException::class, fn () => $api->items->labels(labels: ['ok', $item]));
+}
+
 same($api->items->search('é+ä&='), new S\Search('é+ä&=', limit: 20, sizes: []));
 $sizes = [S\Size::Small, S\Size::ExtraLarge];
 same($api->items->search('5', limit: 7, after: MOST, exact: true, sizes: $sizes), new S\Search('5', limit: 7, after: MOST, exact: true, sizes: $sizes));

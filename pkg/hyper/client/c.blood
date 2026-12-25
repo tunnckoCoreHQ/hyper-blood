@@ -274,6 +274,29 @@ HYAPI_UNUSED static void add(struct call *c, struct pairs *to, const char *name,
     if (text) append(c, to, name, text);
 }
 
+/** Adds a list of a header in one line. */
+HYAPI_UNUSED static void add_joined(struct call *c, const char *name, yyjson_mut_val *v) {
+    struct buffer line = {.arena = c->arena};
+    size_t i, n;
+    yyjson_mut_val *item;
+    if (!yyjson_mut_is_arr(v)) {
+        text_of(c, v);
+        return;
+    }
+    yyjson_mut_arr_foreach(v, i, n, item) {
+        const char *text = text_of(c, item);
+        if (!text) continue;
+        if (!text[strspn(text, " \t\r\n")] || strchr(text, ',')) {
+            refuse(c, "an item of a header is empty or has a comma, which separates the items");
+            return;
+        }
+        if (line.len) puts_to(&line, ",");
+        puts_to(&line, text);
+    }
+    if (line.bad) c->no_memory = true;
+    if (line.len) append(c, &c->headers, name, line.data);
+}
+
 /** Adds one segment of the path. A URL drops "." and "..", so they would reach another operation. */
 HYAPI_UNUSED static void segment(struct call *c, yyjson_mut_val *v) {
     const char *text = text_of(c, v);
@@ -988,10 +1011,10 @@ priv fn c_method(p: Plan, mut c: Code, op: PlanOp) {
         let name = c_name(p, c_slot(p, a.ty, a.optional))
         let write = if a.optional { "write_$name(c.doc, &options->${a.field})" } else { "write_${c_name(p, a.ty)}(c.doc, ${if by_pointer { a.id.clone() } else { "&${a.id}" }})" }
         let guard = if a.optional { "if (options && options->${a.field}) " } else { "" }
-        let list = if a.ty is .List { .. } { "true" } else { "false" }
+        let list = if a.sends is .Repeated { "true" } else { "false" }
         match a.place {
             .Query => c.line("${guard}add(&c, &c.query, ${lit(a.wire)}, $write, $list);"),
-            .Header => c.line("${guard}add(&c, &c.headers, ${lit(a.wire)}, $write, $list);"),
+            .Header => c.line(if a.sends is .Joined { "${guard}add_joined(&c, ${lit(a.wire)}, $write);" } else { "${guard}add(&c, &c.headers, ${lit(a.wire)}, $write, $list);" }),
             .Cookie => c.line("${guard}add(&c, &c.cookies, ${lit(a.wire)}, $write, $list);"),
             .Path => (),
             .Body => c_body(p, mut c, op, a, write),

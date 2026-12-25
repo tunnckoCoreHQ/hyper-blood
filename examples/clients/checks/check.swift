@@ -50,6 +50,16 @@ struct Stub: Transport {
         let invalid = try await fails(.validationFailed) { try await api.items.list(tenant: "acme", limit: 500) }
         try same(invalid.issues[0].path, "query.limit")
 
+        try same(try await api.items.labels(), ["", "", ""])
+        try same(try await api.items.labels(labels: ["a b"], ranks: [7], tags: ["x,y"]), ["a b", "7", "x,y"])
+        try same(try await api.items.labels(labels: ["a", "b&c", "d=e"], ranks: [1, 2, 3], tags: ["x", "y", "z"]), ["a|b&c|d=e", "1|2|3", "x|y|z"])
+        for item in ["a,b", "", " "] {
+            do {
+                _ = try await api.items.labels(labels: ["ok", item])
+                throw Wrong(description: "sent \(item)")
+            } catch is ClientError {}
+        }
+
         try same(try await api.items.search(q: "é+ä&="), Search(q: "é+ä&=", limit: 20, sizes: []))
         let sizes: [Size] = [.small, .extraLarge]
         try same(try await api.items.search(q: "5", limit: 7, after: most, exact: true, sizes: sizes), Search(q: "5", limit: 7, after: most, exact: true, sizes: sizes))

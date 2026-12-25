@@ -59,6 +59,24 @@ config() {
 add_query() { query+="&$(escape "$1")=$(escape "$2")"; }
 add_form() { form+="&$(escape "$1")=$(escape "$2")"; }
 add_header() { headers+=("$1: $2"); }
+# Adds an item to a header, which has its list in one line.
+add_item() {
+  local i
+  case $2 in
+    *,*) die "an item of the header $1 is empty or has a comma, which separates the items" ;;
+    *[![:space:]]*) ;;
+    *) die "an item of the header $1 is empty or has a comma, which separates the items" ;;
+  esac
+  for i in "${!headers[@]}"; do
+    case ${headers[i]} in
+      "$1: "*)
+        headers[i]+=",$2"
+        return
+        ;;
+    esac
+  done
+  add_header "$1" "$2"
+}
 add_cookie() {
   case $2 in
     *[\;,\"\\[:space:][:cntrl:]]*) die "the cookie $1 has a character that a cookie can't hold" ;;
@@ -124,7 +142,7 @@ priv fn sh_add(op: PlanOp, a: PlanArg, value: str) -> str {
     let name = std.text.replace(sh_lit(a.wire), "%", "%")
     match a.place {
         .Query => "add_query $name $value",
-        .Header => "add_header $name $value",
+        .Header => if a.sends is .Joined { "add_item $name $value" } else { "add_header $name $value" },
         .Cookie => "add_cookie $name $value",
         .Path => "${a.id}=$value",
         .Body => if op.body is .Form { "add_form $name $value" } else { "${a.id}=$value" },

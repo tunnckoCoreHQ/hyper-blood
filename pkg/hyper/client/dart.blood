@@ -173,6 +173,18 @@ String _segment(Object value) {
 /// The rest of a path, which keeps its slashes.
 String _rest(String value) => value.split('/').map(_segment).join('/');
 
+/// A header has its list in one line.
+String? _joined(String name, List<Object?>? items) {
+  final out = [
+    for (final item in items ?? const <Object?>[])
+      if (item != null) _text(item),
+  ];
+  if (out.any((item) => item.trim().isEmpty || item.contains(','))) {
+    throw ArgumentError('an item of the header $name is empty or has a comma, which separates the items');
+  }
+  return out.isEmpty ? null : out.join(',');
+}
+
 T _as<T>(Object? value) => value is T ? value : throw FormatException('expected $T, got ${value.runtimeType}');
 
 double _double(Object? value) => _as<num>(value).toDouble();
@@ -360,7 +372,7 @@ priv fn dart_method(p: Plan, mut c: Code, op: PlanOp) {
     }
     let call: Vec<str> = [dollar_lit(op.method), "'$path'"]
     for (key, place) in [("query", Place.Query), ("headers", Place.Header), ("cookies", Place.Cookie)] {
-        let pairs = ["(${dollar_lit(a.wire)}, ${dart_write(p, a.ty, a.id, a.optional)})" for a in op.args if a.place == place]
+        let pairs = ["(${dollar_lit(a.wire)}, ${if a.sends is .Joined { "_joined(${dollar_lit(a.wire)}, ${dart_write(p, a.ty, a.id, a.optional)})" } else { dart_write(p, a.ty, a.id, a.optional) }})" for a in op.args if a.place == place]
         if pairs.len() > 0 { call.push("$key: [${std.text.join(pairs, ", ")}]") }
     }
     if op.args.find({ a => a.place is .Body }) is .Some(body) {

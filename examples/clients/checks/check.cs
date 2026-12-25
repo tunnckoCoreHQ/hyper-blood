@@ -30,6 +30,11 @@ Same(await api.Items.ListAsync("acme", limit: 5, size: Size.Small, tags: ["a&b",
 var invalid = await Fails<ValidationFailedException>(() => api.Items.ListAsync("acme", limit: 500));
 Same((invalid.Status, invalid.Issues[0].Path).ToString(), (400, "query.limit").ToString());
 
+Same(await api.Items.LabelsAsync(), ["", "", ""]);
+Same(await api.Items.LabelsAsync(labels: ["a b"], ranks: [7], tags: ["x,y"]), ["a b", "7", "x,y"]);
+Same(await api.Items.LabelsAsync(labels: ["a", "b&c", "d=e"], ranks: [1, 2, 3], tags: ["x", "y", "z"]), ["a|b&c|d=e", "1|2|3", "x|y|z"]);
+foreach (var odd in (string[])["a,b", "", " "]) await Fails<ArgumentException>(() => api.Items.LabelsAsync(labels: ["ok", odd]));
+
 Same(await api.Items.SearchAsync("é+ä&="), new Search { Q = "é+ä&=", Limit = 20, Sizes = [] });
 Same(await api.Items.SearchAsync("5", limit: 7, after: ulong.MaxValue, exact: true, sizes: [Size.Small, Size.ExtraLarge]),
     new Search { Q = "5", Limit = 7, After = ulong.MaxValue, Exact = true, Sizes = [Size.Small, Size.ExtraLarge] });

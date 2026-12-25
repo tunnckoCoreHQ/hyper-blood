@@ -243,6 +243,15 @@ struct Core: Sendable {
         for value in values ?? [] { try add(&to, name, value) }
     }
 
+    /// A header has its list in one line.
+    static func addJoined(_ to: inout [(String, String)], _ name: String, _ values: [some Encodable]?) throws {
+        let items = try (values ?? []).compactMap { try text($0) }
+        for item in items where item.contains(",") || !item.contains(where: { !$0.isWhitespace }) {
+            throw ClientError.argument("an item of the header \(name) is empty or has a comma, which separates the items")
+        }
+        if !items.isEmpty { to.append((name, items.joined(separator: ","))) }
+    }
+
     static func escape(_ text: String) -> String {
         let plain = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~".utf8)
         return text.utf8.map { plain.contains($0) ? String(UnicodeScalar($0)) : "%" + ($0 < 16 ? "0" : "") + String($0, radix: 16, uppercase: true) }.joined()
@@ -477,7 +486,7 @@ priv fn swift_method(p: Plan, mut c: Code, op: PlanOp) {
         }
     }
     for a in op.args {
-        let add = if a.ty is .List { .. } { "try Core.addAll" } else { "try Core.add" }
+        let add = match a.sends { .Once => "try Core.add", .Repeated => "try Core.addAll", .Joined => "try Core.addJoined" }
         match a.place {
             .Query => c.line("$add(&call.query, ${swift_lit(a.wire)}, ${a.id})"),
             .Header => c.line("$add(&call.headers, ${swift_lit(a.wire)}, ${a.id})"),
@@ -501,7 +510,7 @@ priv fn swift_body(p: Plan, mut c: Code, op: PlanOp, a: PlanArg) {
         .Json => c.line("call.body = try JSONEncoder().encode(${a.id})"),
         .Form => {
             c.line("var form: [(String, String)] = []")
-            for f in p.form_args(a.ty) { c.line("${if f.ty is .List { .. } { "try Core.addAll" } else { "try Core.add" }}(&form, ${swift_lit(f.wire)}, ${a.id}.${f.id})") }
+            for f in p.form_args(a.ty) { c.line("${if f.sends is .Repeated { "try Core.addAll" } else { "try Core.add" }}(&form, ${swift_lit(f.wire)}, ${a.id}.${f.id})") }
             c.line("call.body = Data(Core.pairs(form).utf8)")
         },
         .Bytes | .None => c.line("call.body = ${a.id}"),

@@ -54,6 +54,13 @@ Future<void> main() async {
   final invalid = await fails<ValidationFailedException>(() => api.items.list('acme', limit: 500));
   same([invalid.status, invalid.issues[0].path], [400, 'query.limit']);
 
+  same(await api.items.labels(), ['', '', '']);
+  same(await api.items.labels(labels: ['a b'], ranks: [7], tags: ['x,y']), ['a b', '7', 'x,y']);
+  same(await api.items.labels(labels: ['a', 'b&c', 'd=e'], ranks: [1, 2, 3], tags: ['x', 'y', 'z']), ['a|b&c|d=e', '1|2|3', 'x|y|z']);
+  for (final item in ['a,b', '', ' ']) {
+    await fails<ArgumentError>(() => api.items.labels(labels: ['ok', item]));
+  }
+
   same(await api.items.search('é+ä&='), const Search(q: 'é+ä&=', limit: 20, sizes: []));
   const sizes = [Size.small, Size.extraLarge];
   same(await api.items.search('5', limit: 7, after: most, exact: true, sizes: sizes), Search(q: '5', limit: 7, after: most, exact: true, sizes: sizes));

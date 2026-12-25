@@ -53,6 +53,12 @@ public final class Check {
         var invalid = fails(ValidationFailedException.class, () -> api.items().list("acme", new ItemsListOptions().limit(500)));
         same(List.of(invalid.status(), invalid.issues().get(0).path()), List.of(400, "query.limit"));
 
+        same(api.items().labels(), List.of("", "", ""));
+        same(api.items().labels(new ItemsLabelsOptions().labels(List.of("a b")).ranks(List.of(7L)).tags(List.of("x,y"))), List.of("a b", "7", "x,y"));
+        var three = new ItemsLabelsOptions().labels(List.of("a", "b&c", "d=e")).ranks(List.of(1L, 2L, 3L)).tags(List.of("x", "y", "z"));
+        same(api.items().labels(three), List.of("a|b&c|d=e", "1|2|3", "x|y|z"));
+        for (var item : List.of("a,b", "", " ")) fails(IllegalArgumentException.class, () -> api.items().labels(new ItemsLabelsOptions().labels(List.of("ok", item))));
+
         same(api.items().search("é+ä&=*~"), new Search("é+ä&=*~").withLimit(20L).withSizes(List.of()));
         var sizes = List.of(Size.Small, Size.ExtraLarge);
         same(api.items().search("5", new ItemsSearchOptions().limit(7).after(most).exact(true).sizes(sizes)), new Search("5", 7L, most, true, sizes));

@@ -137,6 +137,25 @@ func (c *call) addHeader(name string, value any) {
 	}
 }
 
+// joinHeader adds a list in one line.
+func joinHeader[T any](c *call, name string, items []T) {
+	line := []string{}
+	for _, item := range items {
+		text, ok := c.text(item)
+		if !ok {
+			continue
+		}
+		if strings.TrimSpace(text) == "" || strings.Contains(text, ",") {
+			c.fail(fmt.Errorf("an item of the header %s is empty or has a comma, which separates the items", name))
+			return
+		}
+		line = append(line, text)
+	}
+	if len(line) > 0 {
+		c.header.Set(name, strings.Join(line, ","))
+	}
+}
+
 func (c *call) addCookie(name string, value any) {
 	if text, ok := c.text(value); ok {
 		c.cookies = append(c.cookies, [2]string{name, text})
@@ -475,12 +494,14 @@ priv fn go_unmarshal(mut c: Code, id: str, tag: str, variants: Vec<PlanVariant>)
 /// Adds the value `at` with `add`, once for each item of a list.
 priv fn go_add(mut c: Code, add: str, a: PlanArg, at: str) {
     let comma = if add.ends_with("(") { "" } else { ", " }
-    if a.ty is .List { .. } {
+    if a.sends is .Repeated {
         c.open("for _, item := range $at {")
         c.line("$add$comma${lit(a.wire)}, item)")
         c.close("}")
     } else { c.line("$add$comma${lit(a.wire)}, $at)") }
 }
+
+priv fn go_header(mut c: Code, a: PlanArg, at: str) { if a.sends is .Joined { c.line("joinHeader(in, ${lit(a.wire)}, $at)") } else { go_add(mut c, "in.addHeader(", a, at) } }
 
 priv fn go_method(p: Plan, mut c: Code, g: PlanGroup, op: PlanOp) {
     let need = needed(op.args)
@@ -516,7 +537,7 @@ priv fn go_method(p: Plan, mut c: Code, g: PlanGroup, op: PlanOp) {
     for a in need {
         match a.place {
             .Query => go_add(mut c, "in.addTo(in.query", a, a.id),
-            .Header => go_add(mut c, "in.addHeader(", a, a.id),
+            .Header => go_header(mut c, a, a.id),
             .Cookie => go_add(mut c, "in.addCookie(", a, a.id),
             .Path => (),
             .Body => go_body(p, mut c, op, a),
@@ -527,7 +548,7 @@ priv fn go_method(p: Plan, mut c: Code, g: PlanGroup, op: PlanOp) {
         for a in may {
             let at = "options.${a.field}"
             match a.place {
-                .Header => go_add(mut c, "in.addHeader(", a, at),
+                .Header => go_header(mut c, a, at),
                 .Cookie => go_add(mut c, "in.addCookie(", a, at),
                 _ => go_add(mut c, "in.addTo(in.query", a, at),
             }
@@ -570,7 +591,7 @@ priv fn go_body(p: Plan, mut c: Code, op: PlanOp, a: PlanArg) {
 pub fn go(spec: hyper.Spec, options: Options = Options {}) -> Vec<File> {
     let p = plan(spec, options, Style {
         fields: "PascalCase", methods: "PascalCase", reserved: GO_RESERVED, types_taken: GO_TYPES,
-        fields_taken: "MarshalJSON UnmarshalJSON", args_taken: "ctx options in form body err a json url http bytes context read item fmt",
+        fields_taken: "MarshalJSON UnmarshalJSON", args_taken: "ctx options in form body err a json url http bytes context read item fmt strings joinHeader",
         failure: "", failure_first: "err", flat: true, initialisms: true,
     })
     let c = Code { unit: "\t" }

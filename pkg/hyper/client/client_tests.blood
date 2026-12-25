@@ -106,3 +106,32 @@ test "a client knows every failure that the dispatcher answers with by itself" {
         assert COMMON.any({ c => c.0 == f.code }) || f.code == "invalid_json" || f.code == "json_too_deep"
     }
 }
+
+@derive(hyper.Api)
+shareable service Lists {
+    @hyper.get(path: "/lists")
+    @hyper.query_params(tags: "tag")
+    @hyper.headers(labels: "X-Label", one: "X-One")
+    fn all(labels: Vec<str>, tags: Vec<str>, one: str) -> str
+    @hyper.post(path: "/lists")
+    @hyper.form(form)
+    fn send(form: ListForm) -> str
+}
+@derive(hyper.Schema)
+struct ListForm { names: Vec<str>, name: str }
+
+fn way(op: PlanOp, id: str) -> Option<Sends> { match op.args.find({ a => a.id == id }) { .Some(a) => .Some(a.sends), .None => .None } }
+
+test "the plan says how a list goes out, and every language follows it" {
+    let p = plan(Lists.spec(), Options {}, Style {})
+    let ops = p.groups[0].ops
+    assert way(ops[0], "labels") == .Some(.Joined) && way(ops[0], "tags") == .Some(.Repeated) && way(ops[0], "one") == .Some(.Once)
+    assert [f.sends for f in p.form_args(ops[1].args[0].ty)] == [Sends.Repeated, Sends.Once]
+    for language in languages() {
+        let text = std.text.join([f.text.clone() for f in generate(Lists.spec(), language)?], "")
+        assert text.contains("is empty or has a comma, which separates the items")
+        // The helper and its one call.
+        let line = [l.clone() for l in text.split("\n") if l.contains("X-Label")]
+        assert line.any({ l => l.contains("oined") || l.contains("join") || l.contains("add_item") })
+    }
+}

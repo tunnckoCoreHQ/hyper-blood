@@ -30,6 +30,11 @@ same api.items.list("acme", limit: 5, size: S::Size::SMALL, tags: ["a&b", "c d"]
 invalid = fails(S::ValidationFailedError) { api.items.list("acme", limit: 500) }
 same [invalid.status, invalid.issues[0].path], [400, "query.limit"]
 
+same api.items.labels, ["", "", ""]
+same api.items.labels(labels: ["a b"], ranks: [7], tags: ["x,y"]), ["a b", "7", "x,y"]
+same api.items.labels(labels: ["a", "b&c", "d=e"], ranks: [1, 2, 3], tags: %w[x y z]), ["a|b&c|d=e", "1|2|3", "x|y|z"]
+["a,b", "", " "].each { |item| fails(ArgumentError) { api.items.labels(labels: ["ok", item]) } }
+
 same api.items.search("é+ä&="), S::Search.new(q: "é+ä&=", limit: 20, sizes: [])
 sizes = [S::Size::SMALL, S::Size::EXTRA_LARGE]
 same api.items.search("5", limit: 7, after: MAX, exact: true, sizes:), S::Search.new(q: "5", limit: 7, after: MAX, exact: true, sizes:)

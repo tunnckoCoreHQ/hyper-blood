@@ -109,6 +109,12 @@ pub shareable service Items {
     @hyper.cookies(sid)
     fn list(limit: Option<Limit>, size: Option<Size>, tags: Vec<str>, tenant: str, sid: Option<str>) -> Vec<str>
 
+    /// What the server read from two headers and from the query, with `|` between the items.
+    @hyper.get(path: "/labels")
+    @hyper.query_params(tags: "tag")
+    @hyper.headers(labels: "X-Label", ranks: "X-Rank")
+    fn labels(labels: Vec<str>, ranks: Vec<u32>, tags: Vec<str>) -> Vec<str>
+
     /// The same search back.
     @hyper.get(path: "/search")
     @hyper.query_struct(search)
@@ -196,6 +202,7 @@ pub layer ItemsLive: Items {
         let big: str = match size { .Some(s) => if s is .Small { "small" } else { "extra-large" }, .None => "-" }
         ["$most", big, std.text.join(tags, "+"), tenant.clone(), (sid ?? "-").clone()]
     }
+    fn labels(labels: Vec<str>, ranks: Vec<u32>, tags: Vec<str>) -> Vec<str> { [std.text.join(labels, "|"), std.text.join(["$n" for n in ranks], "|"), std.text.join(tags, "|")] }
     fn search(search: Search) -> Search { search.clone() }
     fn add(item: Item) -> Item fails { ItemError } {
         if item.name == "taken" { fail .Taken }
