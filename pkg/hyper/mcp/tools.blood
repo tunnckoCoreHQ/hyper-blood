@@ -74,32 +74,11 @@ pub fn description_of(e: hyper.Endpoint) -> str {
 }
 
 pub fn input_schema(e: hyper.Endpoint, defs: hyper.Defs) -> std.json.Value {
-    let props = hyper.openapi.Members.new()
-    let required: Vec<str> = []
-    let types: Vec<hyper.Type> = []
-    for a in arguments_of(e) {
-        match a.param {
-            .Some(p) => {
-                let f = hyper.Field { name: a.name.clone(), ty: p.ty.clone(), doc: p.doc.clone(), rules: p.rules.clone(), default_json: p.default_json.clone() }
-                props.put(a.name, hyper.openapi.field_schema(f, defs, "#/$$defs/"))
-                types.push(p.ty.clone())
-                if p.required { required.push(a.name.clone()) }
-            },
-            .None => {
-                props.put(a.name, body_schema(e.body, defs))
-                types.push(e.body.ty.clone())
-                if !(e.body.ty is .Maybe { .. }) { required.push(a.name.clone()) }
-            },
-        }
-    }
-
-    let m = hyper.openapi.Members.new()
-    m.text("type", "object")
-    m.put("properties", props.finish())
-    if !required.is_empty() { m.put("required", hyper.openapi.texts(required)) }
-    m.put("additionalProperties", .Bool { value: false })
-    hyper.openapi.put_defs(mut m, hyper.openapi.reached(types, defs), defs)
-    for_clients(m.finish())
+    let fields: Vec<hyper.Field> = [match a.param {
+        .Some(p) => hyper.Field { name: a.name.clone(), ty: p.ty.clone(), doc: p.doc.clone(), rules: p.rules.clone(), default_json: p.default_json.clone(), required: p.required },
+        .None => hyper.Field { name: a.name.clone(), ty: e.body.ty.clone(), required: !(e.body.ty is .Maybe { .. }) },
+    } for a in arguments_of(e)]
+    for_clients(hyper.openapi.whole_object(fields, true, defs))
 }
 
 /// `schema` without the formats `uint8` to `uint64`. The validator of the official SDK does not
@@ -119,44 +98,14 @@ priv fn for_clients(schema: std.json.Value) -> std.json.Value {
     }
 }
 
-priv fn body_schema(body: hyper.Payload, defs: hyper.Defs) -> std.json.Value {
-    if body.media != "application/octet-stream" { return hyper.openapi.json_schema(body.ty, defs, "#/$$defs/") }
-    let m = hyper.openapi.Members.new()
-    m.text("type", "string")
-    m.text("contentEncoding", "base64")
-    m.finish()
-}
-
 /// The schema of the structured result. The protocol wants an object at the root, so an object
 /// type stands there itself, and any other value is the member `result` of an object.
 pub fn output_schema(e: hyper.Endpoint, defs: hyper.Defs) -> Option<std.json.Value> {
     if e.reply.media != "application/json" || e.reply.ty is .Any || e.reply.ty is .Nothing { return .None }
-    let m = hyper.openapi.Members.new()
-    let types: Vec<hyper.Type> = []
     if defs.object(e.reply.ty) is .Some(def) {
-        if def.shape is .Object { fields, closed } {
-            m.text_if("description", def.doc)
-            m.text("type", "object")
-            let props = hyper.openapi.Members.new()
-            for f in fields {
-                props.put(f.name, hyper.openapi.field_schema(f, defs, "#/$$defs/"))
-                types.push(f.ty.clone())
-            }
-            m.put("properties", props.finish())
-            let required: Vec<str> = [f.name.clone() for f in fields if f.required]
-            if !required.is_empty() { m.put("required", hyper.openapi.texts(required)) }
-            if closed { m.put("additionalProperties", .Bool { value: false }) }
-        }
-    } else {
-        let props = hyper.openapi.Members.new()
-        props.put("result", hyper.openapi.json_schema(e.reply.ty, defs, "#/$$defs/"))
-        m.text("type", "object")
-        m.put("properties", props.finish())
-        m.put("required", hyper.openapi.texts(["result"]))
-        types.push(e.reply.ty.clone())
+        if def.shape is .Object { fields, closed } { return .Some(for_clients(hyper.openapi.whole_object(fields, closed, defs, def.doc))) }
     }
-    hyper.openapi.put_defs(mut m, hyper.openapi.reached(types, defs), defs)
-    .Some(for_clients(m.finish()))
+    .Some(for_clients(hyper.openapi.whole_object([hyper.Field { name: "result", ty: e.reply.ty.clone(), required: true }], false, defs)))
 }
 
 /// The request that a tool call stands for.

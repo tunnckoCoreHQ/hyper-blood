@@ -264,7 +264,7 @@ priv fn components_of(shown: Vec<hyper.Endpoint>, defs: hyper.Defs, problem: str
         if !e.all_failures().is_empty() { types.push(.Ref { name: problem.clone() }) }
     }
     let schemas = Members.new()
-    for d in reached(types, defs) { schemas.put(d.name, def_schema(d, defs, REFS)) }
+    for d in defs.reached(types) { schemas.put(d.name, def_schema(d, defs, REFS)) }
 
     let m = Members.new()
     m.put("schemas", schemas.finish())
