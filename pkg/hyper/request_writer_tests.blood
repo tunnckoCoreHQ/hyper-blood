@@ -1,0 +1,62 @@
+/// The writer against the reader: what goes in has to arrive at the operation.
+namespace hyper.request_writer_tests
+
+@derive(hyper.Schema)
+struct Note { text: str, tags: Vec<str> = [] }
+
+@derive(hyper.Api)
+shareable service Echo {
+    @hyper.get(path: "/one/{id}/of/{kind}")
+    @hyper.headers(trace: "X-Trace")
+    @hyper.cookies(left, right)
+    fn one(id: str, kind: str, q: Vec<str>, trace: Option<str>, left: Option<str>, right: Option<str>) -> str
+    @hyper.get(path: "/file/*rest")
+    fn file(rest: str) -> str
+    @hyper.post(path: "/note")
+    fn note(body: Option<Note>) -> str
+    @hyper.post(path: "/form")
+    @hyper.form(form)
+    fn form(form: Note) -> str
+}
+layer EchoLive: Echo {
+    fn one(id: str, kind: str, q: Vec<str>, trace: Option<str>, left: Option<str>, right: Option<str>) -> str { "$id|$kind|${std.text.join(q, ",")}|${trace ?? ""}|${left ?? ""}|${right ?? ""}" }
+    fn file(rest: str) -> str { rest.clone() }
+    fn note(body: Option<Note>) -> str { match body { .Some(n) => n.text.clone(), .None => "nothing" } }
+    fn form(form: Note) -> str { "${form.text} ${std.text.join(form.tags, ",")}" }
+}
+
+/// Sends what the writer wrote, or says what it refused.
+fn sent(op: str, values: Vec<(str, Vec<str>)>, body: Option<hyper.internal.SentBody> = .None) -> str needs { hyper.App } {
+    let e = Echo.spec().endpoints.find({ e => e.name == op }) ?? return "no such operation"
+    let placed: Vec<(u64, Vec<str>)> = [(e.params.find_index({ p => p.name == v.0 }) ?? 0, v.1.clone()) for v in values]
+    match hyper.internal.write_request(e, placed, body) {
+        .Ok(s) => {
+            let r = hyper.call(e.method, s.target, std.text.join(["${h.0}: ${h.1}\r\n" for h in s.headers], ""), std.bytes.to_str(s.body.view_of()) ?? "")
+            std.bytes.to_str(r.body.as_bytes()) ?? ""
+        },
+        .Err(all) => std.text.join(["${e.params[x.param].name} ${x.code}" for x in all], ", "),
+    }
+}
+
+fn note(json: str) -> Option<hyper.internal.SentBody> { .Some(.Value { value: std.json.decode<std.json.Value>(json) ?? .Null }) }
+
+test "every value arrives at the operation as it was" {
+    provide { EchoLive, Echo.App } {
+        // No text of one place can reach into another one.
+        for odd in ["a b", "a?b=c&d", "a#b", "%2e%2e", "é", "{kind}", "a+b"] {
+            assert sent("one", [("id", [odd.clone()]), ("kind", ["k"]), ("q", [odd.clone(), "2"])]) == "$odd|k|$odd,2|||"
+            assert sent("file", [("rest", ["$odd/x"])]) == "$odd/x"
+            assert sent("form", [], .Some(.Value { value: std.json.decode<std.json.Value>("{\"text\":${std.json.encode(odd)},\"tags\":[\"1\",\"&2\"]}")? })) == "$odd 1,&2"
+        }
+        assert sent("one", [("id", ["1"]), ("kind", ["k"]), ("trace", ["t 1"]), ("left", ["l"]), ("right", ["r"])]) == "1|k||t 1|l|r"
+        assert sent("note", [], note("{\"text\":\"x\"}")) == "x" && sent("note", [], note("null")) == "nothing"
+    }
+}
+
+test "what a place cannot hold is named, all of it at once" {
+    provide { EchoLive, Echo.App } {
+        for bad in ["", ".", "..", "a/b"] { assert sent("one", [("id", [bad.clone()]), ("kind", ["k"])]) == "id invalid" }
+        for bad in ["", "a//b", "../a", "a/.."] { assert sent("file", [("rest", [bad.clone()])]) == "rest invalid" }
+        assert sent("one", [("id", ["1"]), ("trace", ["a\r\nCookie: x"]), ("left", ["a;b"])]) == "trace invalid, left invalid, kind missing"
+    }
+}

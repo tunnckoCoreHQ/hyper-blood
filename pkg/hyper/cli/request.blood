@@ -52,69 +52,46 @@ priv fn connection(m: cli.Matches, at: cli.CmdId, spec: hyper.Spec, name: str, u
     }
 }
 
-/// What the parameters and the API key fill. The path starts as the one of the route.
-priv struct Parts { path: str, query: str = "", cookies: str = "", headers: Vec<(str, str)> = [] }
-
-/// Adds one value that is safe in its place. A path has its values in the text of the route.
-priv fn Parts.put(mut parts: Parts, at: hyper.Where, name: str, text: str) {
-    match at {
-        .Path => (),
-        .Query => {
-            parts.query.push(if parts.query.is_empty() { "?" } else { "&" })
-            std.url.push_query(mut parts.query, name, text)
-        },
-        .Header => parts.headers.push((name.clone(), text.clone())),
-        .Cookie => {
-            if !parts.cookies.is_empty() { parts.cookies.push("; ") }
-            parts.cookies.push("$name=$text")
-        },
-    }
-}
-
-/// Checks the flags of the parameters, and puts each value in its place.
-priv fn place_flags(m: cli.Matches, c: Command, defs: hyper.Defs, mut parts: Parts, mut wrong: Vec<str>) {
-    let none = hyper.Rules {}
+/// Checks the flags of the parameters, and gives their texts.
+priv fn texts_of(m: cli.Matches, c: Command, defs: hyper.Defs, mut wrong: Vec<str>) -> Vec<(u64, Vec<str>)> {
+    let out: Vec<(u64, Vec<str>)> = []
     for f in c.flags {
         let .Param(i) = f.into else { continue }
-        let p = c.endpoint.params[i]
-        for text in cli.texts(m, c.id, f.key) {
-            let ty = defs.plain(p.ty)
-            let one: hyper.Type = match ty { .List { item } => defs.plain(item.view()), other => other.clone() }
-            for issue in issues_of(text, one, if ty is .List { .. } { none } else { p.rules }, defs) { wrong.push("${f.shown} $issue") }
-            if p.at is .Path {
-                let rest: bool = parts.path.ends_with("*${p.wire}")
-                let .Some(safe) = path_text(text, rest) else { wrong.push("${f.shown} is not a path segment"); continue }
-                parts.path = parts.path.replace(if rest { "*${p.wire}" } else { "{${p.wire}}" }, safe)
-            } else if p.at is .Cookie && !cookie_ok(text) {
-                wrong.push("${f.shown} has a character that a cookie cannot hold")
-            } else { parts.put(p.at, p.wire, text) }
-        }
+        let texts = cli.texts(m, c.id, f.key)
+        if texts.is_empty() { continue }
+        let ty = defs.plain(c.endpoint.params[i].ty)
+        let one: hyper.Type = match ty { .List { item } => defs.plain(item.view()), other => other.clone() }
+        let rules = if ty is .List { .. } { hyper.Rules {} } else { c.endpoint.params[i].rules.clone() }
+        for text in texts { for issue in issues_of(text, one, rules, defs) { wrong.push("${f.shown} $issue") } }
+        out.push((i, texts))
     }
+    out
+}
+
+priv fn flag_of(c: Command, param: u64) -> str {
+    for f in c.flags { if f.into is .Param(i) && i == param { return f.shown.clone() } }
+    c.endpoint.params[param].name.clone()
 }
 
 /// The request for the command `c`, or every reason why there is none.
 priv fn build(m: cli.Matches, c: Command, to: Connection, defs: hyper.Defs) -> http.ClientRequest needs { std.sys.Fs, std.sys.Stdio } fails { Refused } {
     let e = c.endpoint
     let wrong: Vec<str> = []
-    let parts = Parts { path: e.path.clone() }
-    place_flags(m, c, defs, mut parts, mut wrong)
-    if to.key is .Some(k) {
-        if k.0 is .Cookie && !cookie_ok(k.2) { fail refuse("the API key has a character that a cookie cannot hold") }
-        parts.put(k.0, k.1, k.2)
+    let values = texts_of(m, c, defs, mut wrong)
+    let body: Option<hyper.internal.SentBody> = if e.body.media.is_empty() { .None } else { .Some(body_of(m, c, defs, mut wrong)?) }
+    let sent = hyper.internal.Sent { target: "" }
+    match hyper.internal.write_request(e, values, body) {
+        .Ok(x) => sent = x.clone(),
+        .Err(all) => for x in all { wrong.push("${flag_of(c, x.param)} ${x.why}") },
     }
-    let headers = parts.headers.clone()
-    if !parts.cookies.is_empty() { headers.push(("Cookie", parts.cookies.clone())) }
-
-    let body: Vec<u8> = if e.body.media.is_empty() { [] } else { body_of(m, c, defs, mut wrong)? }
     if wrong.len() > 0 { fail Refused { lines: wrong } }
 
-    let r = http.ClientRequest.new(e.method, "${to.url}${parts.path}${parts.query}").with_timeout(http.ClientTimeout {
+    if to.key is .Some(k) && !sent.put(k.0, k.1, k.2) { fail refuse("the API key has a character that a cookie cannot hold") }
+    let headers = sent.headers.clone()
+    let r = http.ClientRequest.new(e.method, "${to.url}${sent.target}").with_timeout(http.ClientTimeout {
         connect_ms: std.num.min(to.timeout_ms, 10_000), headers_ms: to.timeout_ms, total_ms: to.timeout_ms, idle_ms: to.timeout_ms,
     })
-    if !e.body.media.is_empty() {
-        r = r.with_bytes_body(move body)
-        headers.push(("Content-Type", e.body.media.clone()))
-    }
+    if body.is_some() { r = r.with_bytes_body(sent.body.clone()) }
     if !to.token.is_empty() { headers.push(("Authorization", "Bearer ${to.token}")) }
     else if !to.user.is_empty() { headers.push(("Authorization", "Basic ${std.enc.base64_str(to.user, .Standard)}")) }
     for line in to.headers {
@@ -134,25 +111,6 @@ priv fn issues_of(text: str, ty: hyper.Type, rules: hyper.Rules, defs: hyper.Def
     let value = try std.json.decode<std.json.Value>(hyper.internal.text_as_json(text, ty, defs))
     let .Ok(v) = value else { return ["is not valid"] }
     [i.message.clone() for i in hyper.internal.validate_at(v, ty, rules, defs, "")]
-}
-
-/// `text` escaped for a path. A `.` or `..` segment would name another path, so it is refused.
-priv fn path_text(text: str, rest: bool) -> Option<str> {
-    let out = ""
-    let parts: Vec<str> = if rest { text.split("/") } else { [text.clone()] }
-    for i in 0..parts.len() {
-        if parts[i].is_empty() || parts[i] == "." || parts[i] == ".." { return .None }
-        if i > 0 { out.push("/") }
-        std.url.encode_component(mut out, parts[i])
-    }
-    .Some(out)
-}
-
-priv fn cookie_ok(text: str) -> bool {
-    for b in std.bytes.of_str(text) {
-        if b <= ' ' || b >= 127 || b == ';' || b == ',' || b == '"' || b == '\\' { return false }
-    }
-    true
 }
 
 /// The most that a body may have, so that an endless input does not fill the memory.
@@ -177,13 +135,17 @@ priv fn read_body(text: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fail
     try { std.sys.Fs.read(file)? } catch { std.sys.IoError { .. } => fail refuse("the file $file could not be read") }
 }
 
-priv fn body_of(m: cli.Matches, c: Command, defs: hyper.Defs, mut wrong: Vec<str>) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { Refused } {
+priv fn body_of(m: cli.Matches, c: Command, defs: hyper.Defs, mut wrong: Vec<str>) -> hyper.internal.SentBody needs { std.sys.Fs, std.sys.Stdio } fails { Refused } {
     let media = c.endpoint.body.media
     let given = cli.texts(m, c.id, "body").get_cloned(0)
     let raw: Option<Vec<u8>> = match given { .Some(text) => .Some(read_body(text)?), .None => .None }
     if media != "application/json" && media != "application/x-www-form-urlencoded" {
-        return raw ?? fail refuse("--body is required")
+        return .Raw { bytes: raw ?? fail refuse("--body is required") }
     }
+
+    // An optional body that nobody mentions stays out.
+    let set = c.flags.any({ f => f.into is .Field(_) && !cli.texts(m, c.id, f.key).is_empty() })
+    if raw is .None && !set && c.endpoint.body.ty is .Maybe { .. } { return .Value { value: .Null } }
 
     let base: std.json.Value = .Null
     if raw is .Some(bytes) {
@@ -195,7 +157,7 @@ priv fn body_of(m: cli.Matches, c: Command, defs: hyper.Defs, mut wrong: Vec<str
     for i in hyper.internal.validate_at(value, c.endpoint.body.ty, hyper.Rules {}, defs, "") {
         wrong.push("${shown_of(c, i.path)} ${i.message}")
     }
-    if media == "application/json" { std.bytes.of_str(value.encode()) } else { std.bytes.of_str(form_of(value)) }
+    .Value { value }
 }
 
 /// `base` with the value of each flag for a field in its place.
@@ -232,22 +194,4 @@ priv fn shown_of(c: Command, path: str) -> str {
         }
     }
     "--body ($path)"
-}
-
-priv fn form_of(value: std.json.Value) -> str {
-    let out = ""
-    if value is .Object { keys, values } {
-        for i in 0..keys.len() {
-            if values[i] is .List { items } {
-                for j in 0..items.len() { form_pair(mut out, keys[i], items[j]) }
-            } else { form_pair(mut out, keys[i], values[i]) }
-        }
-    }
-    out
-}
-
-priv fn form_pair(mut out: str, key: str, value: std.json.Value) {
-    if value.is_null() { return }
-    if !out.is_empty() { out.push("&") }
-    std.url.push_query(mut out, key, value.as_str() ?? value.encode())
 }

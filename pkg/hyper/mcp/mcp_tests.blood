@@ -37,6 +37,8 @@ shareable service Orders {
     @hyper.raw_body(data)
     fn blob(data: Vec<u8>) -> Vec<u8>
 
+    @hyper.post(path: "/notes", tool: true)
+    fn note(order: Option<Order>) -> str
     @hyper.get(path: "/files/*rest", tool: true)
     fn file(rest: str) -> str
 
@@ -58,6 +60,7 @@ layer OrdersLive: Orders {
     fn remove(id: str, who: hyper.Principal) {}
     fn whoami(tenant: Option<str>, auth: Option<str>, sid: Option<str>) -> str { "${tenant ?? "-"} ${auth ?? "-"} ${sid ?? "-"}" }
     fn blob(data: Vec<u8>) -> Vec<u8> { data.clone() }
+    fn note(order: Option<Order>) -> str { match order { .Some(o) => o.item.clone(), .None => "no order" } }
     fn file(rest: str) -> str { rest.clone() }
     fn secret() -> str { "SECRET" }
     fn hidden() -> str { "SECRET" }
@@ -116,7 +119,7 @@ test "the handshake takes the version of the client or gives the latest one" {
 
 test "only the operations that say so are tools" {
     let names: Vec<str> = [e.id() for e in Orders.spec().tools()]
-    assert names == ["orders_get", "orders_list", "orders_add", "orders_remove", "orders_whoami", "orders_blob", "orders_file"]
+    assert names == ["orders_get", "orders_list", "orders_add", "orders_remove", "orders_whoami", "orders_blob", "orders_note", "orders_file"]
     let s = Orders.spec()
     s.endpoints[0].stream = true
     assert !s.tools().any({ e => e.id() == "orders_get" })
@@ -147,6 +150,7 @@ test "a call answers with text and structured content" {
         assert tool("orders_list", r#"{"limit":5,"tags":["a b","c&d"]}"#).contains(r#""structuredContent":{"result":[{"id":5,"item":"a b+c&d","note":null}]}"#)
         assert tool("orders_add", r#"{"body":{"id":18446744073709551615,"item":"é"}}"#).contains(r#""structuredContent":{"id":18446744073709551615,"item":"é","note":null}"#)
         assert tool("orders_file", r#"{"rest":"a b/c.txt"}"#).contains("a b/c.txt")
+        for none in ["{}", "{\"body\":null}"] { assert tool("orders_note", none).contains("no order") }
         assert tool("orders_blob", r#"{"body":"/wA="}"#).contains(r#""mimeType":"application/octet-stream","blob":"/wA=""#)
     }
 }
@@ -275,10 +279,10 @@ test "a tool that reads is a resource" {
 
 test "the audit names the tools that change data without auth" {
     let a = audit(Orders.spec())
-    assert a.operations == 8 && a.tools.len() == 7
-    assert a.open_writes == ["orders_add", "orders_blob"] && a.undescribed.contains("orders_blob")
+    assert a.operations == 9 && a.tools.len() == 8
+    assert a.open_writes == ["orders_add", "orders_blob", "orders_note"] && a.undescribed.contains("orders_blob")
     let text = a.text()
-    assert text.contains("7 of 8 operations are tools.") && text.contains("DELETE /v1/orders/{id}  orders_remove [auth]") && text.contains("Anybody can change data with: orders_add, orders_blob.")
+    assert text.contains("8 of 9 operations are tools.") && text.contains("DELETE /v1/orders/{id}  orders_remove [auth]") && text.contains("Anybody can change data with: orders_add, orders_blob, orders_note.")
 }
 
 fn answer_stdio(input: str, options: StdioOptions) -> str needs { hyper.App } {
@@ -338,7 +342,7 @@ test "the developer tools show the routes, one route and the audit" {
         assert one.contains(r#""input":{"type":"object","properties":{"id":{"type":"string""#) && one.contains(r#""code":"order_missing""#)
         let missing = dev_call("get_route", r#"{"method":"GET","path":"/v1/hidden"}"#)
         assert missing.contains("route_not_found") && missing.contains(r#""isError":true"#)
-        assert dev_call("audit_tools").contains(r#""open_writes":["orders_add","orders_blob"]"#)
+        assert dev_call("audit_tools").contains(r#""open_writes":["orders_add","orders_blob","orders_note"]"#)
     }
 }
 

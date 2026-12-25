@@ -6,7 +6,7 @@ The output `hyper.mcp` gives the tools of an API to models. The user page is [[d
 
 A tool call becomes a request in memory that goes through `hyper.App`. No code calls an operation on its own, so no plugin, guard or check can be missing.
 
-[[pkg/hyper/mcp/tools.blood]] writes the request, and [[pkg/hyper/mcp/server.blood]] sends it. Before it sends, it asks the router where the path leads. An `id` of `secret` in `/orders/{id}` names the path of `/orders/secret`, which may be no tool, and the server refuses it.
+[[pkg/hyper/mcp/tools.blood]] turns the arguments into values, [[pkg/hyper/request_writer.blood]] writes the request, and [[pkg/hyper/mcp/server.blood]] sends it. Before it sends, it asks the router where the path leads. An `id` of `secret` in `/orders/{id}` names the path of `/orders/secret`, which may be no tool, and the server refuses it.
 
 The caller travels in two ways. Its headers go into the request, so an auth plugin inside finds it again, and what a plugin outside has set goes into the context.
 
