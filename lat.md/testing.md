@@ -15,6 +15,12 @@ One function, `breaches`, says whether a reply is one that the spec promises. Th
 
 It keeps no time for its cookies. A test that moves the clock then sees whether the server refuses the old session, and not whether the browser forgot it.
 
+## What stays open
+
+[[pkg/hyper/testing/open.blood]] plays the callers of WebSockets and event streams, without a server.
+
+The hub, the plugins and the `Sockets` of the app are the real ones, because a hub that a test writes for itself shows only what the author believed. The answer in memory cannot say what it waits for, so a layer around the app takes it from the context, with the function that the server uses too.
+
 ## The fuzzer
 
 It makes input from the description, and the server reads it with the codec and the checks. So it also proves that the derive writes a description that agrees with the code.

@@ -7,6 +7,7 @@
 /// [[run_live]] keeps an answer open. `hyper.call` and [[run]] send the first events and end, and refuse [[chunks]] with `501`.
 namespace hyper
 
+@derive(Eq, Show)
 pub struct Event {
     pub data: str,
     /// The name that a browser listens to, or `""` for `message`.

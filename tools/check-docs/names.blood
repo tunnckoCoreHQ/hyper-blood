@@ -162,6 +162,22 @@ fn empty_request() -> hyper.Ctx fails { std.NotFound } {
     hyper.Ctx.new(http.Request.from_wire(req, move raw))
 }
 
+@derive(hyper.Api)
+pub shareable service Chat { @hyper.get(path: "/chat/{room}", stream: true, auth: true) fn chat(mut c: hyper.Ctx, room: str) -> http.Response }
+
+pub layer ChatLive: Chat { fn chat(mut c: hyper.Ctx, room: str) -> http.Response { hyper.upgrade(mut c, room) } }
+
+pub layer Room: hyper.Sockets needs { hyper.SocketHub } {
+    fn opened(id: u64, key: str) { hyper.SocketHub.join(id, key) }
+    fn message(id: u64, message: hyper.Message) { if message is .Text(text) { let _ = hyper.SocketHub.send(id, .Text("you said $text")) } }
+    fn closed(id: u64) {}
+}
+
+@derive(hyper.Api)
+pub shareable service News { @hyper.get(path: "/news", stream: true) fn news(mut c: hyper.Ctx) -> http.Response }
+
+pub layer NewsLive: News { fn news(mut c: hyper.Ctx) -> http.Response { c.subscribe("news"); hyper.events(mut c, [hyper.Event { data: "hello" }]) } }
+
 let c = empty_request()?
 
 let secret = "a secret that is only in this check"

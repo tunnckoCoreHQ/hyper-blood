@@ -59,19 +59,26 @@ hyper.upgrade(mut c, room, ["https://app.example.com"])
 
 ## Test it
 
-`hyper.SocketHub` has the five functions of the table. So a test can write its own layer of it, call the layer of your `hyper.Sockets`, and look at what it sent:
+`hyper.testing.Sockets` plays the callers. It needs no server, no port and no waiting, and everything else is real: the plugins, the operation, your `hyper.Sockets` and the hub.
 
 ```rust
-pub layer Written: hyper.SocketHub needs { std.sys.Stdio } {
-    fn send(id: u64, message: hyper.Message) -> bool { std.sys.Stdio.eprintln("$id: $message"); true }
-    fn join(id: u64, room: str) {}
-    fn leave(id: u64, room: str) {}
-    fn publish(room: str, message: hyper.Message) -> u64 { 0 }
-    fn close(id: u64) {}
+test "the room repeats what somebody says" {
+    provide { hyper.SocketHub.Memory, Room, ChatLive, Chat.App } {
+        let (chat, ada) = (hyper.testing.Sockets.new(), hyper.testing.known("ada"))
+        let a = chat.connect(mut ada, hyper.testing.get("/chat/red"))
+        chat.say(a, "hi")
+        assert chat.heard(a) == [hyper.Message.Text("you said hi")]
+
+        hyper.testing.get("/chat/red").websocket().send().expect_problem(401, "unauthorized")
+    }
 }
 ```
 
-The server does not run with such a layer. It needs `hyper.SocketHub.Memory`.
+- `connect` sends the request of a [visitor](testing.md#visitors) with the headers of a WebSocket, and gives the id of the connection. The test fails when the app refuses it.
+- `say(id, text)` and `send(id, message)` come from the caller.
+- `heard(id)` gives what the caller got since the last time.
+- `leave(id)` is a caller that goes away, and `is_open(id)` says whether the hub ended the connection.
+- `Request.websocket()` adds the headers, for a test of a refusal.
 
 ## Limits
 

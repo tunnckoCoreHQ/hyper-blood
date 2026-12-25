@@ -65,7 +65,22 @@ You choose the `id`, and it must be different for each open body. `closed` runs 
 
 ## Test it
 
-`hyper.call` gives the first events and does not wait. For a body in parts, provide `hyper.HttpLive` and use `http.call_exchange`.
+`hyper.testing.Streams` plays the callers of an event stream, without a server and without waiting:
+
+```rust
+test "everybody hears the news" {
+    provide { std.sys.Random.Live, http.SseHub.Memory(http.SseHubConfig {}), NewsLive, News.App } {
+        let (news, ada) = (hyper.testing.Streams.new(), hyper.testing.Visitor {})
+        let a = news.open(mut ada, hyper.testing.get("/news"))
+        let _ = hyper.publish("news", hyper.Event { data: "rain" })
+        assert news.heard(a) == [hyper.Event { data: "hello" }, hyper.Event { data: "rain" }]
+    }
+}
+```
+
+`heard(id)` gives the events since the last time, and `leave(id)` is a caller that goes away. A route without `stream: true` fails the test, as it fails on the server.
+
+`hyper.call` gives the first events as text, and does not wait. For a body in parts, provide `hyper.HttpLive` and use `http.call_exchange`.
 
 ## Limits
 

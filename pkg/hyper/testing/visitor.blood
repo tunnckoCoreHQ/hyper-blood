@@ -26,7 +26,18 @@ pub fn known(subject: str, scopes: str = "") -> Visitor {
 /// Sends the request, and keeps the cookies of the reply. What the request says by itself wins over the visitor.
 ///
 /// It keeps no time, so an old cookie still goes out, and the server has to refuse it.
-pub fn Visitor.send(mut v: Visitor, move r: Request) -> Reply needs { hyper.App } {
+pub fn Visitor.send(mut v: Visitor, move r: Request) -> Reply needs { hyper.App } { v.ask(move r) }
+
+/// Like [[Visitor.send]], for an answer that stays open. The reply is its head.
+fn Visitor.open(mut v: Visitor, move r: Request) -> (Reply, hyper.Live) needs { hyper.App } {
+    let slot = std.sync.Shared.new_mutex<hyper.Live>(.None)
+    let reply = provide { Caught(slot) } { v.ask(move r) }
+    let live = std.sync.Shared.with_mutex(slot, { s => s.clone() })
+    std.sync.Shared.release_mutex(move slot)
+    (reply, live)
+}
+
+priv fn Visitor.ask(mut v: Visitor, move r: Request) -> Reply needs { hyper.App } {
     let lines = r.lines.concat(v.headers)
     let jar = r.jar.clone()
     for name in v.cookies.keys_view() {
@@ -46,6 +57,17 @@ pub fn Visitor.send(mut v: Visitor, move r: Request) -> Reply needs { hyper.App 
         if line.contains("Max-Age=0") { let _ = v.cookies.remove(pair[0..at].clone()) } else { v.cookies.insert(pair[0..at].clone(), pair[at + 1..].clone()) }
     }
     reply
+}
+
+/// Keeps what an open answer waits for, because the answer in memory cannot say it.
+priv layer Caught(slot: std.sync.Shared<std.sync.Mutex<hyper.Live>>): hyper.App needs { hyper.App } {
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        let answer = hyper.App.handle(mut c)
+        let live = hyper.internal.take_open(mut c, mut answer)
+        std.sync.Shared.with_mutex(slot, { mut s => s = live.clone() })
+        answer
+    }
+    ..
 }
 
 /// Stands around the app of a test, and gives a request what a socket and an auth plugin would have found.
