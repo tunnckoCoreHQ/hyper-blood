@@ -146,3 +146,42 @@ test "two types with one short name keep apart, also when one stands in the stru
     // The struct only groups the parameters, so no output names it.
     assert s.defs.items.len() == 2
 }
+
+@derive(hyper.Schema)
+struct Sought { tags: Vec<str>, @hyper.Schema(min_len: 1) kinds: Vec<str>, page: u32 = 1 }
+@derive(hyper.Api)
+shareable service Finder {
+    @hyper.get(path: "/find")
+    @hyper.query_struct(search)
+    fn find(search: Sought) -> str
+    @hyper.post(path: "/find")
+    @hyper.form(search)
+    fn sent(search: Sought) -> str
+    @hyper.get(path: "/labels")
+    @hyper.headers(labels: "X-Label")
+    fn labels(labels: Vec<str>) -> str
+}
+layer FinderLive: Finder {
+    fn find(search: Sought) -> str { "${search.tags.len()} ${search.kinds.len()}" }
+    fn sent(search: Sought) -> str { "${search.tags.len()} ${search.kinds.len()}" }
+    fn labels(labels: Vec<str>) -> str { std.text.join(labels, "|") }
+}
+
+test "a list that has no item is an empty list, in a query and in a form" {
+    provide { FinderLive, Finder.App } {
+        let e = hyper.App.spec().endpoints[0]
+        // On the wire, an empty list and no list are the same.
+        for p in e.params { assert !p.required }
+        hyper.testing.get("/find?kinds=a").send().expect_text("0 1")
+        hyper.testing.get("/find").send().expect_issue("query.kinds", "too_short")
+        hyper.testing.post("/find").form("kinds", "a").send().expect_text("0 1")
+    }
+}
+
+test "a list in a header has every line and every item" {
+    provide { FinderLive, Finder.App } {
+        for (lines, want) in [("X-Label: a\r\nx-label: b\r\n", "a|b"), ("X-Label: a, b ,c\r\n", "a|b|c"), ("X-Label: a,,\r\nX-Label: b,\r\n", "a|b"), ("X-Label:\r\n", ""), ("", "")] {
+            assert (std.bytes.to_str(hyper.call(.Get, "/labels", lines).body.as_bytes()) ?? "") == want
+        }
+    }
+}

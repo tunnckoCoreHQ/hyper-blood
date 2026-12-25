@@ -101,7 +101,7 @@ priv layer LiveExchange: http.Exchange needs { App, hyper.internal.Peers, Source
     fn check_head(meta: http.RequestMeta, _req: http.Request) -> http.ExchangeHeadVerdict { let _ = hyper.internal.Peers.of(meta.conn_id); .Proceed }
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        let Turn { answer, open: settled } = tn_open(mut req, hyper.internal.Peers.of(meta.conn_id), hyper.internal.SocketLane.is_open())
+        let Turn { answer, open: settled } = tn_open(mut req, hyper.internal.Peers.of(meta.conn_id), .Open { sockets: hyper.internal.SocketLane.is_open() })
         if settled.lost is .Some(id) { Source.closed(id) }
         match settled.live {
             .None => .Reply(answer),
@@ -137,6 +137,7 @@ priv layer LiveExchange: http.Exchange needs { App, hyper.internal.Peers, Source
         // A server with TLS refuses the upgrade after the operation took it.
         let _ = std.sync.Shared.with_mutex(keys, { mut m => m.remove(meta.request_id) })
         if std.sync.Shared.with_mutex(open, { mut m => m.remove(meta.request_id) }) is .Some(id) { Source.closed(id) }
+        if hyper.internal.Peers.lost(meta.request_id) is .Some(id) { Source.closed(id) }
     }
 }
 

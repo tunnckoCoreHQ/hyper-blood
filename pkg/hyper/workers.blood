@@ -63,7 +63,9 @@ priv layer WkHandler: http.WorkerHandler needs { App, hyper.internal.Peers } fai
 /// Runs one operation, on whatever thread.
 priv fn wk_answer(own: http.Router, meta: http.RequestMeta, mut req: http.Request) -> http.Outcome needs { App, hyper.internal.Peers } {
     if meta.route_id >= WK_REST && meta.route_id != http.NO_ROUTE { wk_unmatch(own, mut req) }
-    .Reply(tn_whole(mut req, hyper.internal.Peers.of(meta.conn_id), .Worker))
+    let Turn { answer, open } = tn_open(mut req, hyper.internal.Peers.of(meta.conn_id), .Worker)
+    if open.lost is .Some(body) { hyper.internal.Peers.lose(meta.request_id, body) }
+    .Reply(answer)
 }
 
 /// Makes `req` what it is on a server without the routes of [[WkFront]].

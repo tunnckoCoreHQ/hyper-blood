@@ -39,11 +39,11 @@ priv fn tn_whole(mut req: http.Request, peer: str, lane: Lane) -> http.Response 
 /// What a server for open answers has to do.
 priv struct Turn { answer: http.Response, open: Settled }
 
-priv fn tn_open(mut req: http.Request, peer: str, sockets: bool) -> Turn needs { App } {
+priv fn tn_open(mut req: http.Request, peer: str, lane: Lane) -> Turn needs { App } {
     let c = Ctx.new(move req)
     c.peer = peer.clone()
     let answer = hyper.internal.answer(mut c)
-    let open = tn_settle(c, mut answer, .Open { sockets })
+    let open = tn_settle(c, mut answer, lane)
     let Ctx { req: back, .. } = move c
     req = move back
     Turn { answer, open }

@@ -7,6 +7,10 @@ namespace hyper
 pub shareable service hyper.internal.Peers {
     /// The address behind `id`, the same for its whole life. The first call for a connection comes from the thread of the sockets, when its first request arrives.
     fn of(id: http.ConnId) -> str
+    /// Notes on a worker that nobody will ask for the body of [[chunks]]. Only the thread of the sockets may tell the [[Source]].
+    fn lose(request: u64, body: u64)
+    /// The body that a worker noted for this request, once.
+    fn lost(request: u64) -> Option<u64>
 }
 
 priv struct Peer { conn: http.ConnId, ip: str }
@@ -15,7 +19,21 @@ priv struct Peer { conn: http.ConnId, ip: str }
 priv fn no_peers() -> std.sync.Shared<std.sync.Mutex<Map<u32, Peer>>> { std.sync.Shared.new_mutex<Map<u32, Peer>>(Map.new()) }
 
 pub layer hyper.internal.Peers.Live: hyper.internal.Peers needs { App } {
+    let bodies: std.sync.Shared<std.sync.Mutex<Map<u64, u64>>> = std.sync.Shared.new_mutex<Map<u64, u64>>(Map.new())
+    /// How many there are, so that the usual answer takes no lock.
+    let count: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
     let known: std.sync.Shared<std.sync.Mutex<Map<u32, Peer>>> = no_peers()
+
+    fn lose(request: u64, body: u64) {
+        std.sync.Shared.with_mutex(bodies, { mut b => b.insert(request, body) })
+        let _ = count.fetch_add(1, .SeqCst)
+    }
+    fn lost(request: u64) -> Option<u64> {
+        if count.load(.SeqCst) == 0 { return .None }
+        let body: Option<u64> = std.sync.Shared.with_mutex(bodies, { mut b => b.remove(request) })
+        if body.is_some() { let _ = count.fetch_sub(1, .SeqCst) }
+        body
+    }
 
     fn of(id: http.ConnId) -> str {
         // A request in memory has no connection.
@@ -34,4 +52,6 @@ priv layer HttpWhole: http.Exchange needs { App, hyper.internal.Peers } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { App.routes(mut b)? }
     fn check_head(meta: http.RequestMeta, _req: http.Request) -> http.ExchangeHeadVerdict { let _ = hyper.internal.Peers.of(meta.conn_id); .Proceed }
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome { .Reply(tn_whole(mut req, hyper.internal.Peers.of(meta.conn_id), .Whole)) }
+    // This server has no source of bodies.
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) { let _ = hyper.internal.Peers.lost(meta.request_id) }
 }

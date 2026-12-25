@@ -71,6 +71,7 @@ const PORT_FORGOT: u16 = 18473
 const PORT_FAST: u16 = 18471
 const PORT_FULL: u16 = 18472
 const PORT_TURNS: u16 = 18474
+const PORT_LOST: u16 = 18476
 
 /// How many of 100 counted requests, 4 at a time, came back before a request of 2 seconds did.
 fn before_the_slow_one() -> u64 needs { http.Client, std.sys.Clock, std.tasks.Tasks } {
@@ -198,4 +199,46 @@ test "the operations go to the workers, and a stream or a quick one does not" {
 
 fn goes_to_worker(router: http.Router, id: u32) -> bool {
     match router.policy(id) { .Some(p) => p.body_plan is .Worker { .. }, .None => false }
+}
+
+@derive(Api)
+shareable service Parts {
+    @hyper.get(path: "/forgot") fn forgot(mut c: Ctx) -> http.Response
+    @hyper.get(path: "/right", stream: true) fn right(mut c: Ctx) -> http.Response
+    @hyper.get(path: "/fast") fn ended() -> str
+}
+layer PartsLive: Parts needs { Ended } {
+    fn forgot(mut c: Ctx) -> http.Response { chunks(mut c, 7, "text/plain") }
+    fn right(mut c: Ctx) -> http.Response { chunks(mut c, 8, "text/plain") }
+    fn ended() -> str { "${Ended.sum()}" }
+}
+/// The numbers of the bodies that ended.
+shareable service Ended { fn add(id: u64); fn sum() -> u64 }
+layer EndedLive: Ended {
+    let all: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    fn add(id: u64) { let _ = all.fetch_add(id, .SeqCst) }
+    fn sum() -> u64 { all.load(.SeqCst) }
+}
+layer Short: Source needs { Ended } {
+    fn pull(_id: u64, mut out: std.bytes.Bytes) -> http.PullStep { out.push_str("x"); .Done }
+    fn closed(id: u64) { Ended.add(id) }
+}
+
+test "a body that a worker cannot send is closed as well" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, StopLive, Signalled, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), http.SseHub.None, EndedLive, Short, PartsLive, Parts.App } {
+        scope {
+            let caller = fork {
+                up(PORT_LOST)
+                let seen: Vec<u16> = [hit(PORT_LOST, .Get, "/right"), hit(PORT_LOST, .Get, "/forgot"), hit(PORT_LOST, .Get, "/forgot")]
+                // The server closes a body after its answer is out, and each request here gives it the time for that.
+                for _ in 0..100 { if Ended.sum() == 22 { break }; let _ = hit(PORT_LOST, .Get, "/fast") }
+                let sum = Ended.sum()
+                Stop.now()
+                (seen, sum)
+            }
+            let served: Option<()> = try run_live(Serve { port: PORT_LOST, workers: 2 })
+            let (seen, sum) = caller.join_ok()
+            assert served.is_some() && seen == [200, 500, 500] && sum == 22
+        }
+    }
 }

@@ -71,3 +71,30 @@ test "a proof of a key stands outside of the guard that reads the token" {
         provide { hyper.oauth.resource.Dpop("https://api.example"), hyper.oauth.resource.Guard(api.clone()) } { assert wrong().starts_with("hyper.oauth.resource.Dpop has no effect before") }
     }
 }
+
+@derive(Api)
+@hyper.api(prefix: "/one")
+shareable service OneBooks { @hyper.get(path: "/list", tool: true) fn list() -> str }
+layer OneLive: OneBooks { fn list() -> str { "one" } }
+
+test "two tools with one id are refused, with both operations by name" {
+    provide { OneLive, OneBooks.App } {
+        assert wrong() == ""
+        provide { Twin } {
+            assert wrong() == "GET /one/list and GET /two/list are one tool, `one_books_list`: rename a function or a service, or take `tool: true` from one"
+            provide { std.sys.Stdio.Null } { let ran: Option<()> = try hyper.mcp.serve_stdio(hyper.mcp.StdioOptions {}); assert ran.is_none() }
+        }
+    }
+}
+
+/// Adds the API of another module, whose service has the same name.
+layer Twin: App needs { App } {
+    fn spec() -> Spec {
+        let s = App.spec()
+        let e = s.endpoints[0].clone()
+        e.path = "/two/list"
+        s.endpoints.push(e)
+        s
+    }
+    ..
+}

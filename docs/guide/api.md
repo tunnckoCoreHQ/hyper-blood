@@ -40,7 +40,7 @@ A parameter comes from the path when the path names it. Else it comes from the q
 | `@hyper.form(login)` | A form body |
 | `@hyper.raw_body(bytes)` | The body as `Vec<u8>` |
 
-`Option<T>` makes a parameter optional, and `Vec<T>` takes it many times. These types need no attribute: `hyper.Ctx`, `hyper.Principal`, `Option<hyper.Principal>` and `http.Request`.
+`Option<T>` makes a parameter optional, and `Vec<T>` takes it many times. A list that is not there is an empty one, also in a struct for a query or a form. In a header, the items stand in one line with commas or in several lines. These types need no attribute: `hyper.Ctx`, `hyper.Principal`, `Option<hyper.Principal>` and `http.Request`.
 
 ## Schemas
 

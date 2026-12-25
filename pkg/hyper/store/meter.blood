@@ -26,10 +26,14 @@ priv fn up(a: u64, b: u64) -> u64 { a / b + (if a % b > 0 { 1 } else { 0 }) }
 pub fn meter_step(old: Option<str>, limit: u64, window_ms: u64, now: u64) -> (Metered, Option<str>) fails { Unavailable } {
     let size = limit * window_ms
     let level: u64 = 0
+    let at = now
     if old is .Some(text) {
         let parts = text.split(":")
         if parts.len() != 2 { fail Unavailable { why: "the entry is not a meter" } }
-        let gone = now.saturating_sub(count_of(parts[1])?)
+        // A call can read the clock, wait for a lock, and come after one that read it later. The time of the meter does not go back then, or the same drain counts twice. By more than a window, somebody has set the clock.
+        let before = count_of(parts[1])?
+        if before > now && before - now <= window_ms { at = before }
+        let gone = at.saturating_sub(before)
         let was = std.num.min<u64>(count_of(parts[0])?, size)
         level = if gone >= window_ms { 0 } else { was.saturating_sub(gone * limit) }
     }
@@ -39,5 +43,5 @@ pub fn meter_step(old: Option<str>, limit: u64, window_ms: u64, now: u64) -> (Me
     level += window_ms
     let room = size - level
     let wait = if room >= window_ms { 0 } else { up(window_ms - room, limit) }
-    (Metered { ok: true, left: room / window_ms, wait_ms: wait, reset_ms: up(level, limit) }, .Some("$level:$now"))
+    (Metered { ok: true, left: room / window_ms, wait_ms: wait, reset_ms: up(level, limit) }, .Some("$level:$at"))
 }

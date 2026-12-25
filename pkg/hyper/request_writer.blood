@@ -88,7 +88,7 @@ priv fn rw_problem(p: Param, path: str, text: str) -> Option<str> {
                 return .Some(if rest { "must not hold an empty segment, . or .." } else { "must be one path segment, and not empty, . or .." })
             }
         },
-        .Header => if std.bytes.of_str(text).any({ b => b < 32 || b == 127 }) { return .Some("must not hold control characters") },
+        .Header => if std.bytes.of_str(text).any({ b => b < 32 || b == 127 }) { return .Some("must not hold control characters") } else if p.ty is .List { .. } && text.contains(",") { return .Some("must not hold a comma, which separates the items") },
         .Cookie => if !rw_cookie_ok(text) { return .Some("has a character that a cookie cannot hold") },
         .Query => (),
     }

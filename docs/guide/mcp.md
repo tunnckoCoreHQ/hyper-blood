@@ -93,6 +93,8 @@ A `GET` tool is also a resource, at `api://` and its path: `api:///books`, or th
 
 ## Audit
 
+The id of a tool is the name of its service and of its function, such as `books_get`. The server does not start when two operations have the same one.
+
 `hyper.mcp.audit(Books.spec()).text()` lists the tools, and names the ones that change data without `auth: true`. Run it before you ship.
 
 ## Tools for the developer

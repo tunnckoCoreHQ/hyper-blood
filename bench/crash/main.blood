@@ -19,11 +19,14 @@ pub shareable service Crash {
     fn deep(levels: u64) -> str
     @hyper.get(path: "/trap/memory")
     fn memory(mb: u64) -> str
+    /// Starts this program once more, as an app starts a tool, and asks it whether it is a child of a supervisor.
+    @hyper.get(path: "/tool")
+    fn tool() -> str
 }
 
 priv fn down(n: u64) -> u64 { if n == 0 { 0 } else { (down(n - 1) * 31 + n) % 1_000_003 } }
 
-pub layer CrashLive: Crash needs { std.sys.Clock } {
+pub layer CrashLive: Crash needs { std.sys.Clock, std.sys.Process } {
     fn ok() -> str { "ok" }
     fn slow(ms: u32) -> str { std.sys.Clock.sleep(std.time.millis(ms.to_i64())); "slow" }
     fn index(at: u64) -> str { let v: Vec<u64> = [1, 2, 3]; "${v[at]}" }
@@ -35,6 +38,12 @@ pub layer CrashLive: Crash needs { std.sys.Clock } {
         for _ in 0..mb { all.push(Vec.filled<u8>(1_048_576, 1)) }
         "${all.len()}"
     }
+    fn tool() -> str {
+        let command = std.sys.command(std.sys.Process.self_path() ?? "")
+        command.args = ["who"]
+        let out = std.sys.Process.run(command) ?? return "it did not run"
+        out.stdout.trim().clone()
+    }
 }
 
 /// Does nothing, on a thread of its own beside the server.
@@ -43,6 +52,11 @@ priv fn idle() needs { std.sys.Clock, std.tasks.Tasks } fails { std.tasks.Cancel
 pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, http.RouteConflict } {
     let port = std.num.parse_u16(std.sys.Env.arg(1) ?? "") ?? 8080
     match std.sys.Env.arg(0) ?? "" {
+        "who" => {
+            // A child gets its options at once, and a supervisor refuses to start without a port.
+            let options: Option<Option<hyper.Serve>> = try hyper.supervise(hyper.Serve { port: 0 })
+            std.sys.Stdio.write_out(if options is .Some(.Some(_)) { "child" } else { "alone" })?
+        },
         "serve" => provide { CrashLive, Crash.App } { hyper.serve(port)? },
         "run" => provide { std.tasks.PoolTasks, CrashLive, Crash.App } { hyper.run(hyper.Serve { port })? },
         "beside" => {
