@@ -14,6 +14,8 @@ The compiler refuses a program that drops a signer without a wipe. A key that ve
 
 An RSA signer also keeps the checked form of its key. Loading one proves both primes, which takes two seconds in a build without optimization, so no function takes a JWK and signs in one step.
 
+A layer holds its keys as [[pkg/hyper/jose/signers.blood]], in a mutex, because a signer is not made for two threads at once. The mutex is a part of the type and cannot hide inside of `Signers`: Blood takes no linear struct as the state of a shared layer, only the mutex itself.
+
 ## RS256 comes from a copy
 
 The RSA private operation of `pkg/tls` is private to that package, and its public functions sign with PSS only. OpenID Connect requires `RS256`, so the folder `pkg/hyper/jose/rsa` has a copy.

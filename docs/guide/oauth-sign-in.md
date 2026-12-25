@@ -106,6 +106,8 @@ let proof = hyper.oauth.proof(signer, "GET", url, token)?
 let req = http.ClientRequest.get(url).with_header("Authorization", "DPoP $token")?.with_header("DPoP", proof)?
 ```
 
+Loading a key is slow, so an app that does this often [holds the signer](jose.md#sign) in its layer.
+
 ## When a sign-in fails
 
 | Code | Status | Reason |

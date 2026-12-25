@@ -250,27 +250,13 @@ priv fn is_openid(c: Client) -> bool { c.scopes.contains("openid") }
 
 priv fn credentials_ok(c: Client) fails { hyper.BadConfig } {
     if !c.dpop_jwk.is_empty() {
-        let made = try hyper.jose.Signer.from_jwk(c.dpop_jwk)
-        match move made {
-            .Ok(s) => {
-                let alg = s.alg().name()
-                s.wipe()
-                if !hyper.oauth.DPOP_ALGS.any({ a => a == alg }) { fail bad("DPoP does not take $alg") }
-            },
-            .Err(e) => fail bad("the dpop_jwk is refused: ${e.message()}"),
-        }
+        let key = hyper.jose.Key.from_jwk(c.dpop_jwk) catch { e => fail bad("the dpop_jwk is refused: ${e.message()}") }
+        let alg = key.alg().name()
+        if !hyper.oauth.DPOP_ALGS.any({ a => a == alg }) { fail bad("DPoP does not take $alg") }
     }
-    let signs: bool = c.auth is .PrivateKeyJwt || !c.secret_issuer.is_empty()
-    if signs {
-        let made = try hyper.jose.Signer.from_jwk(c.key_jwk)
-        match move made {
-            .Ok(s) => {
-                let symmetric: bool = s.alg().is_symmetric()
-                s.wipe()
-                if symmetric { fail bad("the key_jwk is a shared secret") }
-            },
-            .Err(e) => fail bad("the key_jwk is refused: ${e.message()}"),
-        }
+    if signs(c) {
+        let key = hyper.jose.Key.from_jwk(c.key_jwk) catch { e => fail bad("the key_jwk is refused: ${e.message()}") }
+        if key.alg().is_symmetric() { fail bad("the key_jwk is a shared secret") }
         return
     }
     if c.auth is .None {

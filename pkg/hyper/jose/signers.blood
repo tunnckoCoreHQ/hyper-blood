@@ -1,0 +1,50 @@
+/// The private keys that a layer holds while the program runs.
+namespace hyper.jose
+
+/// Loaded once, used by every worker, and wiped at the end:
+///
+///     pub layer Tokens.Live(jwks: Vec<str>): Tokens fails { hyper.jose.Error } {
+///         let keys: std.sync.Shared<std.sync.Mutex<hyper.jose.Signers>> = hyper.jose.Signers.load(jwks)?
+///         defer hyper.jose.Signers.wipe(move keys)
+///         fn issue(claims: str) -> str fails { hyper.jose.Error } { hyper.jose.Signers.sign(keys, claims)? }
+///     }
+///
+/// They are in a mutex, because a [[Signer]] is not made for two threads at once. The compiler takes the state of a shared layer only with the mutex in its type, so the type cannot hide it.
+pub linear struct Signers { priv all: Vec<Signer> }
+
+/// Loads private JWKs. The first one signs what names no algorithm. An empty list signs nothing.
+pub fn Signers.load(jwks: Vec<str>) -> std.sync.Shared<std.sync.Mutex<Signers>> fails { Error } { std.sync.Shared.new_mutex(load_all(jwks)?) }
+
+priv fn load_all(jwks: Vec<str>) -> Signers fails { Error } {
+    let all = Vec.new_linear<Signer>()
+    errdefer wipe_all(move all)
+    for jwk in jwks { all.push_linear(Signer.from_jwk(jwk)?) }
+    Signers { all }
+}
+
+priv fn wipe_all(move all: Vec<Signer>) { all.drain_with({ move s => Signer.wipe(move s) }) }
+priv fn wipe_held(move s: Signers) { let Signers { all } = move s; wipe_all(move all) }
+
+pub fn Signers.wipe(move held: std.sync.Shared<std.sync.Mutex<Signers>>) { std.sync.Shared.release_mutex_with(move held, { move s => wipe_held(move s) }) }
+
+/// The keys that verify what these sign, in the order of [[Signers.load]].
+pub fn Signers.verifiers(held: std.sync.Shared<std.sync.Mutex<Signers>>) -> Vec<Key> {
+    std.sync.Shared.with_mutex(held, { s =>
+        let out: Vec<Key> = []
+        for i in 0..s.all.len() { out.push(s.all[i].verifier()) }
+        out
+    })
+}
+
+/// A token with these claims, a JSON object, from the key of `alg`, or from the first key.
+pub fn Signers.sign(held: std.sync.Shared<std.sync.Mutex<Signers>>, claims: str, typ: str = "JWT", alg: Option<Alg> = .None) -> str fails { Error } {
+    std.sync.Shared.with_mutex(held, { s => sign(s.signer(alg)?, claims, typ)? })
+}
+
+/// One of the keys, inside of `with_mutex`, for what is no plain token, such as [[hyper.oauth.proof]].
+pub fn Signers.signer(s: Signers, alg: Option<Alg> = .None) -> view Signer fails { Error } {
+    for i in 0..s.all.len() {
+        if alg is .None || alg == .Some(s.all[i].alg()) { return s.all[i] }
+    }
+    fail .UnsupportedAlg
+}

@@ -38,6 +38,12 @@ The plugin [[pkg/hyper/oauth/resource/dpop.blood]] stands apart from `Guard`, be
 
 A client repeats a request only for the error `use_dpop_nonce`. Every other error can mean that the code or the refresh token is used up.
 
+## The client and its provider
+
+The client asks [[pkg/hyper/oauth/client/link.blood]] for the metadata, a checked token, a DPoP proof and its own assertion. What was fetched, what is kept and the private keys are behind it, and no other function of the client takes a mutex.
+
+`Login` provides the link for each request over the state that it holds. A bundle could hold the state in a layer of its own, but a bundle of Blood takes no arguments.
+
 ## The API that takes tokens
 
 The plugin [[pkg/hyper/oauth/resource/resource.blood]] does not use `hyper.jwt`, because it must accept opaque tokens too and name the metadata of RFC 9728 in its challenge.
