@@ -1,0 +1,94 @@
+/// One request through the app, and what becomes of an answer that stays open: events, a body in parts, or a WebSocket.
+///
+/// The operation says so in the context, and the response beside it looks complete. So nobody reads the response alone: the servers call [[tn_whole]] or [[tn_open]], and a plugin asks [[Ctx.is_whole]].
+namespace hyper
+
+/// Whether `answer` is all that the caller gets. It is not for events, for a body in parts and for a WebSocket. A plugin that keeps, hashes or changes a body leaves such an answer alone.
+pub fn Ctx.is_whole(c: Ctx, answer: http.Response) -> bool {
+    // A proxy passes on the events of another server, and no operation of this one said so.
+    if answer.content_type.starts_with("text/event-stream") { return false }
+    match c.live { .Chunks { .. } => !tn_promised(answer), .Socket { .. } => answer.status != 101, _ => true }
+}
+
+/// Whether `answer` is still the one of [[chunks]], and not one that a plugin sent in its place.
+priv fn tn_promised(answer: http.Response) -> bool { answer.status == 200 && answer.body is .Empty }
+
+/// Where a request runs, which decides what can stay open.
+@derive(Copy)
+priv enum Lane {
+    /// The answer goes out whole, on a server without open answers and in memory.
+    Whole,
+    /// A thread beside the sockets, which cannot keep an answer open.
+    Worker,
+    /// The thread of the sockets on a server for open answers. `sockets` says whether it runs WebSockets.
+    Open { sockets: bool },
+}
+
+/// The answer to send, on a server or a thread that keeps none open.
+priv fn tn_whole(mut req: http.Request, peer: str, lane: Lane) -> http.Response needs { App } {
+    let c = Ctx.new(move req)
+    c.peer = peer.clone()
+    let answer = hyper.internal.answer(mut c)
+    // The usual answer is whole, and pays for nothing here.
+    if !(c.live is .None) { let _ = tn_settle(c, mut answer, lane) }
+    let Ctx { req: back, .. } = move c
+    req = move back
+    answer
+}
+
+/// What a server for open answers has to do.
+priv struct Turn { answer: http.Response, open: Settled }
+
+priv fn tn_open(mut req: http.Request, peer: str, sockets: bool) -> Turn needs { App } {
+    let c = Ctx.new(move req)
+    c.peer = peer.clone()
+    let answer = hyper.internal.answer(mut c)
+    let open = tn_settle(c, mut answer, .Open { sockets })
+    let Ctx { req: back, .. } = move c
+    req = move back
+    Turn { answer, open }
+}
+
+/// `live` is what there is to do beyond sending the answer, and `.None` when that is all.
+/// `lost` is a body that [[chunks]] promised and that nobody will ask for, because the answer is another one now.
+priv struct Settled { live: Live, lost: Option<u64> }
+
+/// Puts a refusal in the place of an answer that this lane cannot keep open.
+priv fn tn_settle(c: Ctx, mut answer: http.Response, lane: Lane) -> Settled {
+    let asked = tn_live(c, answer)
+    let refused = tn_refused(asked, lane)
+    // Without a place for open answers, the first events go out and the stream ends.
+    let live: Live = if refused.is_none() && lane is .Open { .. } { asked } else { .None }
+    let lost: Option<u64> = if c.live is .Chunks { id } && live is .None { .Some(id) } else { .None }
+    if refused is .Some(why) {
+        answer = why
+        if c.safe_headers { rp_safe(mut answer) }
+    }
+    Settled { live, lost }
+}
+
+/// What the operation asked for, unless a plugin sent another answer in its place.
+priv fn tn_live(c: Ctx, answer: http.Response) -> Live {
+    let holds = match c.live {
+        .None => false,
+        .Events { topics, .. } => !topics.is_empty() && answer.status == 200 && answer.content_type.starts_with("text/event-stream"),
+        .Chunks { .. } => tn_promised(answer),
+        .Socket { .. } => answer.status == 101,
+    }
+    if holds { c.live.clone() } else { .None }
+}
+
+priv fn tn_refused(live: Live, lane: Lane) -> Option<http.Response> {
+    if live is .None { return .None }
+    match lane {
+        .Worker => .Some(problem(500, "stream_not_declared", "This answer stays open, but its route does not say so.", "Write `stream: true` on the route.")),
+        .Whole => match live {
+            .Chunks { .. } => .Some(problem(501, "no_streams", "This server sends no body in parts.", "Start the app with `hyper.run_live`.")),
+            .Socket { .. } => .Some(tn_no_sockets()),
+            _ => .None,
+        },
+        .Open { sockets } => if live is .Socket { .. } && !sockets { .Some(tn_no_sockets()) } else { .None },
+    }
+}
+
+priv fn tn_no_sockets() -> http.Response { problem(501, "no_websockets", "This server does not run WebSockets.") }

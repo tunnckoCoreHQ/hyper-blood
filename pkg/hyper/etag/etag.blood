@@ -35,8 +35,7 @@ pub layer Plugin(config: Config): hyper.App needs { hyper.App } {
         if !reads || (answer.status != 200 && answer.status != 203) { return answer }
 
         let cache = std.text.ascii_lower_str(c.reply_header(answer, "Cache-Control") ?? "")
-        let kind = c.reply_header(answer, "Content-Type") ?? ""
-        if cache.contains("no-store") || kind.starts_with("text/event-stream") { return answer }
+        if cache.contains("no-store") || !c.is_whole(answer) { return answer }
 
         let given = c.reply_header(answer, "ETag")
         if given is .None && answer.body.len() < config.min_bytes { return answer }

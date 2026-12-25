@@ -60,18 +60,7 @@ pub shareable service App {
 /// Runs a [[App]] on `pkg/http`.
 pub layer Http: http.App needs { App } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { App.routes(mut b)? }
-    fn handle(mut req: http.Request) -> http.Response { ap_answer(mut req, App.peer()) }
-}
-
-/// Answers a request from `peer` whole, on a server that keeps no answer open.
-priv fn ap_answer(mut req: http.Request, peer: str) -> http.Response needs { App } {
-    let c = Ctx.new(move req)
-    c.peer = peer.clone()
-    let answer = hyper.internal.answer(mut c)
-    if c.live is .Socket { .. } && answer.status == 101 { answer = problem(501, "no_websockets", "This server does not run WebSockets.") }
-    let Ctx { req: back, .. } = move c
-    req = move back
-    answer
+    fn handle(mut req: http.Request) -> http.Response { tn_whole(mut req, App.peer(), .Whole) }
 }
 
 /// Serves the app on `127.0.0.1` until the process ends. [[run]] has the options and a clean stop.

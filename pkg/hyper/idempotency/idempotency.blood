@@ -42,8 +42,8 @@ priv fn valid_key(k: str) -> bool {
 }
 
 /// A retry repeats these: nothing happened yet, or it went wrong.
-priv fn is_final(r: http.Response) -> bool {
-    match r.status { 401 | 403 | 408 | 409 | 425 | 429 => false, s => s < 500 } && !r.content_type.starts_with("text/event-stream")
+priv fn is_final(c: hyper.Ctx, r: http.Response) -> bool {
+    match r.status { 401 | 403 | 408 | 409 | 425 | 429 => false, s => s < 500 } && c.is_whole(r)
 }
 
 priv fn replay(kept: str) -> http.Response {
@@ -106,7 +106,7 @@ pub layer Plugin(move config: Config): hyper.App needs { hyper.App, hyper.store.
         let answer = hyper.App.handle(mut c)
         // An auth plugin on the inside: the key did not hold who calls, so nobody gets this answer again.
         let named_inside = stranger && c.principal is .Some(_)
-        if is_final(answer) && !named_inside {
+        if is_final(c, answer) && !named_inside {
             held.finish(std.json.encode(hyper.store.Answer.of(c, answer, before)), times.keep_ms)
         } else { held.release() }
         answer

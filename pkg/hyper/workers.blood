@@ -63,17 +63,7 @@ priv layer WkHandler: http.WorkerHandler needs { App, hyper.internal.Peers } fai
 /// Runs one operation, on whatever thread.
 priv fn wk_answer(own: http.Router, meta: http.RequestMeta, mut req: http.Request) -> http.Outcome needs { App, hyper.internal.Peers } {
     if meta.route_id >= WK_REST && meta.route_id != http.NO_ROUTE { wk_unmatch(own, mut req) }
-    let c = Ctx.new(move req)
-    c.peer = hyper.internal.Peers.of(meta.conn_id)
-    let answer = hyper.internal.answer(mut c)
-
-    let open: bool = match c.live { .None => false, .Events { topics, .. } => !topics.is_empty(), _ => true }
-    let Ctx { req: back, .. } = move c
-    req = move back
-    if open && (answer.status == 200 || answer.status == 101) {
-        return .Reply(problem(500, "stream_not_declared", "This answer stays open, but its route does not say so.", "Write `stream: true` on the route."))
-    }
-    .Reply(answer)
+    .Reply(tn_whole(mut req, hyper.internal.Peers.of(meta.conn_id), .Worker))
 }
 
 /// Makes `req` what it is on a server without the routes of [[WkFront]].

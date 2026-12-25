@@ -5,6 +5,7 @@ namespace hyper.testing
 /// body or its problem code. Empty when the spec allows the reply.
 pub fn breaches(s: hyper.Spec, e: hyper.Endpoint, answer: http.Response) -> Vec<str> {
     if answer.status == e.status { return reply_breaches(s, e, answer) }
+    if in_parts(e, answer.status) { return [] }
     if answer.status < 400 { return ["the status ${answer.status} is not ${e.status}, the status of the operation"] }
 
     let read = try std.json.decode_bytes<hyper.Problem>(answer.body.as_bytes())
@@ -13,6 +14,9 @@ pub fn breaches(s: hyper.Spec, e: hyper.Endpoint, answer: http.Response) -> Vec<
     if e.all_failures().any({ f => f.status == answer.status && f.code == p.code }) { return [] }
     ["the spec has no failure ${answer.status} ${p.code} for this operation"]
 }
+
+/// An answer of [[hyper.chunks]] is `501` in memory, where no server makes its body.
+priv fn in_parts(e: hyper.Endpoint, status: u16) -> bool { e.stream && status == 501 }
 
 priv fn reply_breaches(s: hyper.Spec, e: hyper.Endpoint, answer: http.Response) -> Vec<str> {
     let media = e.reply.media
