@@ -25,6 +25,11 @@ pub fn audit() -> Vec<Finding> needs { hyper.App } {
         bad("sec-headers", .Warn, "Responses carry no X-Content-Type-Options: nosniff.", "Send the security headers, unless a proxy in front of the app adds them.")
     })
 
+    let broken = hyper.check_app()
+    out.push(if broken.is_empty() { good("sec-start", "The plugins can do their work, and stand in an order that works.") } else {
+        bad("sec-start", .Fail, std.text.join(broken, ". "), "The server does not start like this.")
+    })
+
     let tools = s.tools()
     if tools.len() > 0 {
         let open = [line(e) for e in tools if !e.is_read_only() && !e.auth]

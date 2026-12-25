@@ -11,6 +11,7 @@ pub layer Dpop(resource: str): hyper.App needs { hyper.App, Tokens, hyper.store.
 
     fn spec() -> hyper.Spec {
         let s = hyper.App.spec()
+        s.is_here("hyper.oauth.resource.Dpop")
         hyper.store.note_memory(mut s, "hyper.oauth.resource.Dpop")
         s.add_challenge(hyper.Challenge { scheme: "DPoP", params: [("algs", std.text.join(std.slice.to_vec(hyper.oauth.DPOP_ALGS), " "))] })
         s.add_failure(hyper.store.DOWN)

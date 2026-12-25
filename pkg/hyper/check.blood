@@ -1,0 +1,66 @@
+/// Whether an app can work as it is put together: the order of its plugins, what they need from each other, and where the server listens.
+///
+/// A plugin says its needs in `spec()`, which runs from the operations outwards. So it sees the plugins inside of it, and the ones outside answer later. An order is refused only when it is wrong in every app.
+namespace hyper
+
+/// What the plugins said about each other.
+@derive(Eq, Show)
+pub struct Order {
+    /// The plugins so far, the innermost first.
+    priv inside: Vec<str> = [],
+    /// Who waits for whom further out.
+    priv waits: Vec<(str, str)> = [],
+    priv wrong: Vec<str> = [],
+}
+
+/// Names a plugin, so that others can ask for it. Use the name that an app writes, such as `hyper.session.Sessions`.
+pub fn Spec.is_here(mut s: Spec, plugin: str) {
+    s.order.inside.push(plugin.clone())
+    s.order.waits.retain { w => w.1 != plugin }
+}
+
+/// Says that `plugin` cannot work without `other` further out, so after it in `provide`.
+pub fn Spec.needs_after(mut s: Spec, plugin: str, other: str) { s.order.waits.push((plugin.clone(), other.clone())) }
+
+/// Says that `other` cannot work inside of `plugin`, so it must not come before it in `provide`.
+pub fn Spec.never_before(mut s: Spec, plugin: str, other: str) {
+    if s.order.inside.contains(other) { s.order.wrong.push("$other has no effect before $plugin in `provide`: put it after") }
+}
+
+/// Says that `plugin` guards something by the address of the caller. Without the address it would refuse everybody, or count everybody as one.
+pub fn Spec.needs_address_of_caller(mut s: Spec, plugin: str) {
+    if s.address is .Header { s.order.wrong.push("$plugin sees the address of the proxy and not of the caller: put it before hyper.TrustedProxies or hyper.TrustedHeader in `provide`") }
+    s.needs_address.push(plugin.clone())
+}
+
+/// Everything that is wrong with this app on such a server, and an empty list when it can start. Every server asks before it listens, and a test can ask too:
+///
+///     test "the app can start" { provide { .. } { assert hyper.check_app(hyper.Serve { public: true }).is_empty() } }
+pub fn check_app(options: Serve = Serve {}) -> Vec<str> needs { App } {
+    let s = App.spec()
+    let out: Vec<str> = []
+    match (try options.place()) {
+        .Ok(place) => if ck_blind(s, place.has_addresses()) is .Some(why) { out.push(why) },
+        .Err(e) => out.push(e.path.clone()),
+    }
+    if ck_apart(s, options.child) is .Some(why) { out.push(why) }
+    for (who, what) in s.order.waits { out.push("$who needs $what: put it after $who in `provide`") }
+    for why in s.order.wrong { out.push(why.clone()) }
+    out
+}
+
+priv fn ck_blind(s: Spec, socket_works: bool) -> Option<str> {
+    if s.needs_address.is_empty() || s.address is .Header || (s.address is .Socket && socket_works) { return .None }
+    let who = std.text.join(s.needs_address, ", ")
+    .Some(if socket_works {
+        "$who needs the address of the caller: add SocketPeers of the package hyper_peers, or behind a proxy hyper.TrustedProxies or hyper.TrustedHeader"
+    } else {
+        "$who needs the address of the caller, and a server with TLS or a Unix socket cannot read it: put a proxy in front, and add hyper.TrustedProxies or hyper.TrustedHeader"
+    })
+}
+
+/// One server of several cannot hold what the others need too.
+priv fn ck_apart(s: Spec, child: Child) -> Option<str> {
+    if child.count < 2 || s.own_memory.is_empty() { return .None }
+    .Some("${std.text.join(s.own_memory, ", ")} needs a store that all ${child.count} children share, and this one is in the memory of each: use the store of hyper_sqlite or hyper_redis, or one child")
+}

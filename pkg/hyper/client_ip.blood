@@ -66,15 +66,3 @@ priv fn ci_header() -> Spec needs { App } {
     s.address = .Header
     s
 }
-
-/// Why a server cannot start: a plugin guards something by the address of the caller, and nothing
-/// tells the address. Such a plugin would refuse everybody, or count everybody as one.
-pub fn hyper.internal.address_gap(s: Spec, socket_works: bool) -> Option<str> {
-    if s.needs_address.is_empty() || s.address is .Header || (s.address is .Socket && socket_works) { return .None }
-    let who = std.text.join(s.needs_address, ", ")
-    .Some(if socket_works {
-        "$who needs the address of the caller: add SocketPeers of the package hyper_peers, or behind a proxy hyper.TrustedProxies or hyper.TrustedHeader"
-    } else {
-        "$who needs the address of the caller, and a server with TLS or a Unix socket cannot read it: put a proxy in front, and add hyper.TrustedProxies or hyper.TrustedHeader"
-    })
-}

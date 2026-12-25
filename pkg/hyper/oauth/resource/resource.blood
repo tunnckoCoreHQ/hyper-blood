@@ -161,6 +161,7 @@ pub layer Guard(move config: Config): hyper.App needs { hyper.App, Tokens } fail
 
     fn spec() -> hyper.Spec {
         let s = hyper.App.spec()
+        s.never_before("hyper.oauth.resource.Guard", "hyper.oauth.resource.Dpop")
         s.add_scheme(hyper.Scheme {
             name: "oauth",
             proof: .OAuth { metadata: hyper.oauth.metadata_url(config.authorization_servers[0]), scopes: [(x.clone(), x.clone()) for x in config.scopes] },

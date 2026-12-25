@@ -76,10 +76,9 @@ priv fn sv_alone(options: Serve, place: Place, life: Life) needs { App, std.sys.
 
 /// Where to listen. It refuses fields that do not fit together, and an app whose plugins cannot do their work there.
 priv fn sv_ready(options: Serve) -> Place needs { App } fails { std.sys.IoError } {
-    let place = options.place()?
-    if hyper.internal.address_gap(App.spec(), place.has_addresses()) is .Some(why) { fail std.sys.io(.Invalid, why) }
-    if sp_apart(App.spec(), options.child) is .Some(why) { fail std.sys.io(.Invalid, why) }
-    place
+    let wrong = check_app(options)
+    if !wrong.is_empty() { fail std.sys.io(.Invalid, std.text.join(wrong, "\n")) }
+    options.place()?
 }
 
 /// Refuses several children for answers that stay open, because a hub reaches only the callers of its own process.

@@ -79,7 +79,7 @@ pub layer Plugin(move config: Config): hyper.App needs { hyper.App } fails { hyp
 
     fn spec() -> hyper.Spec {
         let s = hyper.App.spec()
-        s.needs_address.push("hyper.ip_filter")
+        s.needs_address_of_caller("hyper.ip_filter")
         s.add_failure(denied())
         s
     }
