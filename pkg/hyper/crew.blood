@@ -281,8 +281,8 @@ priv fn cr_turn(crew: CrCrew, mut d: CrDesk, session: http.ExchangeSession, rout
     !d.reactor.is_drained()
 }
 
-/// Watches the lead, the signals and the parent of [[supervise]] until the crew ends. It runs on the thread that opened the signals.
-priv fn cr_watch(crew: CrCrew, signals: std.sys.SignalWatcher, child: Child) needs { std.sys.Poll, std.sys.Signals } {
+/// Watches the lead, the [[Life]] of the server until the crew ends. It runs on the thread that opened the signals.
+priv fn cr_watch(crew: CrCrew, life: Life) needs { App, std.sys.Clock, std.sys.Poll, std.sys.Signals } {
     let looks: u64 = 0
     let calm: u64 = 0
     let seen: u64 = 0
@@ -294,7 +294,7 @@ priv fn cr_watch(crew: CrCrew, signals: std.sys.SignalWatcher, child: Child) nee
         looks += 1
         if !watching || looks >= CR_REST_NS / CR_LOOK_NS {
             looks = 0
-            if sv_stopped(signals) || (child.count > 0 && hyper.internal.sp_orphan()) { crew.stopping.store(true, .SeqCst); crew.wake.wake() }
+            if lf_over(life) { crew.stopping.store(true, .SeqCst); crew.wake.wake() }
         }
 
         let run = crew.busy.load(.SeqCst)
@@ -328,7 +328,7 @@ priv fn CrCrew.take_over(crew: CrCrew, run: u64) {
 }
 
 /// Serves the port with `options.workers` threads beside the one that has the sockets.
-priv fn cr_serve(options: Serve, place: Place, signals: std.sys.SignalWatcher) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
+priv fn cr_serve(options: Serve, place: Place, life: Life) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
     let plan = WkPlan { own: wk_router()?, quick: wk_quick() }
     let router: http.Router = provide { hyper.internal.Peers.Live, HttpWhole, WkFront(plan) } { http.compile_exchange()? }
     let limit = http.WorkerPool.max_workers()
@@ -350,7 +350,7 @@ priv fn cr_serve(options: Serve, place: Place, signals: std.sys.SignalWatcher) n
         scope {
             let threads: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
             for id in 0..workers + 1 { threads.push_linear(fork { cr_stay(crew, id, desk, session, router, plan, sockets, options.drain_ms) }) }
-            cr_watch(crew, signals, options.child)
+            cr_watch(crew, life)
             for t in move threads { t.join_ok() }
         }
     }

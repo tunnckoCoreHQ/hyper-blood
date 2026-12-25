@@ -37,17 +37,35 @@ pub layer CrashLive: Crash needs { std.sys.Clock } {
     }
 }
 
+/// Does nothing, on a thread of its own beside the server.
+priv fn idle() needs { std.sys.Clock, std.tasks.Tasks } fails { std.tasks.Cancelled } { while true { std.tasks.sleep(std.time.millis(50))? } }
+
 pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, http.RouteConflict } {
     let port = std.num.parse_u16(std.sys.Env.arg(1) ?? "") ?? 8080
     match std.sys.Env.arg(0) ?? "" {
         "serve" => provide { CrashLive, Crash.App } { hyper.serve(port)? },
         "run" => provide { std.tasks.PoolTasks, CrashLive, Crash.App } { hyper.run(hyper.Serve { port })? },
+        "beside" => {
+            provide { std.tasks.PoolTasks, CrashLive, Crash.App } {
+                hyper.stoppable() {
+                    scope {
+                        let task = fork { idle()? }
+                        defer std.tasks.Task.cancel(move task)
+                        match std.sys.Env.arg(2) ?? "" {
+                            "serve" => hyper.serve(port)?,
+                            "alone" => hyper.run(hyper.Serve { port, workers: 0 })?,
+                            _ => hyper.run(hyper.Serve { port })?,
+                        }
+                    }
+                }?
+            }
+        },
         "supervise" => {
             let children = std.num.parse_u64(std.sys.Env.arg(2) ?? "") ?? 1
             let .Some(options) = hyper.supervise(hyper.Serve { port, cert: std.sys.Env.arg(3) ?? "", key: std.sys.Env.arg(4) ?? "" }, children)? else { return 0 }
             provide { std.tasks.PoolTasks, CrashLive, Crash.App } { hyper.run(options)? }
         },
-        _ => { std.sys.Stdio.eprintln("usage: serve|run PORT, or supervise PORT CHILDREN [CERTIFICATE KEY]"); return 2 },
+        _ => { std.sys.Stdio.eprintln("usage: serve|run PORT, beside PORT serve|run|alone, or supervise PORT CHILDREN [CERTIFICATE KEY]"); return 2 },
     }
     0
 }

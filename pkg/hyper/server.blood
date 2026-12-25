@@ -48,32 +48,29 @@ priv fn sv_config(o: Serve) -> http.Config {
 ///     }
 pub fn run(options: Serve) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
     let place = sv_ready(options)?
-    let signals = std.sys.Signals.open([.Int, .Term])?
-    defer signals.close() ?? ()
+    let life = lf_begin(options)?
+    defer lf_end(move life)
     match place {
-        .Port { .. } if options.workers > 0 => cr_serve(options, place, signals)?,
-        .Port { .. } => sv_alone(options, place, signals)?,
-        _ => sv_plain(options, place, signals)?,
+        .Port { .. } if options.workers > 0 => cr_serve(options, place, life)?,
+        .Port { .. } => sv_alone(options, place, life)?,
+        _ => sv_plain(options, place, life)?,
     }
 }
 
 /// Serves on one thread until a signal, for an app without a task pool.
 pub fn hyper.internal.serve_alone(options: Serve) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
     let place = sv_ready(options)?
-    let signals = std.sys.Signals.open([.Int, .Term])?
-    defer signals.close() ?? ()
-    sv_alone(options, place, signals)?
+    let life = lf_begin(options)?
+    defer lf_end(move life)
+    sv_alone(options, place, life)?
 }
 
-priv fn sv_alone(options: Serve, place: Place, signals: std.sys.SignalWatcher) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
+priv fn sv_alone(options: Serve, place: Place, life: Life) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
     let http.ServerConfig { addr, config, max_conns, tick_ms, drain_ms, .. } = place.config(options)
     let listener = place.listen()?
     defer std.sys.Net.close_quiet(move listener)
     provide { Http } {
-        http.serve_on(listener, http.ServeOptions { addr, config, max_conns, tick_ms, drain_ms }, { _ =>
-            let stop: bool = sv_stopped(signals) || (options.child.count > 0 && hyper.internal.sp_orphan())
-            if stop { http.TickAction.Stop } else { http.TickAction.Continue }
-        })?
+        http.serve_on(listener, http.ServeOptions { addr, config, max_conns, tick_ms, drain_ms }, { _ => if lf_over(life) { http.TickAction.Stop } else { http.TickAction.Continue } })?
     }
 }
 
@@ -90,12 +87,8 @@ priv fn sv_together(options: Serve) fails { std.sys.IoError } {
     if options.child.count > 1 { fail std.sys.io(.Invalid, "events and WebSockets reach only the callers of one child, so this server runs with one child") }
 }
 
-priv fn sv_stopped(signals: std.sys.SignalWatcher) -> bool needs { std.sys.Signals } {
-    match (try std.sys.Signals.try_recv(signals)) { .Ok(got) => got.is_some(), .Err(_) => false }
-}
-
-priv fn sv_plain(options: Serve, place: Place, signals: std.sys.SignalWatcher) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
-    provide { OnWire(place), hyper.internal.Peers.Live, HttpWhole, http.SseHub.None } { sv_bound(options, place, signals)? }
+priv fn sv_plain(options: Serve, place: Place, life: Life) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
+    provide { OnWire(place), hyper.internal.Peers.Live, HttpWhole, http.SseHub.None } { sv_bound(options, place, life)? }
 }
 
 /// [[run]] for an app with answers that stay open: [[events]] and [[chunks]]. It also needs the hub
@@ -107,9 +100,9 @@ priv fn sv_plain(options: Serve, place: Place, signals: std.sys.SignalWatcher) n
 pub fn run_live(options: Serve) needs { App, Source, http.SseHub, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
     sv_together(options)?
     let place = sv_ready(options)?
-    let signals = std.sys.Signals.open([.Int, .Term])?
-    defer signals.close() ?? ()
-    provide { OnWire(place), HttpLive, SocketHub.None } { sv_bound(options, place, signals)? }
+    let life = lf_begin(options)?
+    defer lf_end(move life)
+    provide { OnWire(place), HttpLive, SocketHub.None } { sv_bound(options, place, life)? }
 }
 
 /// [[run_live]] with WebSockets. The app also provides its [[Sockets]] and a task pool:
@@ -120,29 +113,25 @@ pub fn run_live(options: Serve) needs { App, Source, http.SseHub, std.sys.Clock,
 pub fn run_sockets(options: Serve) needs { App, Source, Sockets, hyper.internal.SocketLane, http.SseHub, std.tasks.Tasks, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs } fails { std.sys.IoError, http.RouteConflict } {
     sv_together(options)?
     let place = sv_ready(options)?
-    // Linux blocks a signal for one thread, and a new thread takes that over. So this comes before the
-    // first task, or a signal ends the process on a thread that does not block it.
-    let early = std.sys.Signals.open([.Int, .Term])?
-    defer early.close() ?? ()
-    let _ = all { hyper.internal.ws_loop()?, sv_beside_sockets(options, place)? }
+    stoppable() { let _ = all { hyper.internal.ws_loop()?, sv_beside_sockets(options, place)? } }?
 }
 
 /// The HTTP part of [[run_sockets]]. Its end stops the task of the connections, also when it failed.
 priv fn sv_beside_sockets(options: Serve, place: Place) needs { App, Source, hyper.internal.SocketLane, http.SseHub, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
     defer hyper.internal.SocketLane.stop()
-    let signals = std.sys.Signals.open([.Int, .Term])?
-    defer signals.close() ?? ()
-    provide { OnWire(place), HttpLive } { sv_bound(options, place, signals)? }
+    let life = lf_begin(options)?
+    defer lf_end(move life)
+    provide { OnWire(place), HttpLive } { sv_bound(options, place, life)? }
 }
 
-priv fn sv_bound(options: Serve, place: Place, signals: std.sys.SignalWatcher) needs { App, hyper.internal.Peers, http.Exchange, http.SseHub, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
-    if options.workers > 0 { wk_serve(options, place, signals)?; return }
-    provide { http.WorkerLane.None } { sv_listen(options, place, signals)? }
+priv fn sv_bound(options: Serve, place: Place, life: Life) needs { App, hyper.internal.Peers, http.Exchange, http.SseHub, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
+    if options.workers > 0 { wk_serve(options, place, life)?; return }
+    provide { http.WorkerLane.None } { sv_listen(options, place, life)? }
 }
 
-priv fn sv_listen(options: Serve, place: Place, signals: std.sys.SignalWatcher) needs { http.Exchange, http.SseHub, http.WorkerLane, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs } fails { std.sys.IoError, http.RouteConflict } {
+priv fn sv_listen(options: Serve, place: Place, life: Life) needs { App, http.Exchange, http.SseHub, http.WorkerLane, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs } fails { std.sys.IoError, http.RouteConflict } {
     let config = place.config(options)
-    provide { SpLeash(options.child), http.PipeLane.None } {
+    provide { LifeTicker(life), http.PipeLane.None } {
         match place {
             .Tls { cert, key, .. } => {
                 let secure = sv_tls(cert, key)?
@@ -150,18 +139,18 @@ priv fn sv_listen(options: Serve, place: Place, signals: std.sys.SignalWatcher) 
                     e => { secure.close(); fail e },
                 }
                 handle.release()
-                server.run_tls_on_signals(move secure, signals)?
+                server.run_tls(move secure)?
             },
             .Port { .. } => {
                 let (server, handle) = http.BoundServer.bind(move config)?
                 handle.release()
-                server.run_on_signals(signals)?
+                server.run()?
             },
             .Unix { path } => {
                 let (server, handle) = http.BoundServer.bind_unix(path, move config)?
                 handle.release()
                 defer place.tidy()
-                server.run_unix_on_signals(signals)?
+                server.run_unix()?
             },
         }
     }

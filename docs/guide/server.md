@@ -11,12 +11,12 @@ Take the first row that fits:
 | Is a program with commands | [`hyper.cli.run`](cli.md). Its command `serve` also starts the server again after a trap. |
 | Has WebSockets | [`hyper.run_sockets`](sockets.md). It has events and streams too. |
 | Keeps answers open for events or streams | [`hyper.run_live`](live.md) |
-| Needs options, workers or a clean stop | `hyper.run` |
+| Needs options or workers | `hyper.run` |
 | Is an example or a first try | `hyper.serve` |
 
 `hyper.run`, `hyper.run_live` and `hyper.run_sockets` take the same options, and [`hyper.supervise`](#when-an-operation-traps) starts any of them again after a trap.
 
-`hyper.serve(8080)` listens on `127.0.0.1` until the process ends. `hyper.run` has options, and it stops cleanly:
+`hyper.serve(8080)` listens on `127.0.0.1` and runs one operation at a time. `hyper.run` has options and workers:
 
 ```rust
 pub fn main() fails { std.sys.IoError, http.RouteConflict } {
@@ -45,6 +45,28 @@ On `SIGINT` or `SIGTERM` it takes no new request, gives the open ones 5 seconds 
 | `drain_ms` | `5000` | How long the open requests may take after a signal |
 
 The head of a request has at most 8 KiB and 32 fields. A longer one gets `431`.
+
+## A task beside the server
+
+A task that you start before the server needs `hyper.stoppable` around both:
+
+```rust
+provide { std.sys.Host, std.tasks.PoolTasks, BooksInMemory, Books.App } {
+    hyper.stoppable() {
+        scope {
+            let ticker = fork { tick() }
+            defer std.tasks.Task.cancel(move ticker)
+            hyper.run(hyper.Serve { port: 3000 })?
+        }
+    }?
+}
+```
+
+A signal goes to any thread that does not hold it back. Without this, it ends the process on the thread of your task, and the open requests are cut off. While the block runs, only the server in it answers a signal, so it is not for a program without one.
+
+`hyper_otel.sending` does this by itself.
+
+A plugin can ask for more time: `fn stopping() -> u64` of `hyper.App` runs once after the signal, and gives the milliseconds for which the server takes new requests. A second signal does not wait for that.
 
 ## When an operation traps
 

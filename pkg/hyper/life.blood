@@ -1,0 +1,55 @@
+/// The life of a server: when it has to stop, and who hears of it first.
+namespace hyper
+
+/// Runs `body` so that a signal to stop reaches the server in it. Put it around every task that runs beside a server:
+///
+///     hyper.stoppable() {
+///         scope {
+///             let ticker = fork { tick() }
+///             defer std.tasks.Task.cancel(move ticker)
+///             hyper.run(hyper.Serve {})?
+///         }
+///     }?
+///
+/// Linux gives a signal to any thread that does not hold it back, and a new thread holds back what the one that starts it does. A task from before this ends the whole process at once.
+/// Until `body` ends, only a server in it answers a signal. It can stand inside another one.
+@inline
+pub fn stoppable<T>(body: () -> T from { body } fails E) -> T needs { std.sys.Signals } fails { std.sys.IoError, E } {
+    let held = std.sys.Signals.open([.Int, .Term])?
+    defer held.close() ?? ()
+    body()?
+}
+
+/// What a server asks in every turn: whether it has to stop.
+priv linear struct Life {
+    signals: std.sys.SignalWatcher,
+    child: Child,
+    /// When it stops, in milliseconds of the clock, or 0 while nobody asked.
+    leaves: std.sync.Atomic<u64>,
+}
+
+priv fn lf_begin(options: Serve) -> Life needs { std.sys.Signals } fails { std.sys.IoError } {
+    Life { signals: std.sys.Signals.open([.Int, .Term])?, child: options.child, leaves: std.sync.Atomic.new<u64>(0) }
+}
+priv fn lf_end(move life: Life) needs { std.sys.Signals } {
+    let Life { signals, child: _, leaves: _ } = move life
+    signals.close() ?? ()
+}
+
+/// Whether the server takes no new request from now on. A signal or the end of the parent of [[supervise]] asks for it. The app then hears of it with [[App.stopping]], and says how much longer it wants to serve. A second signal does not wait for that.
+priv fn lf_over(life: Life) -> bool needs { App, std.sys.Clock, std.sys.Poll, std.sys.Signals } {
+    let signal: bool = match (try std.sys.Signals.try_recv(life.signals)) { .Ok(got) => got.is_some(), .Err(_) => false }
+    let now = std.sys.Clock.now() / 1_000_000
+    let leaves = life.leaves.load(.SeqCst)
+    if leaves > 0 { return signal || now >= leaves }
+    if !signal && !(life.child.count > 0 && hyper.internal.sp_orphan()) { return false }
+
+    let more = App.stopping()
+    life.leaves.store(std.num.max<u64>(now.saturating_add(more), 1), .SeqCst)
+    more == 0
+}
+
+/// Lets the loops of `pkg/http` ask.
+priv layer LifeTicker(life: view Life): http.Ticker needs { App, std.sys.Clock, std.sys.Poll, std.sys.Signals } {
+    fn on_tick(_now_ms: u64) -> http.TickAction { if lf_over(life) { .Stop } else { .Continue } }
+}

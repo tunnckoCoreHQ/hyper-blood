@@ -32,13 +32,17 @@ A service that a job needs must be a `shareable service`, because jobs run on se
 ```rust
 provide { std.sys.Host, std.Log.Null, std.tasks.PoolTasks, hyper_sqlite.Store("app.db"), DbLive, MailLive, MyJobs, BooksInMemory, Books.App } {
     let plans = hyper_cron.plans(hyper_cron.Jobs.list())?
-    scope {
-        let jobs = fork { hyper_cron.run(plans) }
-        defer std.tasks.Task.cancel(move jobs)
-        hyper.serve(8080)?
-    }
+    hyper.stoppable() {
+        scope {
+            let jobs = fork { hyper_cron.run(plans) }
+            defer std.tasks.Task.cancel(move jobs)
+            hyper.serve(8080)?
+        }
+    }?
 }
 ```
+
+`hyper.stoppable` lets a [signal to stop](server.md#a-task-beside-the-server) reach the server. Without it, the signal ends the process at once, in the middle of a request.
 
 A wrong job stops the start with `hyper.BadConfig`: a schedule that does not parse, a date that never comes, an unknown time zone, or a name that is taken.
 

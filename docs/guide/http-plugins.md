@@ -34,7 +34,7 @@ provide {
     hyper_otel.Spans.Live("shelf")
     hyper_otel.Plugin(hyper_otel.Config {})
     hyper_peers.SocketPeers
-} { hyper_otel.sending(otel.OtlpHttpConfig.from_env()?) { hyper.serve(8080)? } }
+} { hyper_otel.sending(otel.OtlpHttpConfig.from_env()?) { hyper.serve(8080)? }? }
 ```
 
 Take out what you do not need, and keep the order of the rest:
@@ -155,7 +155,7 @@ layer MyChecks: hyper.health.Checks needs { Db } {
 
 The message goes to the log, and to the caller only with `expose: true`. A check with `required: false` never makes the app unready. A check holds a [worker](server.md#slow-operations) while it runs, so give it a short timeout. The results are kept for `cache_ms` (1000).
 
-`hyper.health.Drain.begin()` makes `/readyz` answer `503`, so a load balancer sends no new requests before you stop.
+After a signal to stop, `/readyz` answers `503` for `leave_ms` more milliseconds while the app goes on serving, so a load balancer looks elsewhere first. Set it above the interval of your probes. It is 0 at first, and then the server takes no new connection after the signal. `hyper.health.Drain.begin()` does the same at any other time, without a stop.
 
 ## IP filter
 

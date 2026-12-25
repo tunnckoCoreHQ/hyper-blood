@@ -79,4 +79,4 @@ The server does not run with such a layer. It needs `hyper.SocketHub.Memory`.
 - **Not with `cert`.** On a server that speaks TLS by itself, a WebSocket gets `501`. Put a proxy in front.
 - **One process.** `run_sockets` refuses [more than one child](server.md#more-than-one-child). A room does not reach the connections of another server.
 - **No compression.** The server takes no extension.
-- **Start no task before `run_sockets`.** On Linux, a task thread that runs earlier takes a stop signal for itself, and the process then ends at once.
+- **A task of your own** beside `run_sockets` goes into [`hyper.stoppable`](server.md#a-task-beside-the-server).

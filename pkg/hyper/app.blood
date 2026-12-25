@@ -55,6 +55,8 @@ pub shareable service App {
     fn handle(mut c: Ctx) -> http.Response
     /// The address of the socket that the server used last, or `""`. Only the server asks, when the first request of a connection arrives.
     fn peer() -> str { "" }
+    /// Called once when the server is asked to stop. It says for how many more milliseconds the server takes new requests, so that a load balancer can look elsewhere first.
+    fn stopping() -> u64 { 0 }
 }
 
 /// Runs a [[App]] on `pkg/http`.
@@ -63,11 +65,8 @@ pub layer Http: http.App needs { App } {
     fn handle(mut req: http.Request) -> http.Response { tn_whole(mut req, App.peer(), .Whole) }
 }
 
-/// Serves the app on `127.0.0.1` until the process ends. [[run]] has the options and a clean stop.
-pub fn serve(port: u16) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError, http.RouteConflict } {
-    if hyper.internal.address_gap(App.spec(), true) is .Some(why) { fail std.sys.io(.Invalid, why) }
-    provide { Http } { http.serve(port)? }
-}
+/// Serves the app on `127.0.0.1`, one request at a time, until `SIGINT` or `SIGTERM`. [[run]] has the options.
+pub fn serve(port: u16) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } { hyper.internal.serve_alone(Serve { port, workers: 0 })? }
 
 /// Answers one request in memory, through every plugin.
 pub fn call(method: http.Method, target: str, headers: str = "", body: str = "") -> http.Response needs { App } {

@@ -38,6 +38,7 @@ The core is small, and every output and plugin reads it. The decision is in [[00
 - [[pkg/hyper/client_ip.blood]] is the address of the caller.
 - [[pkg/hyper/env.blood]] reads the configuration of an app from the environment.
 - [[pkg/hyper/reply.blood]] is what holds for every answer. [[pkg/hyper/server.blood]] listens and stops.
+- [[pkg/hyper/life.blood]] says when a server stops. Every loop asks it: the port with and without workers, and the loops of `pkg/http` through their ticker. A task that started before the signals were held took the signal and ended the process, so an app with cron or traces lost its open requests. `stoppable` holds them first. It is a block of the app and no option of `run`, because the task starts outside of `run`.
 - [[pkg/hyper/place.blood]] says where a server listens. `Serve` stays a flat list of fields, because `Serve { port: 3000 }` is what most apps write. The file turns it into a port, a port with TLS or a Unix socket, and refuses what does not fit together. Before that, a `key` without a `cert` served plain HTTP.
 - [[pkg/hyper/supervisor.blood]] runs the server in child processes. The decision is in [[0003-a-child-serves]].
 - [[pkg/hyper/crew.blood]] runs the threads behind a port, and [[pkg/hyper/workers.blood]] has what a worker does with a request.

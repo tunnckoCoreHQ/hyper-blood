@@ -138,11 +138,13 @@ priv fn follow(p: Plan) needs { Jobs, hyper.store.Store, std.sys.Clock, std.sys.
 
 /// Runs the jobs until the task is cancelled. Each job has a task of its own, so a slow one delays no other.
 ///
-///     scope {
-///         let jobs = fork { hyper_cron.run(plans) }
-///         hyper.serve(8080)?
-///         std.tasks.Task.cancel(move jobs)
-///     }
+///     hyper.stoppable() {
+///         scope {
+///             let jobs = fork { hyper_cron.run(plans) }
+///             defer std.tasks.Task.cancel(move jobs)
+///             hyper.serve(8080)?
+///         }
+///     }?
 pub fn run(plans: Vec<Plan>) needs { Jobs, hyper.store.Store, std.sys.Clock, std.sys.Random, std.Log, std.tasks.Tasks } {
     scope {
         let running: Vec<std.tasks.Task<(), std.tasks.Cancelled>> = Vec.new_linear()

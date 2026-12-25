@@ -20,7 +20,7 @@ pub shareable service Checks {
 
 pub layer NoChecks: Checks { fn run() -> Vec<Check> { [] } }
 
-/// Takes the app out of the load balancer before it stops.
+/// Takes the app out of the load balancer before it stops. [[Plugin]] begins it by itself after a signal to stop.
 pub shareable service Drain default Drain.Live {
     fn begin()
     fn draining() -> bool
@@ -41,6 +41,8 @@ pub struct Config {
     pub cache_ms: u64 = 1000,
     /// Sends the messages of the checks to the caller. They can name internal hosts.
     pub expose: bool = false,
+    /// How long the app goes on serving after a signal to stop, while `ready` answers `503`. Set it above the interval of the probes, so that the load balancer looks elsewhere first.
+    pub leave_ms: u64 = 0,
 }
 
 @derive(std.Json)
@@ -71,6 +73,7 @@ priv fn send(status: u16, report: Report) -> http.Response {
 pub layer Plugin(move config: Config): hyper.App needs { hyper.App, Checks, Drain, std.sys.Clock, std.Log } {
     let kept: std.sync.Shared<std.sync.Mutex<Kept>> = nothing_kept()
 
+    fn stopping() -> u64 { Drain.begin(); std.num.max<u64>(hyper.App.stopping(), config.leave_ms) }
     fn handle(mut c: hyper.Ctx) -> http.Response {
         let path = c.path()
         let probe: bool = !path.is_empty() && (path == config.live || path == config.ready || path == config.health)
