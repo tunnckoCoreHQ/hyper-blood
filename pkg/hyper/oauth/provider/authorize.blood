@@ -275,9 +275,7 @@ priv fn remember(s: Site, client: Client, w: Wish, subject: str) needs { hyper.s
 
 /// Refuses a form that another site sent.
 priv fn same_site(s: Site, c: hyper.Ctx) fails { hyper.oauth.Error } {
-    if c.header("Origin") is .Some(origin) {
-        if origin != s.origin { fail hyper.oauth.invalid_request("The answer comes from another site.") }
-    }
+    if hyper.csrf.crosses(c, [s.origin.clone()]) { fail hyper.oauth.invalid_request("The answer comes from another site.") }
 }
 
 priv fn grant_of(s: Site, client: Client, w: Wish, login: Login) -> Grant fails { hyper.oauth.Error } {

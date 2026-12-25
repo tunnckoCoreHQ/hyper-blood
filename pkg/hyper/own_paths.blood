@@ -42,6 +42,9 @@ pub fn OwnPaths.add(p: OwnPaths, mut b: http.RouterBuilder) fails { http.RouteCo
     }
 }
 
+/// Says in `spec` that these paths need no CSRF token, because the plugin checks each request in its own way: with a ticket, a secret or the origin.
+pub fn OwnPaths.guard_themselves(p: OwnPaths, mut s: Spec) { for i in 0..p.all.len() { s.own_csrf.push(p.first + i.to_u32()) } }
+
 /// Which of the paths the request is for, or `None` when it belongs to somebody else.
 @inline
 pub fn OwnPaths.at(p: OwnPaths, c: Ctx) -> Option<u32> {

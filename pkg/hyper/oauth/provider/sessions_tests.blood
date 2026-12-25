@@ -1,0 +1,76 @@
+/// A provider whose people sign in with `hyper.session`.
+namespace hyper.oauth.provider.sessions_tests
+
+@derive(hyper.Api)
+shareable service Door {
+    @hyper.post(path: "/enter/{who}")
+    fn enter(mut c: hyper.Ctx, who: str) -> str
+    @hyper.post(path: "/more")
+    fn more(mut c: hyper.Ctx) -> str
+    @hyper.get(path: "/since")
+    fn since(c: hyper.Ctx) -> str
+}
+layer DoorLive: Door {
+    fn enter(mut c: hyper.Ctx, who: str) -> str { hyper.session.sign_in(mut c, who, [], "2", ["pwd", "otp"]); "" }
+    fn more(mut c: hyper.Ctx) -> str { hyper.session.set_scopes(mut c, ["more"]); "" }
+    fn since(c: hyper.Ctx) -> str { match hyper.session.signed_in(c) { .Some(x) => "${x.subject} ${x.at_ms} ${x.acr} ${std.text.join(x.amr, "+")}", .None => "nobody" } }
+}
+
+/// What an app writes, and no more.
+layer People: hyper.oauth.provider.Accounts {
+    fn sign_in(mut c: hyper.Ctx, ask: hyper.oauth.provider.Ask) -> http.Response { http.Response.empty(303).with_header("Location", "/login") }
+    fn claims(subject: str, scopes: Vec<str>) -> Option<str> { .Some("{}") }
+}
+
+const ASK: str = "/oauth/authorize?response_type=code&client_id=web&redirect_uri=https%3A%2F%2Fapp.example%2Fcb&scope=openid&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256"
+
+fn ticket_in(page: hyper.testing.Reply) -> str {
+    let parts = page.text().split("name=\"ticket\" value=\"")
+    if parts.len() == 2 { parts[1].split("\"")[0].clone() } else { "" }
+}
+/// The answer to a page, as its form sends it: without a CSRF token.
+fn say(mut v: hyper.testing.Visitor, path: str, ticket: str, origin: str = "https://id.example", site: str = "same-origin") -> hyper.testing.Reply needs { hyper.App } {
+    v.send(hyper.testing.post(path).form("ticket", ticket).form("decision", "allow").header("Origin", origin).header("Sec-Fetch-Site", site))
+}
+
+test "an app with sessions writes the sign-in page and the claims, and the provider reads the rest" {
+    let key = provide { std.sys.Random.Live } { hyper.jose.generate_jwk(.ES256)? }
+    let web = hyper.oauth.provider.Client { id: "web", name: "Web", redirect_uris: ["https://app.example/cb"], sign_out_uris: ["https://app.example/"] }
+    provide {
+        std.sys.Clock.Test, std.sys.Random.Live, std.Log.Null, hyper.store.Memory(1_000_000), DoorLive, Door.App, People, hyper.oauth.provider.Clients.Fixed([web]),
+        hyper.oauth.provider.Keys.Live([key], ""), hyper.oauth.provider.Provider(hyper.oauth.provider.Config { issuer: "https://id.example" }), hyper.session.Sessions(hyper.session.Config {}),
+    } {
+        std.sys.Clock.TestControl.reset()
+        std.sys.Clock.TestControl.advance(std.time.seconds(1000))
+        let ada = hyper.testing.Visitor {}
+        assert ada.send(hyper.testing.get(ASK)).header("Location") == .Some("/login")
+        assert ada.send(hyper.testing.post("/enter/ada")).status() == 200
+        assert ada.send(hyper.testing.get("/since")).text() == "ada 1000000 2 pwd+otp"
+
+        // The time is the one of the password, also when the session gets a new id.
+        std.sys.Clock.TestControl.advance(std.time.seconds(100))
+        assert ada.send(hyper.testing.post("/more")).status() == 200
+        assert ada.send(hyper.testing.get("/since")).text() == "ada 1000000 2 pwd+otp"
+        assert ada.send(hyper.testing.get("$ASK&max_age=50")).header("Location") == .Some("/login")
+
+        // Another caller of the same request is not the person of the session.
+        let both = hyper.testing.Visitor { caller: .Some(hyper.Principal { subject: "robot", scopes: [], scheme: "api_key" }), cookies: ada.cookies.clone() }
+        assert both.send(hyper.testing.get(ASK)).text().contains("signed in as ada")
+
+        let page = ticket_in(ada.send(hyper.testing.get("$ASK&max_age=500")))
+        ada.csrf = ""
+        assert ada.send(hyper.testing.post("/more")).status() == 403
+        for (origin, site) in [("https://evil.example", "cross-site"), ("null", "cross-site"), ("https://app.example", "same-site")] {
+            assert say(mut ada, "/oauth/consent", page, origin, site).status() == 400
+        }
+        // A page with `Referrer-Policy: no-referrer` sends its own forms like this.
+        let gone = say(mut ada, "/oauth/consent", page, "null", "same-origin").header("Location") ?? ""
+        assert gone.starts_with("https://app.example/cb?code=")
+
+        let out = ada.send(hyper.testing.get("/oauth/sign-out"))
+        assert out.text().contains("Sign out ada?")
+        assert say(mut ada, "/oauth/sign-out/confirm", ticket_in(out)).text().contains("signed out")
+        assert ada.send(hyper.testing.get("/since")).text() == "nobody"
+        assert ada.send(hyper.testing.get(ASK)).header("Location") == .Some("/login")
+    }
+}

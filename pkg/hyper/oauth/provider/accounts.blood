@@ -58,18 +58,22 @@ pub enum Page {
     Refused { error: str, detail: str, status: u16 },
 }
 
+/// What the app says about its people. [[hyper.session]] keeps the sign-in, so an app with it writes only `sign_in` and `claims`.
 pub shareable service Accounts {
-    /// Who is signed in, from the session of the app.
-    fn signed_in(mut c: hyper.Ctx) -> Option<Login>
+    /// Who is signed in, from the session.
+    fn signed_in(mut c: hyper.Ctx) -> Option<Login> {
+        let .Some(x) = hyper.session.signed_in(c) else { return .None }
+        .Some(Login { subject: x.subject, auth_time: (x.at_ms / 1000).to_i64(), acr: x.acr, amr: x.amr })
+    }
     /// Shows the sign-in page or goes to it. After the sign-in, the browser goes to `ask.return_to`.
     fn sign_in(mut c: hyper.Ctx, ask: Ask) -> http.Response
-    /// [[plain_page]] answers every page without a style.
-    fn page(mut c: hyper.Ctx, page: Page) -> http.Response
+    /// Without one of your own, [[plain_page]] answers.
+    fn page(mut c: hyper.Ctx, page: Page) -> http.Response { plain_page(page) }
     /// What is known about the account, as a JSON object, for these scopes. `.None` when the
     /// account is gone or locked, which also ends its tokens.
     fn claims(subject: str, scopes: Vec<str>) -> Option<str>
     /// Ends the session of the browser.
-    fn sign_out(mut c: hyper.Ctx)
+    fn sign_out(mut c: hyper.Ctx) { hyper.session.sign_out(mut c) }
 }
 
 priv fn hidden(mut b: http.HtmlBuf, name: str, value: str) {

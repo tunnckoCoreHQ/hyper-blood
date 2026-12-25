@@ -67,7 +67,9 @@ priv fn form_field(c: hyper.Ctx, name: str) -> Option<str> {
     .None
 }
 
-/// The operations that say `@hyper.meta(csrf: "off")`.
+/// The operations that say `@hyper.meta(csrf: "off")`, and the paths of plugins that check it by themselves.
 pub fn hyper.internal.csrf_off() -> Map<u32, bool> needs { hyper.App } fails { hyper.BadConfig } {
-    hyper.settings<bool>("csrf", { e => try e.setting<bool>("csrf", "`off`", { t => if t == "off" { .Some(true) } else { .None } }) })?
+    let off = hyper.settings<bool>("csrf", { e => try e.setting<bool>("csrf", "`off`", { t => if t == "off" { .Some(true) } else { .None } }) })?
+    for route in hyper.App.spec().own_csrf { off.insert(route, true) }
+    off
 }

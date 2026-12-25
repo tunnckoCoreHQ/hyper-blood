@@ -22,11 +22,14 @@ provide {
     hyper.oauth.provider.Clients.Fixed(clients)
     hyper.oauth.provider.Keys.Live([private_jwk], "")
     hyper.oauth.provider.Provider(hyper.oauth.provider.Config { issuer: "https://id.example" })
+    hyper.session.Sessions(hyper.session.Config {})
     hyper_peers.SocketPeers
 } { hyper.serve(8080)? }
 ```
 
 The provider limits how often one address starts a sign-in, so the server does not start without a source for the [address of the caller](api.md#the-address-of-the-caller). `SocketPeers` is in [a package of its own](install.md#the-packages-beside-it).
+
+`Sessions` stands after `Provider` in `provide`, so that the provider sees the session of a request.
 
 ## Endpoints
 
@@ -48,22 +51,37 @@ The field `prefix` of the config replaces `/oauth`.
 
 ## Your accounts and pages
 
-Write a layer for the service `Accounts`:
+Your app writes a layer for the service `Accounts`, with the sign-in page and what it knows about an account. With [sessions](sessions.md), that is all:
+
+```rust
+layer People: hyper.oauth.provider.Accounts {
+    fn sign_in(mut c: hyper.Ctx, ask: hyper.oauth.provider.Ask) -> http.Response {
+        let to = hyper.oauth.Params.new()
+        to.add("to", ask.return_to)
+        http.Response.empty(303).with_header("Location", to.onto("/login"))
+    }
+    fn claims(subject: str, scopes: Vec<str>) -> Option<str> { .Some("{}") }
+}
+```
+
+Your operation behind `/login` checks the password, calls `hyper.session.sign_in(mut c, user.id)`, and sends the browser to `hyper.oauth.local_path(to)`.
 
 | Function | What it does |
 | --- | --- |
-| `signed_in(c)` | Reads your session, and gives the id of the account and the time of the sign-in |
 | `sign_in(c, ask)` | Shows your sign-in page or redirects to it. After the sign-in, send the browser to `ask.return_to` |
-| `page(c, page)` | Shows the consent page or an error. `plain_page(page)` answers with a page without a style |
 | `claims(subject, scopes)` | Gives what you know about the account as JSON. `.None` ends the tokens of an account that is gone |
-| `sign_out(c)` | Ends your session |
+| `page(c, page)` | Shows the consent page or an error. Without yours, it is `plain_page(page)`, which has no style |
+| `signed_in(c)` | Who is signed in, and since when. Without yours, it asks `hyper.session` |
+| `sign_out(c)` | Ends the session. Without yours, it ends the one of `hyper.session` |
 
-- The `auth_time` of a `Login` is when the person last gave the password or the passkey. It is not when the session was last used. The parameters `max_age` and `prompt=login` depend on it.
+- The time of a sign-in is when the person last gave the password or the passkey, and not when the session was last used. The parameters `max_age` and `prompt=login` depend on it. With `hyper.session` it is the last `sign_in`, so do not call that for anything else.
+- `hyper.session.sign_in(mut c, user.id, [], acr, ["pwd", "otp"])` also says how strong the proof was and how it was done. The ID tokens have both.
+- The forms of the provider need no CSRF token. Your sign-in page does, when somebody is signed in already.
 - With `ask.prompt == "login"`, ask for the password again, also when somebody is signed in.
 - Your consent form posts the fields `ticket` and `decision` (`allow` or `deny`) to `ask.action`. Show `ask.destination`, because a client can call itself anything.
 - Give only the claims that the scopes allow. `email` is for the scope `email`.
 
-The plugin `hyper.csp` stops every form by default. Behind it, set `form-action` to `'self'` and the addresses of your clients. Do not set `referrer_policy` to `no-referrer`, because a browser then hides where the consent form comes from, and the answer is refused.
+The plugin `hyper.csp` stops every form by default. Behind it, set `form-action` to `'self'` and the addresses of your clients.
 
 ## Clients
 
