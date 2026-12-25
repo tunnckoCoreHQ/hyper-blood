@@ -328,14 +328,13 @@ priv fn CrCrew.take_over(crew: CrCrew, run: u64) {
 }
 
 /// Serves the port with `options.workers` threads beside the one that has the sockets.
-priv fn cr_serve(options: Serve, signals: std.sys.SignalWatcher) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
+priv fn cr_serve(options: Serve, place: Place, signals: std.sys.SignalWatcher) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
     let plan = WkPlan { own: wk_router()?, quick: wk_quick() }
     let router: http.Router = provide { hyper.internal.Peers.Live, HttpWhole, WkFront(plan) } { http.compile_exchange()? }
     let limit = http.WorkerPool.max_workers()
     let workers = std.num.min<u64>(options.workers, limit)
 
-    let addr = if options.public { http.ANY_ADDR } else { http.LOOPBACK }
-    let listener = if options.child.count > 1 { http.listen_reuseport_on(addr, options.port)? } else { http.listen_on(addr, options.port)? }
+    let listener = place.listen()?
     defer std.sys.Net.close_quiet(move listener)
     std.sys.Net.set_nonblocking(listener, true)?
     let sockets = http.SocketTransport { listener: listener.borrow().raw_fd() }

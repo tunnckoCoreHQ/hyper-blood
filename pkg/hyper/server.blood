@@ -47,44 +47,42 @@ priv fn sv_config(o: Serve) -> http.Config {
 ///         hyper.run(hyper.Serve { port: 3000, public: true })?
 ///     }
 pub fn run(options: Serve) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
-    sv_ready(options)?
+    let place = sv_ready(options)?
     let signals = std.sys.Signals.open([.Int, .Term])?
     defer signals.close() ?? ()
-    if options.workers > 0 && options.unix.is_empty() && options.cert.is_empty() { cr_serve(options, signals)?; return }
-    if options.workers > 0 || !options.unix.is_empty() || !options.cert.is_empty() {
-        sv_plain(options, signals)?
-        return
+    match place {
+        .Port { .. } if options.workers > 0 => cr_serve(options, place, signals)?,
+        .Port { .. } => sv_alone(options, place, signals)?,
+        _ => sv_plain(options, place, signals)?,
     }
-    sv_alone(options, signals)?
 }
 
 /// Serves on one thread until a signal, for an app without a task pool.
 pub fn hyper.internal.serve_alone(options: Serve) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
-    sv_ready(options)?
+    let place = sv_ready(options)?
     let signals = std.sys.Signals.open([.Int, .Term])?
     defer signals.close() ?? ()
-    sv_alone(options, signals)?
+    sv_alone(options, place, signals)?
 }
 
-priv fn sv_alone(options: Serve, signals: std.sys.SignalWatcher) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
-    let addr = if options.public { http.ANY_ADDR } else { http.LOOPBACK }
-    let serve = http.ServeOptions {
-        addr, config: sv_config(options), max_conns: options.max_conns, tick_ms: .Some(SV_TICK_MS), drain_ms: options.drain_ms,
-    }
-    let listener = if options.child.count > 1 { http.listen_reuseport_on(addr, options.port)? } else { http.listen_on(addr, options.port)? }
+priv fn sv_alone(options: Serve, place: Place, signals: std.sys.SignalWatcher) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
+    let http.ServerConfig { addr, config, max_conns, tick_ms, drain_ms, .. } = place.config(options)
+    let listener = place.listen()?
     defer std.sys.Net.close_quiet(move listener)
     provide { Http } {
-        http.serve_on(listener, serve, { _ =>
+        http.serve_on(listener, http.ServeOptions { addr, config, max_conns, tick_ms, drain_ms }, { _ =>
             let stop: bool = sv_stopped(signals) || (options.child.count > 0 && hyper.internal.sp_orphan())
             if stop { http.TickAction.Stop } else { http.TickAction.Continue }
         })?
     }
 }
 
-/// Refuses to start an app whose plugins cannot do their work.
-priv fn sv_ready(options: Serve) needs { App } fails { std.sys.IoError } {
-    if hyper.internal.address_gap(App.spec(), options.unix.is_empty() && options.cert.is_empty()) is .Some(why) { fail std.sys.io(.Invalid, why) }
+/// Where to listen. It refuses fields that do not fit together, and an app whose plugins cannot do their work there.
+priv fn sv_ready(options: Serve) -> Place needs { App } fails { std.sys.IoError } {
+    let place = options.place()?
+    if hyper.internal.address_gap(App.spec(), place.has_addresses()) is .Some(why) { fail std.sys.io(.Invalid, why) }
     if sp_apart(App.spec(), options.child) is .Some(why) { fail std.sys.io(.Invalid, why) }
+    place
 }
 
 /// Refuses several children for answers that stay open, because a hub reaches only the callers of its own process.
@@ -96,8 +94,8 @@ priv fn sv_stopped(signals: std.sys.SignalWatcher) -> bool needs { std.sys.Signa
     match (try std.sys.Signals.try_recv(signals)) { .Ok(got) => got.is_some(), .Err(_) => false }
 }
 
-priv fn sv_plain(options: Serve, signals: std.sys.SignalWatcher) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
-    provide { OnWire(!options.cert.is_empty(), options.hsts_seconds), hyper.internal.Peers.Live, HttpWhole, http.SseHub.None } { sv_bound(options, signals)? }
+priv fn sv_plain(options: Serve, place: Place, signals: std.sys.SignalWatcher) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
+    provide { OnWire(place), hyper.internal.Peers.Live, HttpWhole, http.SseHub.None } { sv_bound(options, place, signals)? }
 }
 
 /// [[run]] for an app with answers that stay open: [[events]] and [[chunks]]. It also needs the hub
@@ -108,10 +106,10 @@ priv fn sv_plain(options: Serve, signals: std.sys.SignalWatcher) needs { App, st
 ///     }
 pub fn run_live(options: Serve) needs { App, Source, http.SseHub, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
     sv_together(options)?
-    sv_ready(options)?
+    let place = sv_ready(options)?
     let signals = std.sys.Signals.open([.Int, .Term])?
     defer signals.close() ?? ()
-    provide { OnWire(!options.cert.is_empty(), options.hsts_seconds), HttpLive, SocketHub.None } { sv_bound(options, signals)? }
+    provide { OnWire(place), HttpLive, SocketHub.None } { sv_bound(options, place, signals)? }
 }
 
 /// [[run_live]] with WebSockets. The app also provides its [[Sockets]] and a task pool:
@@ -121,74 +119,74 @@ pub fn run_live(options: Serve) needs { App, Source, http.SseHub, std.sys.Clock,
 ///     }
 pub fn run_sockets(options: Serve) needs { App, Source, Sockets, hyper.internal.SocketLane, http.SseHub, std.tasks.Tasks, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs } fails { std.sys.IoError, http.RouteConflict } {
     sv_together(options)?
-    sv_ready(options)?
+    let place = sv_ready(options)?
     // Linux blocks a signal for one thread, and a new thread takes that over. So this comes before the
     // first task, or a signal ends the process on a thread that does not block it.
     let early = std.sys.Signals.open([.Int, .Term])?
     defer early.close() ?? ()
-    let _ = all { hyper.internal.ws_loop()?, sv_beside_sockets(options)? }
+    let _ = all { hyper.internal.ws_loop()?, sv_beside_sockets(options, place)? }
 }
 
 /// The HTTP part of [[run_sockets]]. Its end stops the task of the connections, also when it failed.
-priv fn sv_beside_sockets(options: Serve) needs { App, Source, hyper.internal.SocketLane, http.SseHub, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
+priv fn sv_beside_sockets(options: Serve, place: Place) needs { App, Source, hyper.internal.SocketLane, http.SseHub, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
     defer hyper.internal.SocketLane.stop()
     let signals = std.sys.Signals.open([.Int, .Term])?
     defer signals.close() ?? ()
-    provide { OnWire(!options.cert.is_empty(), options.hsts_seconds), HttpLive } { sv_bound(options, signals)? }
+    provide { OnWire(place), HttpLive } { sv_bound(options, place, signals)? }
 }
 
-priv fn sv_bound(options: Serve, signals: std.sys.SignalWatcher) needs { App, hyper.internal.Peers, http.Exchange, http.SseHub, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
-    if options.workers > 0 { wk_serve(options, signals)?; return }
-    provide { http.WorkerLane.None } { sv_listen(options, signals)? }
+priv fn sv_bound(options: Serve, place: Place, signals: std.sys.SignalWatcher) needs { App, hyper.internal.Peers, http.Exchange, http.SseHub, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
+    if options.workers > 0 { wk_serve(options, place, signals)?; return }
+    provide { http.WorkerLane.None } { sv_listen(options, place, signals)? }
 }
 
-priv fn sv_listen(options: Serve, signals: std.sys.SignalWatcher) needs { http.Exchange, http.SseHub, http.WorkerLane, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs } fails { std.sys.IoError, http.RouteConflict } {
-    let config = http.ServerConfig {
-        addr: if options.public { http.ANY_ADDR } else { http.LOOPBACK }, port: options.port, reuseport: options.child.count > 1,
-        config: sv_config(options), max_conns: options.max_conns, tick_ms: .Some(SV_TICK_MS), drain_ms: options.drain_ms,
-    }
+priv fn sv_listen(options: Serve, place: Place, signals: std.sys.SignalWatcher) needs { http.Exchange, http.SseHub, http.WorkerLane, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs } fails { std.sys.IoError, http.RouteConflict } {
+    let config = place.config(options)
     provide { SpLeash(options.child), http.PipeLane.None } {
-        if !options.cert.is_empty() {
-            if !options.unix.is_empty() { fail std.sys.io(.Invalid, "TLS on a Unix socket") }
-            let secure = sv_tls(options)?
-            let (server, handle) = try { http.BoundServer.bind(move config)? } catch {
-                e => { secure.close(); fail e },
-            }
-            handle.release()
-            server.run_tls_on_signals(move secure, signals)?
-        } else if options.unix.is_empty() {
-            let (server, handle) = http.BoundServer.bind(move config)?
-            handle.release()
-            server.run_on_signals(signals)?
-        } else {
-            let (server, handle) = http.BoundServer.bind_unix(options.unix, move config)?
-            handle.release()
-            defer std.sys.Fs.remove(options.unix) ?? ()
-            server.run_unix_on_signals(signals)?
+        match place {
+            .Tls { cert, key, .. } => {
+                let secure = sv_tls(cert, key)?
+                let (server, handle) = try { http.BoundServer.bind(move config)? } catch {
+                    e => { secure.close(); fail e },
+                }
+                handle.release()
+                server.run_tls_on_signals(move secure, signals)?
+            },
+            .Port { .. } => {
+                let (server, handle) = http.BoundServer.bind(move config)?
+                handle.release()
+                server.run_on_signals(signals)?
+            },
+            .Unix { path } => {
+                let (server, handle) = http.BoundServer.bind_unix(path, move config)?
+                handle.release()
+                defer place.tidy()
+                server.run_unix_on_signals(signals)?
+            },
         }
     }
 }
 
 /// Tells the plugins whether the caller speaks TLS with this server, before any of them runs.
-priv layer OnWire(secure: bool, seconds: u64): App needs { App } {
+priv layer OnWire(place: Place): App needs { App } {
     fn handle(mut c: Ctx) -> http.Response {
-        c.tls = secure
-        if secure && seconds > 0 { c.set_header("Strict-Transport-Security", "max-age=$seconds") }
+        if place is .Tls { hsts_seconds, .. } {
+            c.tls = true
+            if hsts_seconds > 0 { c.set_header("Strict-Transport-Security", "max-age=$hsts_seconds") }
+        }
         App.handle(mut c)
     }
-    /// A TLS connection can answer from bytes that it already holds, so the last socket may be another one.
-    fn peer() -> str { if secure { "" } else { App.peer() } }
+    fn peer() -> str { if place.has_addresses() { App.peer() } else { "" } }
     ..
 }
 
 /// Reads the certificate and the key. The error names the file and what is wrong with it.
-priv fn sv_tls(o: Serve) -> tls.TlsServer needs { std.sys.Fs } fails { std.sys.IoError } {
-    let chain = std.sys.Fs.read(o.cert)?
-    let key = std.sys.Fs.read(o.key)?
+priv fn sv_tls(cert: str, key: str) -> tls.TlsServer needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (chain, secret) = (std.sys.Fs.read(cert)?, std.sys.Fs.read(key)?)
     try {
-        let identity = tls.ServerIdentity.from_pem(chain, key, [])?
+        let identity = tls.ServerIdentity.from_pem(chain, secret, [])?
         tls.TlsServer.from_config(tls.ServerConfig { identities: [identity], fallback: .Some(0), alpn: ["http/1.1"] })?
     } catch {
-        e => fail std.sys.io(.Invalid, "${o.cert} and ${o.key}: $e"),
+        e => fail std.sys.io(.Invalid, "$cert and $key: $e"),
     }
 }

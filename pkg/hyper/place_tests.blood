@@ -1,0 +1,20 @@
+namespace hyper
+
+/// Why the fields do not fit together, or `""`.
+fn why_not(o: Serve) -> str { match (try o.place()) { .Ok(_) => "", .Err(e) => e.path.clone() } }
+
+test "fields that do not fit together are refused, and the reason names them" {
+    let two = Child { index: 0, count: 2 }
+    let cases = [
+        (Serve { key: "k.pem" }, "`key` is set and `cert` is not"), (Serve { cert: "c.pem" }, "`cert` is set and `key` is not"), (Serve { hsts_seconds: 60 }, "`hsts_seconds` needs `cert`"),
+        (Serve { unix: "/tmp/a.sock", cert: "c.pem", key: "k.pem" }, "a Unix socket has no TLS"), (Serve { unix: "/tmp/a.sock", child: two }, "only one child"),
+    ]
+    for (options, want) in cases { assert why_not(options).starts_with(want) }
+    for good in [Serve {}, Serve { cert: "c.pem", key: "k.pem", hsts_seconds: 60, child: two }, Serve { unix: "/tmp/a.sock" }] { assert why_not(good) == "" }
+}
+
+test "the address is the loopback until the app says public, and the children share a port" {
+    assert Serve { port: 7 }.place()? is .Port { addr, port, shared } && addr == http.LOOPBACK && port == 7 && !shared
+    assert Serve { public: true, child: Child { index: 1, count: 2 } }.place()? is .Port { addr, shared, .. } && addr == http.ANY_ADDR && shared
+    assert Serve {}.place()?.has_addresses() && !Serve { unix: "/tmp/a.sock" }.place()?.has_addresses() && !Serve { cert: "c", key: "k" }.place()?.has_addresses()
+}

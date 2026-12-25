@@ -1,0 +1,68 @@
+/// Where a server listens: a port, a port with TLS, or a Unix socket. [[Serve]] has a flat list of fields, and this file is the only one that says what they mean together.
+namespace hyper
+
+enum Place {
+    /// `shared` lets the other children of a supervisor open the same port.
+    Port { addr: u32, port: u16, shared: bool },
+    Tls { addr: u32, port: u16, shared: bool, cert: str, key: str, hsts_seconds: u64 },
+    Unix { path: str },
+}
+
+/// The place, or why the fields do not fit together. Every way to serve asks first, and so does a supervisor before it starts a child.
+fn Serve.place(o: Serve) -> Place fails { std.sys.IoError } {
+    let secure = !o.cert.is_empty()
+    if secure != !o.key.is_empty() { fail std.sys.io(.Invalid, if secure { "`cert` is set and `key` is not" } else { "`key` is set and `cert` is not, so the server would not speak TLS" }) }
+    if o.hsts_seconds > 0 && !secure { fail std.sys.io(.Invalid, "`hsts_seconds` needs `cert`, because browsers read it only over HTTPS") }
+
+    if !o.unix.is_empty() {
+        if secure { fail std.sys.io(.Invalid, "a Unix socket has no TLS, so leave out `cert` and `key`") }
+        if o.child.count > 1 { fail std.sys.io(.Invalid, "only one child can listen on a Unix socket") }
+        return .Unix { path: o.unix.clone() }
+    }
+    let (addr, shared) = (if o.public { http.ANY_ADDR } else { http.LOOPBACK }, o.child.count > 1)
+    if secure { return .Tls { addr, port: o.port, shared, cert: o.cert.clone(), key: o.key.clone(), hsts_seconds: o.hsts_seconds } }
+    .Port { addr, port: o.port, shared }
+}
+
+/// Whether the server can know the address of a socket there. One TLS connection can answer from bytes that it already holds, and a Unix socket has no address.
+fn Place.has_addresses(p: Place) -> bool { p is .Port { .. } }
+
+/// How `pkg/http` takes it. A Unix socket has its path beside this.
+fn Place.config(p: Place, o: Serve) -> http.ServerConfig {
+    let (addr, port, shared) = match p { .Port { addr, port, shared } | .Tls { addr, port, shared, .. } => (addr, port, shared), .Unix { .. } => (http.LOOPBACK, 0u16, false) }
+    http.ServerConfig { addr, port, reuseport: shared, config: sv_config(o), max_conns: o.max_conns, tick_ms: .Some(SV_TICK_MS), drain_ms: o.drain_ms }
+}
+
+/// Opens a port. A Unix socket belongs to `pkg/http`, which has rules of its own for the file.
+fn Place.listen(p: Place) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    match p {
+        .Port { addr, port, shared } | .Tls { addr, port, shared, .. } => if shared { http.listen_reuseport_on(addr, port)? } else { http.listen_on(addr, port)? },
+        .Unix { path } => fail std.sys.io(.Invalid, path),
+    }
+}
+
+/// Refuses a place that is taken, for a supervisor that has not started a child yet.
+fn Place.check_free(p: Place) needs { std.sys.Fs, std.sys.Net } fails { std.sys.IoError } {
+    if p is .Unix { path } {
+        if std.sys.Fs.exists(path)? { fail std.sys.io(.Exists, path) }
+        return
+    }
+    std.sys.Net.close(p.listen()?)?
+}
+
+/// Whether a server listens there.
+fn Place.is_up(p: Place) -> bool needs { std.sys.Fs, std.sys.Net } {
+    match p {
+        .Unix { path } => std.sys.Fs.exists(path) ?? false,
+        .Port { port, .. } | .Tls { port, .. } => {
+            let to = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(http.LOOPBACK), port)
+            match (try std.sys.Net.connect(to, .Some(std.os.Timespec { sec: 1, nsec: 0 }))) {
+                .Ok(socket) => { std.sys.Net.close_quiet(move socket); true },
+                .Err(_) => false,
+            }
+        },
+    }
+}
+
+/// Removes what a server that ended by a trap left there.
+fn Place.tidy(p: Place) needs { std.sys.Fs } { if p is .Unix { path } { std.sys.Fs.remove(path) ?? () } }
