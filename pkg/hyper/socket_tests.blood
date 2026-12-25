@@ -2,45 +2,6 @@ namespace hyper
 
 fn masked(fin: bool, opcode: u8, text: [u8]) -> std.bytes.Bytes { http.ws_encode_frame(fin, opcode, text, .Some([1, 2, 3, 4])) }
 
-/// What a connection makes of `frames`, in pieces of `step` bytes: the messages, the reply and the close code.
-fn heard(frames: Vec<std.bytes.Bytes>, step: u64) -> (Vec<Message>, std.bytes.Bytes, u16) {
-    let all = std.bytes.Bytes.new()
-    for f in frames { all.push_bytes(f) }
-    let (rx, reply) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
-    let parts: Vec<u8> = []
-    let (inside, text): (bool, bool) = (false, false)
-    let end: u16 = 0
-    let out: Vec<Message> = []
-    let at: u64 = 0
-    while at < all.len() && end == 0 {
-        let to = std.num.min(at + step, all.len())
-        rx.push_bytes(all.view_range(at, to))
-        at = to
-        for m in hyper.internal.ws_take(mut rx, mut parts, mut inside, mut text, mut reply, mut end) { out.push(m.clone()) }
-    }
-    (out, reply, end)
-}
-
-test "messages come whole, however the frames arrive" {
-    for step in [1u64, 3, 7, 1000] {
-        let (got, reply, end) = heard([masked(true, 1, "one"), masked(false, 1, ['t', 0xc3]), masked(true, 9, "hi"), masked(true, 0, [0xa9, 'e']), masked(true, 2, [0, 255])], step)
-        assert got == [Message.Text("one"), Message.Text("té".concat("e")), Message.Binary([0, 255])] && end == 0
-        assert reply.view_of().eq(http.ws_encode_frame(true, 10, "hi", .None).view_of())
-    }
-}
-
-test "a broken peer gets the close code for what it did" {
-    assert heard([http.ws_encode_frame(true, 1, "bare", .None)], 100).2 == 1002
-    assert heard([masked(true, 0, "no start")], 100).2 == 1002
-    assert heard([masked(false, 1, "a"), masked(true, 1, "b")], 100).2 == 1002
-    assert heard([masked(false, 1, [0xff]), masked(true, 0, "")], 100).2 == 1007
-    assert heard([masked(true, 8, [3, 232])], 100).2 == 1000
-    let big: Vec<u8> = std.bytes.of_str(std.text.repeat("x", 1_048_577))
-    assert heard([masked(true, 2, big)], 100_000).2 == 1009
-    let half: Vec<u8> = std.bytes.of_str(std.text.repeat("x", 600_000))
-    assert heard([masked(false, 2, half), masked(true, 0, half)], 100_000).2 == 1009
-}
-
 @derive(Api)
 shareable service Talk { @hyper.get(path: "/ws", stream: true) fn ws(mut c: Ctx) -> http.Response }
 layer TalkLive: Talk { fn ws(mut c: Ctx) -> http.Response { upgrade(mut c, "room", ["https://ok.test"]) } }

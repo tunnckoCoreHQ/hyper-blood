@@ -1,0 +1,103 @@
+namespace hyper
+
+/// What a connection makes of `frames`, in pieces of `step` bytes: the messages, and what goes back.
+fn heard(frames: Vec<std.bytes.Bytes>, step: u64) -> (Vec<Message>, Vec<u8>) {
+    let all = std.bytes.Bytes.new()
+    for f in frames { all.push_bytes(f) }
+    let w = hyper.internal.SocketWire.new(0)
+    let out: Vec<Message> = []
+    let at: u64 = 0
+    while at < all.len() {
+        let to = std.num.min(at + step, all.len())
+        for m in w.hear(all.view_range(at, to), 0) { out.push(m.clone()) }
+        at = to
+    }
+    (out, w.waiting())
+}
+
+/// The code of the close frame that goes back, or 0.
+fn code_for(frames: Vec<std.bytes.Bytes>, step: u64 = 100) -> u16 {
+    let back = heard(frames, step).1
+    if back.len() == 4 && back[0] == 0x88 { (back[2].to_u16() << 8) | back[3].to_u16() } else { 0 }
+}
+
+fn bytes_of(b: std.bytes.Bytes) -> Vec<u8> { std.slice.to_vec(b.view_of()) }
+fn second(n: u64) -> u64 { n * 1_000_000_000 }
+
+test "messages come whole, however the frames arrive" {
+    for step in [1u64, 3, 7, 1000] {
+        let (got, back) = heard([masked(true, 1, "one"), masked(false, 1, ['t', 0xc3]), masked(true, 9, "hi"), masked(true, 0, [0xa9, 'e']), masked(true, 2, [0, 255])], step)
+        assert got == [Message.Text("one"), Message.Text("té".concat("e")), Message.Binary([0, 255])]
+        assert back == bytes_of(http.ws_encode_frame(true, 10, "hi", .None))
+    }
+}
+
+test "a broken peer gets the close code for what it did" {
+    assert code_for([http.ws_encode_frame(true, 1, "bare", .None)]) == 1002
+    assert code_for([masked(true, 0, "no start")]) == 1002
+    assert code_for([masked(false, 1, "a"), masked(true, 1, "b")]) == 1002
+    assert code_for([masked(false, 1, [0xff]), masked(true, 0, "")]) == 1007
+    assert code_for([masked(true, 8, [3, 232])]) == 1000
+    let big: Vec<u8> = std.bytes.of_str(std.text.repeat("x", 1_048_577))
+    assert code_for([masked(true, 2, big)], 100_000) == 1009
+    let half: Vec<u8> = std.bytes.of_str(std.text.repeat("x", 600_000))
+    assert code_for([masked(false, 2, half), masked(true, 0, half)], 100_000) == 1009
+}
+
+test "a quiet caller gets one ping, and loses the connection when it stays quiet" {
+    let ping = bytes_of(http.ws_encode_frame(true, 9, [], .None))
+    let w = hyper.internal.SocketWire.new(second(100))
+    w.tick(second(130))
+    assert w.waiting().is_empty()
+    for at in [131u64, 140, 175] { w.tick(second(at)) }
+    assert w.waiting() == ping && !w.is_over()
+    w.wrote(ping.len())
+
+    // Any sign of life starts the time again.
+    assert w.hear(masked(true, 10, "").view_of(), second(175)).is_empty()
+    w.tick(second(205))
+    assert w.waiting().is_empty()
+    w.tick(second(251))
+    assert w.is_over()
+}
+
+test "a caller that does not read loses its connection, and one that reads slowly does not" {
+    let mib: Vec<u8> = std.bytes.of_str(std.text.repeat("a", 1_048_576))
+    let w = hyper.internal.SocketWire.new(0)
+    for _ in 0..20 {
+        for _ in 0..3 { w.queue(mib.view_of()) }
+        assert !w.is_over()
+        for _ in 0..3 { w.wrote(1_000_000); w.wrote(48_576) }
+        assert !w.is_waiting()
+    }
+    // Always one message behind: nothing is lost, and what went out does not stay.
+    w.queue(mib.view_of())
+    for _ in 0..50 { w.queue(mib.view_of()); w.wrote(mib.len()) }
+    assert !w.is_over() && w.waiting() == mib && w.tx.len() <= 2 * mib.len()
+    w.wrote(mib.len())
+    for _ in 0..4 { w.queue(mib.view_of()) }
+    assert !w.is_over()
+    w.queue([1])
+    assert w.is_over()
+}
+
+test "the close frame is the last one, and the connection is over when it is out" {
+    let bye = bytes_of(http.ws_encode_frame(true, 8, [3, 233], .None))
+    let w = hyper.internal.SocketWire.new(0)
+    w.queue([1, 2, 3])
+    w.end(1001)
+    w.end(1000)
+    w.queue([9])
+    assert w.hear(masked(true, 1, "late").view_of(), 0).is_empty()
+    assert w.waiting().len() == 3 + bye.len() && w.waiting().slice(3, 3 + bye.len()) == bye
+    w.wrote(3)
+    assert !w.is_over()
+    w.wrote(bye.len())
+    assert w.is_over()
+
+    // The hub closes a connection with a frame of its own.
+    let w = hyper.internal.SocketWire.new(0)
+    w.queue(bye.view_of())
+    w.queue([9])
+    assert w.waiting() == bye
+}

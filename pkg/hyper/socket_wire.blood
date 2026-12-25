@@ -1,0 +1,130 @@
+/// The server side of one WebSocket (RFC 6455), without a socket and without a clock. Bytes and times go in, messages and bytes come out.
+namespace hyper
+
+/// The biggest message that a caller may send, and the most that may wait for a slow caller.
+priv const WS_MAX_MESSAGE: u64 = 1_048_576
+priv const WS_MAX_QUEUE: u64 = 4_194_304
+/// A quiet connection gets a ping after the first time, and ends after the second.
+priv const WS_PING_NS: u64 = 30_000_000_000
+priv const WS_DEAD_NS: u64 = 75_000_000_000
+
+/// Whether a connection still speaks. `Ending` sent its close frame, and is over when that is out.
+@derive(Copy, Eq)
+priv enum WireLife { Open, Ending, Over }
+
+pub struct hyper.internal.SocketWire {
+    priv rx: std.bytes.Bytes,
+    priv tx: std.bytes.Bytes,
+    /// How much of `tx` is out already.
+    priv sent: u64 = 0,
+    /// The parts of a message that came so far, and whether it is text.
+    priv parts: Vec<u8> = [],
+    priv in_message: bool = false,
+    priv is_text: bool = false,
+    priv heard: u64,
+    priv pinged: bool = false,
+    priv life: WireLife = .Open,
+}
+
+/// The times are nanoseconds of one clock.
+pub fn hyper.internal.SocketWire.new(now: u64) -> hyper.internal.SocketWire { hyper.internal.SocketWire { rx: std.bytes.Bytes.new(), tx: std.bytes.Bytes.new(), heard: now } }
+
+/// Takes what the caller sent, and gives every whole message. It answers a ping and a close by itself, and ends the connection of a caller that breaks the protocol.
+pub fn hyper.internal.SocketWire.hear(mut w: hyper.internal.SocketWire, bytes: [u8], now: u64) -> Vec<Message> {
+    w.heard = now
+    w.pinged = false
+    if !(w.life is .Open) { return [] }
+    w.rx.push_bytes(bytes)
+    let out: Vec<Message> = []
+    let end = w.frames(mut out)
+    if end != 0 { w.end(end) }
+    out
+}
+
+/// Queues a frame of the hub. A caller that does not read loses its connection, and a close frame is the last one.
+pub fn hyper.internal.SocketWire.queue(mut w: hyper.internal.SocketWire, frame: [u8]) {
+    if !(w.life is .Open) { return }
+    if w.tx.len() - w.sent + frame.len() > WS_MAX_QUEUE { w.life = .Over; return }
+    w.tx.push_bytes(frame)
+    if !frame.is_empty() && frame[0] & 15 == 8 { w.life = .Ending }
+}
+
+/// Sends a close frame. What waits goes out before it.
+pub fn hyper.internal.SocketWire.end(mut w: hyper.internal.SocketWire, code: u16) {
+    if w.life is .Open { w.tx.push_bytes(ws_close_frame(code)); w.life = .Ending }
+}
+
+/// The socket is gone.
+pub fn hyper.internal.SocketWire.cut(mut w: hyper.internal.SocketWire) { w.life = .Over }
+
+/// Pings a quiet caller, and gives up on one that stays quiet.
+pub fn hyper.internal.SocketWire.tick(mut w: hyper.internal.SocketWire, now: u64) {
+    let quiet = now.saturating_sub(w.heard)
+    if quiet > WS_DEAD_NS { w.life = .Over }
+    if quiet > WS_PING_NS && !w.pinged { w.queue(http.ws_encode_frame(true, 9, [], .None).view_of()); w.pinged = true }
+}
+
+/// What waits to go out. Say how much of it went with [[hyper.internal.SocketWire.wrote]].
+pub fn hyper.internal.SocketWire.waiting(w: hyper.internal.SocketWire) -> Vec<u8> { std.slice.to_vec(w.tx.view_range(w.sent, w.tx.len())) }
+pub fn hyper.internal.SocketWire.is_waiting(w: hyper.internal.SocketWire) -> bool { w.sent < w.tx.len() }
+
+pub fn hyper.internal.SocketWire.wrote(mut w: hyper.internal.SocketWire, n: u64) {
+    w.sent = std.num.min(w.sent + n, w.tx.len())
+    if w.sent < w.tx.len() {
+        // A caller that is always a little behind never empties the queue, and what went out must not stay in memory.
+        if w.sent >= WS_MAX_MESSAGE { w.tx.consume(w.sent); w.sent = 0 }
+        return
+    }
+    w.tx.clear()
+    w.sent = 0
+    if w.life is .Ending { w.life = .Over }
+}
+
+/// Whether nothing goes in or out any more.
+pub fn hyper.internal.SocketWire.is_over(w: hyper.internal.SocketWire) -> bool { w.life is .Over }
+
+priv fn ws_close_frame(code: u16) -> std.bytes.Bytes {
+    let payload: [u8; 2] = [(code >> 8).to_u8(), (code & 255).to_u8()]
+    http.ws_encode_frame(true, 8, payload, .None)
+}
+
+/// Reads the whole frames. It gives the code that ends the connection, or 0.
+priv fn hyper.internal.SocketWire.frames(mut w: hyper.internal.SocketWire, mut out: Vec<Message>) -> u16 {
+    let end: u16 = 0
+    let at: u64 = 0
+    while end == 0 {
+        let room = WS_MAX_MESSAGE - std.num.min<u64>(w.parts.len(), WS_MAX_MESSAGE)
+        match http.ws_decode_frame(w.rx.view_range(at, w.rx.len()), std.num.max<u64>(room, 125)) {
+            .Incomplete => break,
+            .Malformed => { end = 1002 },
+            .TooLarge { .. } => { end = 1009 },
+            .Frame { frame, consumed } => {
+                at += consumed
+                if !frame.masked { end = 1002; break }
+                match frame.opcode {
+                    8 => { end = if frame.payload.len() >= 2 { (frame.payload[0].to_u16() << 8) | frame.payload[1].to_u16() } else { 1000 } },
+                    9 => w.queue(http.ws_encode_frame(true, 10, frame.payload, .None).view_of()),
+                    10 => (),
+                    0 | 1 | 2 => { end = w.join(frame, mut out) },
+                    _ => { end = 1002 },
+                }
+            },
+        }
+    }
+    w.rx.consume(at)
+    end
+}
+
+/// Adds a data frame to its message, which goes to `out` when it is whole. Returns the code that ends the connection, or 0.
+priv fn hyper.internal.SocketWire.join(mut w: hyper.internal.SocketWire, frame: http.WsFrame, mut out: Vec<Message>) -> u16 {
+    if (frame.opcode == 0) != w.in_message { return 1002 }
+    if w.parts.len() + frame.payload.len() > WS_MAX_MESSAGE { return 1009 }
+    if frame.opcode != 0 { w.is_text = frame.opcode == 1; w.in_message = true }
+    w.parts.push_bytes(frame.payload)
+    if !frame.fin { return 0 }
+
+    w.in_message = false
+    let whole = std.mem.replace(mut w.parts, [])
+    if !w.is_text { out.push(.Binary(whole)); return 0 }
+    match (try std.text.from_utf8(whole)) { .Ok(t) => { out.push(.Text(t)); 0 }, .Err(_) => 1007 }
+}
