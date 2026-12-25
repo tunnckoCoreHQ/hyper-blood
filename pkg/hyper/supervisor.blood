@@ -16,7 +16,13 @@ pub struct Child {
 }
 
 /// `index/count` for the child, in its environment.
+///
+/// Every program that a child starts gets it too, and Blood cannot take it out of the environment again. So a child also has a name of its own: [[sp_child_name]].
 priv const SP_MARK: str = "HYPER_CHILD"
+
+/// The path of the program as only a supervisor writes it: `/app/./shelf`. It names the same file, and the first argument of a process does not go to the programs that it starts.
+priv fn sp_child_name(program: str) -> str { let at = program.rfind("/") ?? return "./$program"; "${program[0..at]}/./${program[at + 1..]}" }
+priv fn sp_has_child_name(program: str) -> bool { let at = program.rfind("/") ?? return false; program[0..at].ends_with("/.") }
 
 /// How often the parent looks at its children, in milliseconds. A dead one is noticed that much later.
 priv const SP_LOOK_MS: u64 = 10
@@ -60,6 +66,8 @@ pub fn hyper.internal.sp_inside() -> bool needs { std.sys.Env } { sp_child().is_
 /// What the environment says, or `None` in a process that no supervisor started.
 priv fn sp_child() -> Option<Child> needs { std.sys.Env } {
     let text = std.sys.Env.var(SP_MARK) ?? return .None
+    let .Some(program) = std.os.argv0_bytes() else { return .None }
+    if !sp_has_child_name(std.text.from_utf8_lossy(program.view_of())) { return .None }
     let parts = text.split("/")
     if parts.len() != 2 { return .None }
     let index = std.num.parse_u64(parts[0]) ?? return .None
@@ -220,7 +228,7 @@ priv fn sp_start(child: Child) -> std.sys.IoChild needs { std.sys.Env, std.sys.F
     let program = std.sys.Process.self_path()?
     // A deploy may have replaced the file. The kernel still has the one that runs.
     if !(std.sys.Fs.exists(program) ?? false) { program = "/proc/self/exe" }
-    let command = std.sys.command(program)
+    let command = std.sys.command(sp_child_name(program))
     command.args = std.os.args()
     let env: Vec<str> = []
     for e in std.sys.Env.vars_bytes() {

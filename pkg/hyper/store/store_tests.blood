@@ -236,3 +236,14 @@ test "no entry traps the meter" (seed: u64) {
     }
     assert read > 0
 }
+
+test "a caller that read the clock early does not turn the meter back" {
+    // Two calls fill a meter of 2 in a second. The second one read the clock before the first one, and waited for the lock.
+    let one = meter_step(.None, 2, 1000, 5000)?
+    let two = meter_step(one.1, 2, 1000, 4000)?
+    assert two.0.ok && two.0.left == 0
+    assert !meter_step(two.1, 2, 1000, 5000)?.0.ok
+    assert meter_step(two.1, 2, 1000, 5500)?.0.ok
+    // Somebody set the clock back by an hour. The meter goes on from there, and refuses nobody for an hour.
+    assert !meter_step(.Some("2000:3605000"), 2, 1000, 5000)?.0.ok && meter_step(.Some("500:3605000"), 2, 1000, 5000)?.1 == .Some("1500:5000")
+}

@@ -38,3 +38,9 @@ test "a supervisor refuses what no child could serve" {
         assert (try sp_ready(Serve { port }, 1)) is .Err(_)
     }
 }
+
+test "a child has a name that no other way to start the program gives it" {
+    for program in ["/app/shelf", "/shelf", "/proc/self/exe"] { assert !sp_has_child_name(program) && sp_has_child_name(sp_child_name(program)) }
+    assert sp_child_name("/app/shelf") == "/app/./shelf" && sp_child_name("/shelf") == "/./shelf"
+    for other in ["shelf", "./shelf", "../shelf", "/a.b/shelf", ""] { assert !sp_has_child_name(other) }
+}

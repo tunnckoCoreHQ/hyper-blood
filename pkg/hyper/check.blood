@@ -44,8 +44,22 @@ pub fn check_app(options: Serve = Serve {}) -> Vec<str> needs { App } {
         .Err(e) => out.push(e.path.clone()),
     }
     if ck_apart(s, options.child) is .Some(why) { out.push(why) }
+    for why in hyper.internal.twin_tools(s) { out.push(why.clone()) }
     for (who, what) in s.order.waits { out.push("$who needs $what: put it after $who in `provide`") }
     for why in s.order.wrong { out.push(why.clone()) }
+    out
+}
+
+/// Tools whose ids are the same, so a model could call only one of them. Two services with the same name in two modules do that.
+pub fn hyper.internal.twin_tools(s: Spec) -> Vec<str> {
+    let tools = s.endpoints.filter({ e => e.is_tool() })
+    let out: Vec<str> = []
+    for i in 0..tools.len() {
+        for j in 0..i {
+            if tools[i].id() != tools[j].id() { continue }
+            out.push("${http.method_name(tools[j].method)} ${tools[j].path} and ${http.method_name(tools[i].method)} ${tools[i].path} are one tool, `${tools[i].id()}`: rename a function or a service, or take `tool: true` from one")
+        }
+    }
     out
 }
 

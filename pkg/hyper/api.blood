@@ -115,7 +115,7 @@ pub fn hyper.internal.add_struct_params<T: Schema>(mut s: Spec, mut e: Endpoint)
     }
     for f in fields {
         e.params.push(Param {
-            name: f.name.clone(), wire: f.name.clone(), at: .Query, ty: f.ty.clone(), required: f.required, doc: f.doc.clone(),
+            name: f.name.clone(), wire: f.name.clone(), at: .Query, ty: f.ty.clone(), required: f.required && !(s.defs.plain(f.ty) is .List { .. }), doc: f.doc.clone(),
             rules: f.rules.clone(), default_json: f.default_json.clone(),
         })
     }
@@ -201,7 +201,7 @@ pub fn hyper.internal.path<T: Schema + std.Json>(c: Ctx, slot: u64, name: str, r
     read_text<T>(text, "path", name, rules)?
 }
 
-/// Every value of `wire`: the query's `a=1&a=2`, one header or one cookie.
+/// Every value of `wire`: the query's `a=1&a=2`, the items of a header, or one cookie.
 priv fn values_of(c: Ctx, at: Where, wire: str) -> Vec<str> fails { http.Answered } {
     match at {
         .Query => {
@@ -211,7 +211,12 @@ priv fn values_of(c: Ctx, at: Where, wire: str) -> Vec<str> fails { http.Answere
             }
             [v.clone() for (k, v) in pairs if k == wire]
         },
-        .Header => match c.req.header(wire) { .Some(v) => [v], .None => [] },
+        // RFC 9110 lets a sender and a proxy put the items into one line or into several, and OpenAPI writes them with commas.
+        .Header => {
+            let out: Vec<str> = []
+            for line in hyper.internal.header_values(c, wire) { for item in line.split(",") { if !item.trim().is_empty() { out.push(item.trim().clone()) } } }
+            out
+        },
         .Cookie => match http.cookie_str_opt(c.req.wire(), c.req.rx.view_of(), wire) { .Some(v) => [v], .None => [] },
         .Path => [],
     }

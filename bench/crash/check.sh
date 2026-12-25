@@ -7,14 +7,16 @@ cd "$(dirname "$0")/../.."
 
 out=$(mktemp -d)
 app="$out/crash"
-trap 'pkill -9 -f "^$app " ; rm -rf "$out"' EXIT
+# A supervisor starts its children as "$out/./crash".
+ones="^$out/(\./)?crash"
+trap 'pkill -9 -f "$ones " ; rm -rf "$out"' EXIT
 blood build --dev bench_crash.main -o "$app" || exit 1
 
 port=${PORT:-19700}
 failed=0
 get() { curl -s -m 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port$1"; }
 is() { if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "FAIL  $1: $2, not $3"; failed=1; fi; }
-running() { pgrep -fc "^$app .* $port" || true; }
+running() { pgrep -fc "$ones .* $port" || true; }
 # Starts the app on a new port with the arguments after the port, and waits until it answers.
 start() {
   port=$((port + 1))
@@ -42,6 +44,11 @@ is "a stop finishes the open request" "$(cat "$out/slow")" 200
 wait "$parent"
 is "a stop ends with 0" $? 0
 is "a stop leaves no child" "$(gone)" 0
+
+start 1
+is "a program that a child starts is no child" "$(curl -s -m 10 "http://127.0.0.1:$port/tool")" alone
+kill "$parent"
+wait "$parent"
 
 start 2
 is "there are two children" "$(running)" 3

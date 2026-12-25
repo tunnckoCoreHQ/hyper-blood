@@ -31,7 +31,11 @@ pub fn hyper.internal.pairs_as_json(pairs: Vec<(str, str)>, ty: Type, defs: Defs
         known.push(f.name.clone())
         if !f.alias.is_empty() { known.push(f.alias.clone()) }
         let texts: Vec<str> = [v.clone() for (k, v) in pairs if k == f.name || (!f.alias.is_empty() && k == f.alias)]
-        if texts.is_empty() { continue }
+        if texts.is_empty() {
+            // An empty list has no text, so a list that is not there is empty.
+            if f.required && defs.plain(f.ty) is .List { .. } { tx_put(mut out, f.name, "[]") }
+            continue
+        }
         if texts.len() > 1 && !(defs.plain(f.ty) is .List { .. }) { fail Issue { path: f.name.clone(), code: "invalid", message: "must be given once" } }
         tx_put(mut out, f.name, hyper.internal.texts_as_json(texts, f.ty, defs))
     }
