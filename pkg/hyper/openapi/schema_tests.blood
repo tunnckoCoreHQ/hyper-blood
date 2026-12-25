@@ -73,6 +73,14 @@ test "a schema that stands alone holds only the types it reaches" {
     assert text.contains(r#""SampleKind":{"#) && !text.contains("SampleShape")
 }
 
+test "an object of its own fields stands alone too" {
+    let (ty, defs) = hyper.describe<SampleThing>()
+    let one: Vec<hyper.Field> = [hyper.Field { name: "thing", ty, required: true }, hyper.Field { name: "file", ty: .Bytes, required: false }]
+    let text = std.json.encode(whole_object(one, true, defs, "Both."))
+    assert text.starts_with(r##"{"description":"Both.","type":"object","properties":{"thing":{"$ref":"#/$defs/SampleThing"},"file":{"type":"string","contentEncoding":"base64"}},"required":["thing"],"additionalProperties":false,"$defs":{"##)
+    assert text.contains(r#""SampleKind":{"#)
+}
+
 fn is_even(x: u32) -> bool { x % 2 == 0 }
 
 @derive(hyper.Schema)

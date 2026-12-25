@@ -176,28 +176,6 @@ pub fn Plan.is_text(p: Plan, ty: hyper.Type) -> bool {
     }
 }
 
-// ── Which types a client needs ──────────────────────────────────────────────────────────────
-
-priv fn reach(ty: hyper.Type, defs: hyper.Defs, mut seen: Vec<str>) {
-    match ty {
-        .List { item } => reach(std.Box.get(item), defs, mut seen),
-        .Dict { value } => reach(std.Box.get(value), defs, mut seen),
-        .Maybe { inner } => reach(std.Box.get(inner), defs, mut seen),
-        .Ref { name } => {
-            if seen.contains(name) { return }
-            seen.push(name.clone())
-            let .Some(def) = defs.find(name) else { return }
-            match def.shape {
-                .Object { fields, .. } => for f in fields { reach(f.ty, defs, mut seen) },
-                .Union { variants, .. } => for v in variants { for f in v.fields { reach(f.ty, defs, mut seen) } },
-                .Choice { .. } => (),
-                .Alias { ty: other } => reach(other, defs, mut seen),
-            }
-        },
-        _ => (),
-    }
-}
-
 /// `ty` without a `Maybe` around it, and with each alias replaced by what it names.
 priv fn settle(ty: hyper.Type, defs: hyper.Defs) -> hyper.Type {
     match ty {
@@ -328,13 +306,13 @@ priv fn plan_op(e: hyper.Endpoint, spec: hyper.Spec, style: Style, mut names: Na
 
 /// The types that the shown operations read or write.
 priv fn plan_types(spec: hyper.Spec, shown: Vec<hyper.Endpoint>, style: Style, mut names: Names) -> Vec<PlanType> {
-    let written: Vec<str> = []
-    let read: Vec<str> = []
+    let written: Vec<hyper.Type> = []
     for e in shown {
-        for p in e.params { reach(p.ty, spec.defs, mut written) }
-        reach(e.body.ty, spec.defs, mut written)
-        reach(e.reply.ty, spec.defs, mut read)
+        for p in e.params { written.push(p.ty.clone()) }
+        written.push(e.body.ty.clone())
     }
+    let written = [d.name.clone() for d in spec.defs.reached(written)]
+    let read = [d.name.clone() for d in spec.defs.reached([e.reply.ty.clone() for e in shown])]
     let types: Vec<PlanType> = []
     for d in spec.defs.items {
         if !(read.contains(d.name) || written.contains(d.name)) || d.shape is .Alias { .. } { continue }

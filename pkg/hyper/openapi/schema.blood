@@ -68,7 +68,7 @@ priv fn with_own_rule(doc: str, rules: hyper.Rules) -> str {
 }
 
 /// The JSON Schema of an object with `fields`. A `closed` object refuses every other key.
-pub fn object_schema(fields: Vec<hyper.Field>, closed: bool, defs: hyper.Defs, ref_prefix: str) -> std.json.Value {
+priv fn object_schema(fields: Vec<hyper.Field>, closed: bool, defs: hyper.Defs, ref_prefix: str) -> std.json.Value {
     let m = Members.new()
     put_object(mut m, "", "", fields, closed, defs, ref_prefix)
     m.finish()
@@ -99,49 +99,32 @@ pub fn def_schema(def: hyper.Def, defs: hyper.Defs, ref_prefix: str) -> std.json
     m.finish()
 }
 
-/// Each named type that `types` reach, themselves included, in the order of `defs`.
-pub fn reached(types: Vec<hyper.Type>, defs: hyper.Defs) -> Vec<hyper.Def> {
-    let names: Vec<str> = []
-    for ty in types { reach_type(ty, defs, mut names) }
-    [d.clone() for d in defs.items if names.contains(d.name)]
-}
+/// Where a schema that stands alone keeps its named types.
+priv const ALONE: str = "#/$$defs/"
 
 /// The JSON Schema of `ty` as a document that stands alone: every type that it reaches is in `$defs`.
 pub fn whole_schema(ty: hyper.Type, defs: hyper.Defs) -> std.json.Value {
     let m = Members.new()
-    put_type(mut m, ty, hyper.Rules {}, defs, "#/$$defs/")
-    put_defs(mut m, reached([ty.clone()], defs), defs)
+    put_type(mut m, ty, hyper.Rules {}, defs, ALONE)
+    put_defs(mut m, [ty.clone()], defs)
     m.finish()
 }
 
-/// Adds `$defs` with `items` to a schema whose references start with `#/$defs/`.
-pub fn put_defs(mut m: Members, items: Vec<hyper.Def>, defs: hyper.Defs) {
-    if items.is_empty() { return }
-    let inner = Members.new()
-    for d in items { inner.put(d.name, def_schema(d, defs, "#/$$defs/")) }
-    m.put("$$defs", inner.finish())
+/// The JSON Schema of an object with `fields` as a document that stands alone. A `closed` object refuses every other key.
+pub fn whole_object(fields: Vec<hyper.Field>, closed: bool, defs: hyper.Defs, doc: str = "") -> std.json.Value {
+    let m = Members.new()
+    m.text_if("description", doc)
+    put_object(mut m, "", "", fields, closed, defs, ALONE)
+    put_defs(mut m, [f.ty.clone() for f in fields], defs)
+    m.finish()
 }
 
-priv fn reach_type(ty: hyper.Type, defs: hyper.Defs, mut names: Vec<str>) {
-    match ty {
-        .List { item } => reach_type(std.Box.get(item), defs, mut names),
-        .Dict { value } => reach_type(std.Box.get(value), defs, mut names),
-        .Maybe { inner } => reach_type(std.Box.get(inner), defs, mut names),
-        .Ref { name } => {
-            if names.contains(name) { return }
-            let .Some(def) = defs.find(name) else { return }
-            names.push(name.clone())
-            match def.shape {
-                .Object { fields, .. } => { for f in fields { reach_type(f.ty, defs, mut names) } },
-                .Choice { .. } => {},
-                .Union { variants, .. } => {
-                    for v in variants { for f in v.fields { reach_type(f.ty, defs, mut names) } }
-                },
-                .Alias { ty: other } => reach_type(other, defs, mut names),
-            }
-        },
-        _ => {},
-    }
+priv fn put_defs(mut m: Members, types: Vec<hyper.Type>, defs: hyper.Defs) {
+    let items = defs.reached(types)
+    if items.is_empty() { return }
+    let inner = Members.new()
+    for d in items { inner.put(d.name, def_schema(d, defs, ALONE)) }
+    m.put("$$defs", inner.finish())
 }
 
 priv fn put_type(mut m: Members, ty: hyper.Type, rules: hyper.Rules, defs: hyper.Defs, ref_prefix: str) {
@@ -168,7 +151,8 @@ priv fn put_type(mut m: Members, ty: hyper.Type, rules: hyper.Rules, defs: hyper
         },
         .Bytes => {
             m.text("type", "string")
-            m.text("format", "binary")
+            // OpenAPI speaks of a body here. A document alone is about JSON, which holds no raw bytes.
+            if ref_prefix == ALONE { m.text("contentEncoding", "base64") } else { m.text("format", "binary") }
         },
         .List { item } => {
             m.text("type", "array")

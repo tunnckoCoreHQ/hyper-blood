@@ -137,6 +137,35 @@ pub fn Defs.fields(d: Defs, ty: Type) -> Vec<Field> {
     if d.object(ty) is .Some(def) && def.shape is .Object { fields, .. } { fields.clone() } else { [] }
 }
 
+/// Each named type that `types` reach, themselves included, in the order of the names.
+pub fn Defs.reached(d: Defs, types: Vec<Type>) -> Vec<Def> {
+    let names: Vec<str> = []
+    for ty in types { sc_reach(ty, d, mut names) }
+    [x.clone() for x in d.items if names.contains(x.name)]
+}
+
+priv fn sc_reach(ty: Type, defs: Defs, mut names: Vec<str>) {
+    match ty {
+        .List { item } => sc_reach(std.Box.get(item), defs, mut names),
+        .Dict { value } => sc_reach(std.Box.get(value), defs, mut names),
+        .Maybe { inner } => sc_reach(std.Box.get(inner), defs, mut names),
+        .Ref { name } => {
+            if names.contains(name) { return }
+            let .Some(def) = defs.find(name) else { return }
+            names.push(name.clone())
+            match def.shape {
+                .Object { fields, .. } => { for f in fields { sc_reach(f.ty, defs, mut names) } },
+                .Choice { .. } => {},
+                .Union { variants, .. } => {
+                    for v in variants { for f in v.fields { sc_reach(f.ty, defs, mut names) } }
+                },
+                .Alias { ty: other } => sc_reach(other, defs, mut names),
+            }
+        },
+        _ => {},
+    }
+}
+
 /// The name for `path`, and whether it is new. Two types with one short name get different
 /// names: `app.Book` then `admin.Book` are `Book` and `admin_Book`.
 pub fn Defs.open(mut d: Defs, path: str, short: str, doc: str) -> (str, bool) {

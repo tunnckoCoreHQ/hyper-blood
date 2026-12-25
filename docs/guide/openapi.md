@@ -68,6 +68,8 @@ let schema = hyper.openapi.whole_schema(ty, defs)
 std.sys.Stdio.write_out(std.json.encode(schema))?
 ```
 
+`hyper.openapi.whole_object(fields, closed, defs)` does the same for an object that has no type, such as the arguments of a tool.
+
 `hyper.openapi.json_schema(ty, defs, ref_prefix)` writes a named type as a reference that starts with your prefix. `hyper.openapi.def_schema(def, defs, ref_prefix)` writes the schema that the reference points to.
 
 | Blood | JSON Schema |

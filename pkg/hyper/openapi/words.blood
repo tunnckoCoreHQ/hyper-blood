@@ -71,5 +71,5 @@ pub fn defs_of(spec: hyper.Spec) -> Vec<hyper.Def> {
         types.push(e.body.ty.clone())
         types.push(e.reply.ty.clone())
     }
-    reached(types, spec.defs)
+    spec.defs.reached(types)
 }
