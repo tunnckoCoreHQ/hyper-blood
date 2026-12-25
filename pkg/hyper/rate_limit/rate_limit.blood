@@ -100,7 +100,7 @@ pub layer Plugin(move config: Config): hyper.App needs { hyper.App, hyper.store.
     fn spec() -> hyper.Spec {
         let s = hyper.App.spec()
         hyper.store.note_memory(mut s, "hyper.rate_limit")
-        s.needs_address.push("hyper.rate_limit")
+        s.needs_address_of_caller("hyper.rate_limit")
         let failures: Vec<hyper.FailureSpec> = if config.open_when_down { [LIMITED] } else { [LIMITED, hyper.store.DOWN] }
         if config.limit > 0 { for f in failures { s.add_failure(f) } } else { s.fails_on(rules, failures) }
         s

@@ -266,7 +266,33 @@ layer Badge: hyper.App needs { hyper.App } {
 provide { std.sys.Host, std.os.Libc, BooksInMemory, Books.App, hyper_peers.SocketPeers } { hyper.serve(8080)? }
 ```
 
-A plugin that guards something by the address, such as a rate limit, says so in the spec. The server then refuses to start when nothing tells the address, and the error names the plugin and what to add. A plugin of your own does the same with `s.needs_address.push("my plugin")` in its `spec()`.
+A plugin that guards something by the address, such as a rate limit, says so in the spec. The server then refuses to start when nothing tells the address, and the error names the plugin and what to add. A plugin of your own does the same with `s.needs_address_of_caller("my plugin")` in its `spec()`.
+
+## The order of the plugins
+
+The last plugin in `provide` sees a request first. Some orders cannot work, such as a sign-in outside of the sessions that it writes to. The server refuses to start with such an order, and the error names both plugins.
+
+A test can ask for the same, so you know it before you deploy:
+
+```rust
+test "the app can start" {
+    provide { std.sys.Host, hyper.store.Memory(1024 * 1024), BooksInMemory, Books.App, hyper.session.Sessions(hyper.session.Config {}) } {
+        assert hyper.check_app(hyper.Serve { public: true }).is_empty()
+    }
+}
+```
+
+`hyper.check_app` gives every reason at once: the order, the address of the caller, a store that several children do not share, and fields of `hyper.Serve` that do not fit together. `shelf security` shows them too.
+
+A plugin of your own says its order in `spec()`:
+
+| Call | What it means |
+| --- | --- |
+| `s.is_here("my.Plugin")` | Names the plugin, so that others can ask for it |
+| `s.needs_after("my.Plugin", "hyper.session.Sessions")` | It works only with the other plugin after it in `provide` |
+| `s.never_before("my.Plugin", "my.Other")` | The other plugin has no effect before this one |
+
+Say only what is wrong in every app. The guides name the orders that are merely better.
 
 Behind a proxy, one more layer after `SocketPeers` says what to believe:
 

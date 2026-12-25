@@ -1,0 +1,73 @@
+namespace hyper
+
+@derive(Api)
+shareable service Quiet {
+    @hyper.get(path: "/quiet")
+    fn quiet() -> str
+}
+layer QuietLive: Quiet { fn quiet() -> str { "" } }
+
+layer Everywhere: hyper.store.Store needs { hyper.store.Store } {
+    fn is_shared() -> bool { true }
+    ..
+}
+
+/// A plugin that guards something by the address.
+layer Guard: App needs { App } {
+    fn spec() -> Spec { let s = App.spec(); s.needs_address_of_caller("guard"); s }
+    ..
+}
+/// Knows the address from the socket, as `SocketPeers` does.
+layer Peers: App needs { App } {
+    fn spec() -> Spec { let s = App.spec(); if !(s.address is .Header) { s.address = .Socket }; s }
+    ..
+}
+
+/// The only thing that is wrong, or `""`.
+fn wrong(options: Serve = Serve {}) -> str needs { App } { std.text.join(check_app(options), " AND ") }
+
+test "a plugin that needs the address gets it from the socket or from a proxy" {
+    provide { QuietLive, Quiet.App } {
+        assert wrong() == ""
+        provide { Guard } { assert wrong().starts_with("guard needs the address of the caller: add SocketPeers") }
+        provide { Guard, Peers } { assert wrong() == "" && wrong(Serve { unix: "/tmp/x" }).contains("put a proxy in front") }
+        provide { Guard, TrustedProxies(1) } { assert wrong(Serve { unix: "/tmp/x" }) == "" }
+        provide { Guard, TrustedProxies(1), Peers } { assert wrong() == "" }
+        // Outside of the proxy header, the guard counts every caller of the proxy as one.
+        provide { TrustedProxies(1), Guard, Peers } { assert wrong().starts_with("guard sees the address of the proxy") }
+    }
+}
+
+test "several children refuse a plugin whose store is in the memory of one" {
+    provide { std.sys.Host, hyper.store.Memory(1_000_000), QuietLive, Quiet.App } {
+        provide { hyper.rate_limit.Plugin(hyper.rate_limit.Config { limit: 2 }), Peers } {
+            assert wrong(Serve { child: Child { index: 1, count: 2 } }).starts_with("hyper.rate_limit needs a store that all 2 children share")
+            assert wrong(Serve { child: Child { count: 1 } }) == ""
+        }
+        provide { Everywhere } {
+            provide { hyper.rate_limit.Plugin(hyper.rate_limit.Config { limit: 2 }), Peers } { assert wrong(Serve { child: Child { count: 2 } }) == "" }
+        }
+    }
+}
+
+test "an order that cannot work is refused, and every reason comes at once" {
+    let google = hyper.oauth.client.google("id", "secret", "https://app.example/auth/google/callback")
+    provide { std.sys.Host, std.Log.Null, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), QuietLive, Quiet.App, hyper.oauth.client.Accounts.Direct } {
+        provide { hyper.oauth.client.Login(google.clone()), hyper.session.Sessions(.{}) } { assert wrong() == "" }
+        let why = "hyper.oauth.client.Login needs hyper.session.Sessions: put it after hyper.oauth.client.Login in `provide`"
+        provide { hyper.session.Sessions(.{}), hyper.oauth.client.Login(google.clone()) } {
+            assert wrong() == why
+            let both = check_app(Serve { key: "key.pem" })
+            assert both.len() == 2 && both[0].contains("`cert` is not") && both[1] == why
+        }
+        provide { hyper.oauth.client.Login(google.clone()) } { assert wrong() == why }
+    }
+}
+
+test "a proof of a key stands outside of the guard that reads the token" {
+    let api = hyper.oauth.resource.Config { resource: "https://api.example", authorization_servers: ["https://id.example"] }
+    provide { std.sys.Host, hyper.store.Memory(1_000_000), hyper.jose.Keys.Fixed(hyper.jose.KeySet.new()), hyper.oauth.resource.Tokens.Jwt("https://id.example", "https://api.example", false), QuietLive, Quiet.App } {
+        provide { hyper.oauth.resource.Guard(api.clone()), hyper.oauth.resource.Dpop("https://api.example") } { assert wrong() == "" }
+        provide { hyper.oauth.resource.Dpop("https://api.example"), hyper.oauth.resource.Guard(api.clone()) } { assert wrong().starts_with("hyper.oauth.resource.Dpop has no effect before") }
+    }
+}

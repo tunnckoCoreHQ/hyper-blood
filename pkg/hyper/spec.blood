@@ -139,6 +139,8 @@ pub struct Spec {
     pub needs_address: Vec<str> = [],
     /// The routes that find out by themselves whether another site sent a request. `hyper.session` asks them for no CSRF token.
     pub own_csrf: Vec<u32> = [],
+    /// What the plugins say about their order. See [[Spec.needs_after]].
+    pub order: Order = Order {},
     /// The plugins whose store is in the memory of this process, by name. They do not work across several children.
     pub own_memory: Vec<str> = [],
 }

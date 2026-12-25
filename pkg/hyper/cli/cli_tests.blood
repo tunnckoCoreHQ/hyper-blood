@@ -267,7 +267,7 @@ test "the help of an app has its APIs and its own commands apart" {
 }
 
 layer NeedsAddress: hyper.App needs { hyper.App } {
-    fn spec() -> hyper.Spec { let s = hyper.App.spec(); s.needs_address.push("my guard"); s }
+    fn spec() -> hyper.Spec { let s = hyper.App.spec(); s.needs_address_of_caller("my guard"); s }
     ..
 }
 

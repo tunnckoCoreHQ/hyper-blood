@@ -45,6 +45,8 @@ Take out what you do not need, and keep the order of the rest:
 - The traces come after the log, so an event of the log has the id of its trace.
 - `hyper_peers.SocketPeers` is the last one, because the others ask for the [address of the caller](api.md#the-address-of-the-caller).
 
+The server refuses [an order that cannot work](api.md#the-order-of-the-plugins). The orders above are better, and the others work too.
+
 The folder `examples/plugins` holds an app with all of them.
 
 A plugin with a wrong config fails with `hyper.BadConfig` when the program starts. Add it to the `fails` of `main`.

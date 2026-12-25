@@ -437,6 +437,7 @@ pub layer Login(move config: Client): hyper.App needs { hyper.App, Accounts, hyp
 
     fn spec() -> hyper.Spec {
         let s = hyper.App.spec()
+        s.needs_after("hyper.oauth.client.Login", "hyper.session.Sessions")
         hyper.store.note_memory(mut s, "hyper.oauth.client")
         if config.keep_tokens || config.backchannel_logout { s.add_failure(hyper.store.DOWN) }
         s

@@ -92,6 +92,7 @@ In a pipe, and with `--json`, the reply is on the standard output as it came. On
 
 | Check | Level | It finds |
 | --- | --- | --- |
+| `sec-start` | failure | A reason why the server does not start, such as [an order of the plugins](api.md#the-order-of-the-plugins) that cannot work |
 | `sec-headers` | warning | Responses without `X-Content-Type-Options: nosniff` |
 | `sec-mcp-auth` | warning | A `tool: true` operation that changes data without `auth` |
 | `sec-csrf` | warning | An operation that changes data by a cookie and does not refuse other sites. `hyper.session` refuses them, and `csrf: "off"` turns that off. |

@@ -38,28 +38,3 @@ test "a supervisor refuses what no child could serve" {
         assert (try sp_ready(Serve { port }, 1)) is .Err(_)
     }
 }
-
-@derive(Api)
-shareable service Quiet {
-    @hyper.get(path: "/quiet")
-    fn quiet() -> str
-}
-layer QuietLive: Quiet { fn quiet() -> str { "" } }
-
-layer Everywhere: hyper.store.Store needs { hyper.store.Store } {
-    fn is_shared() -> bool { true }
-    ..
-}
-
-test "several children refuse a plugin whose store is in the memory of one" {
-    provide { std.sys.Host, hyper.store.Memory(1_000_000), QuietLive, Quiet.App } {
-        provide { hyper.rate_limit.Plugin(hyper.rate_limit.Config { limit: 2 }) } {
-            let why = sp_apart(App.spec(), Child { index: 1, count: 2 }) ?? ""
-            assert why.contains("hyper.rate_limit needs a store that all 2 children share")
-            assert sp_apart(App.spec(), Child { count: 1 }) == .None
-        }
-        provide { Everywhere } {
-            provide { hyper.rate_limit.Plugin(hyper.rate_limit.Config { limit: 2 }) } { assert sp_apart(App.spec(), Child { count: 2 }) == .None }
-        }
-    }
-}

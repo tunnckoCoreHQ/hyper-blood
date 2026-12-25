@@ -163,7 +163,7 @@ pub layer Provider(move config: Config): hyper.App needs { hyper.App, Parts } fa
 
     fn spec() -> hyper.Spec {
         let s = hyper.App.spec()
-        s.needs_address.push("hyper.oauth.provider")
+        s.needs_address_of_caller("hyper.oauth.provider")
         paths.guard_themselves(mut s)
         hyper.store.note_memory(mut s, "hyper.oauth.provider")
         s

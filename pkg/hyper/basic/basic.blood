@@ -57,7 +57,7 @@ pub layer Auth(config: Config): hyper.App needs { hyper.App, Users, hyper.store.
     fn spec() -> hyper.Spec {
         let s = hyper.App.spec()
         hyper.store.note_memory(mut s, "hyper.basic")
-        s.needs_address.push("hyper.basic")
+        s.needs_address_of_caller("hyper.basic")
         s.add_scheme(hyper.Scheme { name: "basic", proof: .Basic })
         s.add_challenge(hyper.Challenge { scheme: "Basic", params: [("realm", config.realm.clone()), ("charset", "UTF-8")] })
         s.add_failure(hyper.auth.refusal("password"))
