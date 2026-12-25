@@ -108,7 +108,7 @@ priv fn sh_lit(text: str) -> str { "'${text.replace("'", "'\\''")}'" }
 priv fn sh_args(p: Plan, op: PlanOp) -> Vec<PlanArg> {
     let out: Vec<PlanArg> = []
     for a in op.args {
-        if a.place is .Body && op.body == "application/x-www-form-urlencoded" { for f in p.form_args(a.ty) { out.push(f.clone()) } } else { out.push(a.clone()) }
+        if a.place is .Body && op.body is .Form { for f in p.form_args(a.ty) { out.push(f.clone()) } } else { out.push(a.clone()) }
     }
     out
 }
@@ -127,7 +127,7 @@ priv fn sh_add(op: PlanOp, a: PlanArg, value: str) -> str {
         .Header => "add_header $name $value",
         .Cookie => "add_cookie $name $value",
         .Path => "${a.id}=$value",
-        .Body => if op.body == "application/x-www-form-urlencoded" { "add_form $name $value" } else { "${a.id}=$value" },
+        .Body => if op.body is .Form { "add_form $name $value" } else { "${a.id}=$value" },
     }
 }
 
@@ -168,10 +168,10 @@ priv fn sh_operation(p: Plan, mut c: Code, op: PlanOp) {
         let a = need[i]
         let value = "\"$$${i + 1}\""
         if a.place is .Path { continue }
-        if a.place is .Body && op.body != "application/x-www-form-urlencoded" { data = value } else { c.line(sh_add(op, a, value)) }
+        if a.place is .Body && !(op.body is .Form) { data = value } else { c.line(sh_add(op, a, value)) }
     }
-    if op.body == "application/x-www-form-urlencoded" { data = "\"$${form#&}\"" }
-    c.line("request ${op.method} $path${if op.body.is_empty() { "" } else { " ${op.body} $data" }}")
+    if op.body is .Form { data = "\"$${form#&}\"" }
+    c.line("request ${op.method} $path${if op.body is .None { "" } else { " ${op.media} $data" }}")
     c.line(";;")
     c.depth -= 1
 }

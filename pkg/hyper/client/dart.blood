@@ -347,7 +347,7 @@ priv fn dart_method(p: Plan, mut c: Code, op: PlanOp) {
     let need = ["${dart_type(p, a.ty)} ${a.id}" for a in op.args if !a.optional]
     let may = ["${dart_optional(p, a.ty)} ${a.id}" for a in op.args if a.optional]
     if may.len() > 0 { need.push("{${std.text.join(may, ", ")}}") }
-    let result = if op.reply == "*/*" { "http.Response" } else { dart_type(p, op.reply_ty) }
+    let result = if op.reply is .Whole { "http.Response" } else { dart_type(p, op.reply_ty) }
 
     let path: str = ""
     for part in op.parts {
@@ -366,20 +366,20 @@ priv fn dart_method(p: Plan, mut c: Code, op: PlanOp) {
     if op.args.find({ a => a.place is .Body }) is .Some(body) {
         let write = dart_write(p, body.ty, body.id, false)
         call.push(match op.body {
-            "application/json" => "body: utf8.encode(_write($write))",
-            "application/x-www-form-urlencoded" => "body: utf8.encode(_pairs([for (final e in $write.entries) (e.key, e.value)]))",
-            _ => "body: ${body.id}",
+            .Json => "body: utf8.encode(_write($write))",
+            .Form => "body: utf8.encode(_pairs([for (final e in $write.entries) (e.key, e.value)]))",
+            .Bytes | .None => "body: ${body.id}",
         })
-        call.push("media: ${dollar_lit(op.body)}")
+        call.push("media: ${dollar_lit(op.media)}")
     }
     let send = "_core.send(${std.text.join(call, ", ")})"
     c.open("Future<$result> ${op.id}(${std.text.join(need, ", ")}) async {")
     c.line(match op.reply {
-        "" => "await $send;",
-        "*/*" => "return $send;",
-        "text/plain" => "return utf8.decode((await $send).bodyBytes);",
-        "application/octet-stream" => "return (await $send).bodyBytes;",
-        _ => "return _core.json($send, ${dart_reader(p, op.reply_ty)});",
+        .Nothing => "await $send;",
+        .Whole => "return $send;",
+        .Text => "return utf8.decode((await $send).bodyBytes);",
+        .Bytes => "return (await $send).bodyBytes;",
+        .Json => "return _core.json($send, ${dart_reader(p, op.reply_ty)});",
     })
     c.close("}")
 }

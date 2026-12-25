@@ -73,6 +73,22 @@ priv struct PlanArg { id: str, field: str, wire: str, place: Place, ty: hyper.Ty
 /// `/items/{id}` is the text `/items/` and the argument `id`.
 priv enum Part { Text { text: str }, Arg { id: str, rest: bool } }
 
+/// What a request sends. A new kind stops the compiler in every language that has no answer for it.
+@derive(Copy, Eq)
+priv enum BodyKind { None, Json, Form, Bytes }
+
+/// What a method gives back. `Whole` is the response itself, for an operation that says no type.
+@derive(Copy, Eq)
+priv enum ReplyKind { Nothing, Json, Text, Bytes, Whole }
+
+priv fn body_kind(media: str) -> BodyKind {
+    match media { "" => .None, "application/json" => .Json, "application/x-www-form-urlencoded" => .Form, _ => .Bytes }
+}
+
+priv fn reply_kind(media: str) -> ReplyKind {
+    match media { "" => .Nothing, "*/*" => .Whole, "text/plain" => .Text, "application/octet-stream" => .Bytes, _ => .Json }
+}
+
 /// `args` has the required ones first.
 priv struct PlanOp {
     id: str,
@@ -81,8 +97,10 @@ priv struct PlanOp {
     path: str,
     parts: Vec<Part>,
     args: Vec<PlanArg>,
-    body: str,
-    reply: str,
+    body: BodyKind,
+    /// The media type of the body, or `""`.
+    media: str,
+    reply: ReplyKind,
     reply_ty: hyper.Type,
     failures: Vec<PlanFailure>,
     doc: str,
@@ -299,7 +317,7 @@ priv fn plan_op(e: hyper.Endpoint, spec: hyper.Spec, style: Style, mut names: Na
     PlanOp {
         type_id: types.give("${e.api}_${e.name}_options", style.types, style),
         method: std.text.ascii_upper_str(e.method.name()), path: e.path.clone(), parts: plan_parts(e.path, need), args: need,
-        body: e.body.media.clone(), reply: if empty { "" } else { e.reply.media.clone() }, reply_ty: if empty { .Nothing } else { inside(e.reply.ty, spec.defs) },
+        body: body_kind(e.body.media), media: e.body.media.clone(), reply: if empty { .Nothing } else { reply_kind(e.reply.media) }, reply_ty: if empty { .Nothing } else { inside(e.reply.ty, spec.defs) },
         failures: own, doc: op_doc(e), deprecated: e.deprecated, id,
     }
 }

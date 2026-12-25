@@ -962,9 +962,9 @@ priv fn c_signature(p: Plan, op: PlanOp) -> str {
     for a in op.args { if !a.optional { params.push("${c_arg(p, a.ty)}${a.id}") } }
     if op.args.any({ a => a.optional }) { params.push("const hyapi_${op.type_id} *options") }
     match op.reply {
-        "" => (),
-        "*/*" => { params.push("hyapi_response *out") },
-        _ => { params.push("${c_type(p, op.reply_ty)}*out") },
+        .Nothing => (),
+        .Whole => { params.push("hyapi_response *out") },
+        .Json | .Text | .Bytes => { params.push("${c_type(p, op.reply_ty)}*out") },
     }
     params.push("hyapi_error *error")
     "hyapi_code hyapi_${op.id}(${std.text.join(params, ", ")})"
@@ -1004,16 +1004,16 @@ priv fn c_method(p: Plan, mut c: Code, op: PlanOp) {
 
 priv fn c_body(p: Plan, mut c: Code, op: PlanOp, a: PlanArg, write: str) {
     match op.body {
-        "application/json" => c.line("json_body(&c, $write);"),
-        "application/x-www-form-urlencoded" => {
+        .Json => c.line("json_body(&c, $write);"),
+        .Form => {
             for f in p.form_args(a.ty) {
                 c.line("${if f.optional { "if (${a.id}->${f.id}) " } else { "" }}add(&c, &c.form, ${lit(f.wire)}, write_${c_name(p, c_slot(p, f.ty, f.optional))}(c.doc, &${a.id}->${f.id}), ${if f.ty is .List { .. } { "true" } else { "false" }});")
             }
             c.line("form_body(&c);")
         },
-        _ => {
+        .Bytes | .None => {
             c.line("c.body = ${a.id}.data ? ${a.id} : (hyapi_bytes){\"\", 0};")
-            c.line("c.media = ${lit(op.body)};")
+            c.line("c.media = ${lit(op.media)};")
         },
     }
 }
@@ -1021,16 +1021,16 @@ priv fn c_body(p: Plan, mut c: Code, op: PlanOp, a: PlanArg, write: str) {
 /// Sends the call, and puts its answer into `out`.
 priv fn c_finish(p: Plan, mut c: Code, op: PlanOp) {
     match op.reply {
-        "text/plain" => c.line("return finish_text(&c, out);"),
-        _ => {
+        .Text => c.line("return finish_text(&c, out);"),
+        .Json | .Bytes | .Nothing | .Whole => {
             c.line("hyapi_response reply = {0};")
-            if op.reply.is_empty() { c.line("return finish(&c, &reply);") } else {
+            if op.reply is .Nothing { c.line("return finish(&c, &reply);") } else {
                 c.line("hyapi_code code = finish(&c, &reply);")
                 c.line("if (code != HYAPI_OK) return code;")
                 match op.reply {
-                    "*/*" => { c.line("*out = reply;"); c.line("return HYAPI_OK;") },
-                    "application/octet-stream" => { c.line("*out = reply.body;"); c.line("return HYAPI_OK;") },
-                    _ => {
+                    .Whole => { c.line("*out = reply;"); c.line("return HYAPI_OK;") },
+                    .Bytes => { c.line("*out = reply.body;"); c.line("return HYAPI_OK;") },
+                    .Json | .Text | .Nothing => {
                         c.line("arena->why = NULL;")
                         c.line("yyjson_doc *doc = yyjson_read(reply.body.data, reply.body.len, YYJSON_READ_BIGNUM_AS_RAW);")
                         c.line("bool good = doc && read_${c_name(p, op.reply_ty)}(arena, yyjson_doc_get_root(doc), out);")

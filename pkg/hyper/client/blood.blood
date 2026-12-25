@@ -260,7 +260,7 @@ priv fn blood_method(p: Plan, mut c: Code, op: PlanOp) {
     let params: Vec<str> = ["c: Client"]
     for a in need { params.push("${a.id}: ${blood_type(p, a.ty)}") }
     if may.len() > 0 { params.push("options: ${op.type_id} = ${op.type_id} {}") }
-    let result = match op.reply { "" => "", "*/*" => " -> http.ClientResponse", _ => " -> ${blood_type(p, op.reply_ty)}" }
+    let result = match op.reply { .Nothing => "", .Whole => " -> http.ClientResponse", .Json | .Text | .Bytes => " -> ${blood_type(p, op.reply_ty)}" }
     c.open("pub fn Client.${op.id}(${std.text.join(params, ", ")})$result needs { http.Client } fails { Error } {")
     c.line("let call = Call { method: .${hyper.internal.apply_case(std.text.ascii_lower_str(op.method), "PascalCase")} }")
     for part in op.parts {
@@ -280,11 +280,11 @@ priv fn blood_method(p: Plan, mut c: Code, op: PlanOp) {
         }
     }
     c.line(match op.reply {
-        "" => "let _ = send(c, move call)?",
-        "*/*" => "send(c, move call)?",
-        "text/plain" => "read_text(send(c, move call)?)?",
-        "application/octet-stream" => "send(c, move call)?.body.clone()",
-        _ => "read<${blood_type(p, op.reply_ty)}>(send(c, move call)?)?",
+        .Nothing => "let _ = send(c, move call)?",
+        .Whole => "send(c, move call)?",
+        .Text => "read_text(send(c, move call)?)?",
+        .Bytes => "send(c, move call)?.body.clone()",
+        .Json => "read<${blood_type(p, op.reply_ty)}>(send(c, move call)?)?",
     })
     c.close("}")
 }
@@ -301,15 +301,15 @@ priv fn blood_method_doc(mut c: Code, op: PlanOp) {
 
 priv fn blood_body(p: Plan, mut c: Code, op: PlanOp, a: PlanArg) {
     match op.body {
-        "application/json" => c.line("call.body = std.bytes.of_str(std.json.encode(${a.id}))"),
-        "application/x-www-form-urlencoded" => {
+        .Json => c.line("call.body = std.bytes.of_str(std.json.encode(${a.id}))"),
+        .Form => {
             c.line("let form: Vec<(str, str)> = []")
             for f in p.form_args(a.ty) { blood_add(mut c, "form", f, "${a.id}.${f.id}") }
             c.line("call.body = std.bytes.of_str(pairs(form))")
         },
-        _ => c.line("call.body = ${a.id}.clone()"),
+        .Bytes | .None => c.line("call.body = ${a.id}.clone()"),
     }
-    c.line("call.media = ${blood_lit(op.body)}")
+    c.line("call.media = ${blood_lit(op.media)}")
 }
 
 /// One file, `<package>.blood`. The package that holds it needs `http` from Blood.

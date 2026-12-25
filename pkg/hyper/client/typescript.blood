@@ -330,7 +330,7 @@ priv fn ts_method(p: Plan, mut c: Code, op: PlanOp) {
     let required: bool = op.args.any { a => !a.optional }
     let fails = ["@throws {${f.id}} ${f.message}" for f in op.failures]
     let doc = joined([op.doc.clone(), if op.deprecated { "@deprecated" } else { "" }, std.text.join(fails, "\n")], "\n\n")
-    let result = if op.reply == "*/*" { "Response" } else { ts_type(p, op.reply_ty) }
+    let result = if op.reply is .Whole { "Response" } else { ts_type(p, op.reply_ty) }
     c.line("")
     c.doc(doc)
     if op.args.len() == 0 {
@@ -364,19 +364,19 @@ priv fn ts_method(p: Plan, mut c: Code, op: PlanOp) {
     }
     if op.args.find({ a => a.place is .Body }) is .Some(body) {
         call.push(match op.body {
-            "application/json" => "body: stringify(input.${body.id})",
-            "application/x-www-form-urlencoded" => "body: encodePairs(Object.entries(input.${body.id}))",
-            _ => "body: input.${body.id} as Uint8Array<ArrayBuffer>",
+            .Json => "body: stringify(input.${body.id})",
+            .Form => "body: encodePairs(Object.entries(input.${body.id}))",
+            .Bytes | .None => "body: input.${body.id} as Uint8Array<ArrayBuffer>",
         })
-        call.push("media: ${lit(op.body)}")
+        call.push("media: ${lit(op.media)}")
     }
     let send = "await this.#core.send({ ${std.text.join(call, ", ")} }, options)"
     match op.reply {
-        "" => c.line(send),
-        "*/*" => c.line("return $send"),
-        "text/plain" => { c.line("const response = $send"); c.line("return await response.text()") },
-        "application/octet-stream" => { c.line("const response = $send"); c.line("return new Uint8Array(await response.arrayBuffer())") },
-        _ => {
+        .Nothing => c.line(send),
+        .Whole => c.line("return $send"),
+        .Text => { c.line("const response = $send"); c.line("return await response.text()") },
+        .Bytes => { c.line("const response = $send"); c.line("return new Uint8Array(await response.arrayBuffer())") },
+        .Json => {
             c.line("const response = $send")
             c.line("const v = parse(await response.text()) as any")
             c.line("return ${ts_read(p, op.reply_ty, "v")}")
