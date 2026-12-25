@@ -28,6 +28,8 @@ A new id first closes the old one with a compare and set, so no request can writ
 
 A sign-in is dropped when the answer is `400` or more. An operation that signs in and then finds a wrong second factor would else let the caller in with its refusal. A sign-out holds also then, because ending a session is the safe side.
 
+The same goes for a value of `set_always`. The OAuth client keeps the new refresh token with it: the provider has given it out, and the old one is used up. An operation that fails for its own reasons must not cost the person the sign-in.
+
 ## The cookie is set when the id changes
 
 The server alone counts the idle time, so a normal answer has no `Set-Cookie`. An answer with one is for one person, and the plugin replaces every header that would let a cache keep it.

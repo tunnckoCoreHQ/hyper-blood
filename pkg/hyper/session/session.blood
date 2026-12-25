@@ -74,7 +74,7 @@ struct Entry { key: str, handle: str, created: u64 }
 enum Act { Stay, SignIn, Scopes, SignOut }
 
 @derive(std.Json, Eq, Show)
-struct Change { key: str, value: Option<str> }
+struct Change { key: str, value: Option<str>, always: bool = false }
 
 /// The session on its way through one request.
 @derive(std.Json, Eq, Show)
@@ -120,14 +120,16 @@ pub fn get(mut c: hyper.Ctx, key: str) -> Option<str> {
     match live.record { .Some(r) => r.data.lookup(key), .None => .None }
 }
 
-priv fn change(mut c: hyper.Ctx, key: str, value: Option<str>) {
+priv fn change(mut c: hyper.Ctx, key: str, value: Option<str>, always: bool = false) {
     let live = live_of(c)
-    live.changes.push(Change { key: key.clone(), value: value.clone() })
+    live.changes.push(Change { key: key.clone(), value: value.clone(), always })
     keep(mut c, live)
 }
 
 /// Sets a value. The first one starts a session, also for a caller who is not signed in.
 pub fn set(mut c: hyper.Ctx, key: str, value: str) { change(mut c, key, .Some(value.clone())) }
+/// Like [[set]], and it counts also when the request fails. It is for what nobody can get a second time, such as a token that a provider gives once.
+pub fn set_always(mut c: hyper.Ctx, key: str, value: str) { change(mut c, key, .Some(value.clone()), true) }
 pub fn remove(mut c: hyper.Ctx, key: str) { change(mut c, key, .None) }
 
 /// Signs the caller in, under a new id. It counts only when the answer of the operation is below 400. The values of a session without a subject stay, and the values of another subject do not.
@@ -365,6 +367,14 @@ priv fn apply(mut data: Map<str, str>, changes: Vec<Change>) {
     }
 }
 
+/// What an answer with this status leaves of the changes. An operation that breaks changes nothing, and one that refuses lets nobody in, whatever it called before. A sign-out and the values of [[set_always]] hold in any case.
+priv fn after_status(live: Live, status: u16) -> Live {
+    let lets_in = live.act is .SignIn | .Scopes
+    if status < 400 || (status < 500 && !lets_in) { return live.clone() }
+    if live.everywhere || live.act is .SignOut { return Live { act: Act.SignOut, changes: if status >= 500 { live.changes.clone() } else { [] }, ..live.clone() } }
+    Live { act: Act.Stay, changes: live.changes.filter({ ch => ch.always }), fresh: false, ..live.clone() }
+}
+
 /// Closes the old id, so that no other request can still write under it, and gives its last state.
 priv fn retire(live: Live) -> Option<Record> needs { hyper.store.Store } fails { hyper.store.Unavailable, Refused } {
     if live.id.is_empty() { return .None }
@@ -512,18 +522,14 @@ pub layer Sessions(config: Config): hyper.App needs { hyper.App, hyper.store.Sto
         if after.act is .SignIn && !exempt && hyper.csrf.is_unsafe(c) && hyper.csrf.crosses(c, config.csrf.trusted_origins) {
             return hyper.Failure.one<hyper.csrf.Refused>(.CrossSite).response()
         }
-        if answer.status >= 500 {
-            if !(after.act is .SignOut) && !after.everywhere { return answer }
-            after.act = Act.SignOut
-        }
-        // The operation refused the request, so it lets nobody in, whatever it called before.
-        if answer.status >= 400 && after.act is .SignIn | .Scopes {
-            after = Live { act: if after.everywhere { Act.SignOut } else { Act.Stay }, changes: [], fresh: false, ..after.clone() }
-        }
+        after = after_status(after, answer.status)
+        if answer.status >= 500 && after.act is .Stay && after.changes.is_empty() { return answer }
 
+        // The reason why an operation failed says more than what became of its session.
+        let says_more = answer.status >= 500 && !(after.act is .SignOut)
         let outcome = try { commit(c, after, config)? } catch {
-            hyper.store.Unavailable { .. } => return hyper.store.down(),
-            Refused.Conflict => return hyper.Failure.one<Refused>(.Conflict).response(),
+            hyper.store.Unavailable { .. } => return if says_more { answer } else { hyper.store.down() },
+            Refused.Conflict => return if says_more { answer } else { hyper.Failure.one<Refused>(.Conflict).response() },
         }
         if after.record is .Some(_) { answer = private_by_default(c, answer) }
         with_cookies(mut c, answer, outcome, config)

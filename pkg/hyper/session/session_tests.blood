@@ -62,9 +62,10 @@ layer SiteLive: Site needs { hyper.store.Store } {
         if fails_after == .Some(true) { fail Broke {} }
     }
     fn logout_all(mut c: hyper.Ctx) { sign_out_everywhere(mut c) }
-    fn broken(mut c: hyper.Ctx) fails { Broke } { set(mut c, "k", "lost"); sign_in(mut c, "eve"); fail Broke {} }
+    fn broken(mut c: hyper.Ctx) fails { Broke } { set(mut c, "k", "lost"); set_always(mut c, "once", "broken"); sign_in(mut c, "eve"); fail Broke {} }
     fn refused(mut c: hyper.Ctx, kind: str) -> http.Response {
         set(mut c, "k", "lost")
+        if current(c).is_some() { set_always(mut c, "once", kind) }
         if kind == "sign-in" { sign_in(mut c, "eve", ["admin"]) }
         if kind == "scopes" { set_scopes(mut c, ["admin"]) }
         if kind == "everywhere" { sign_out_everywhere(mut c); sign_in(mut c, "eve") }
@@ -297,6 +298,12 @@ test "a failed operation changes nothing, but a sign-out before it holds" {
         let r = send(mut jar, .Post, "/broken")
         assert r.status() == 500 && cookies(r).is_empty()
         assert who(mut jar) == "ada session" && text_of(send(mut jar, .Get, "/value/k")) == "-"
+        // What came only once stays, and a request that lets nobody in says so for each kind.
+        assert text_of(send(mut jar, .Get, "/value/once")) == "broken"
+        for kind in ["sign-in", "scopes"] {
+            assert send(mut jar, .Post, "/refused/$kind").status() == 401
+            assert who(mut jar) == "ada session" && text_of(send(mut jar, .Get, "/value/once")) == kind
+        }
         let old = jar.clone()
         assert send(mut jar, .Post, "/logout?fails_after=true").status() >= 400
         assert who(mut old) == "nobody"

@@ -9,10 +9,13 @@ priv shareable service Site {
     fn me(who: hyper.Principal) -> str
     @hyper.get(path: "/token")
     fn token(c: hyper.Ctx) -> str
+    @hyper.get(path: "/broken")
+    fn broken(status: u16) -> http.Response
 }
 priv layer SiteLive: Site {
     fn me(who: hyper.Principal) -> str { who.subject.clone() }
     fn token(c: hyper.Ctx) -> str { access_token(c) ?? "-" }
+    fn broken(status: u16) -> http.Response { http.Response.empty(status) }
 }
 
 priv fn idp() -> Client {
@@ -445,5 +448,109 @@ test "with DPoP, each request proves the key, and the nonce of the provider goes
         http.ClientStubCtrl.clear_routes()
         http.ClientStubCtrl.on_post("/token", 200, "{\"access_token\":\"a\",\"token_type\":\"Bearer\"}")
         assert back(start()?).status == 502
+    }
+}
+
+priv fn wait(seconds: i64) needs { std.sys.Clock.TestControl } { std.sys.Clock.TestControl.advance(std.time.seconds(seconds)) }
+/// The provider gives `access` for the next refresh, with `refresh` for the one after it.
+priv fn answer_refresh(access: str, refresh: str, id: str = "") needs { http.ClientStubCtrl } {
+    http.ClientStubCtrl.clear_routes()
+    http.ClientStubCtrl.on_post("/token", 200, "{\"access_token\":\"$access\",\"token_type\":\"bearer\",\"refresh_token\":\"$refresh\",\"expires_in\":60${if id.is_empty() { "" } else { ",\"id_token\":\"$id\"" }}}")
+}
+/// The refresh token that the client sent last.
+priv fn sent_refresh() -> str needs { http.ClientStubCtrl } fails { hyper.oauth.Error } {
+    let all = http.ClientStubCtrl.requests()
+    let http.ClientBody.Text { data } = all[all.len() - 1].body else { return "" }
+    hyper.oauth.Params.parse(data)?.get("refresh_token") ?? ""
+}
+/// Signs ada in, with tokens that are over after a minute.
+priv fn signed_in(s: hyper.jose.Signer) -> str needs { hyper.App, http.ClientStubCtrl, std.sys.Clock, std.test.Asserts } fails { hyper.jose.Error, hyper.oauth.Error, std.NotFound } {
+    let f = start()?
+    answer_tokens(s, id_token(s, f.nonce)?, ",\"refresh_token\":\"rt-1\",\"expires_in\":60")
+    cookie_of(back(f))
+}
+
+test "a new token stays when the request that got it fails" {
+    for status in ["500", "503", "404"] {
+        provide { std.sys.Random.Live, std.sys.Clock.Test, std.Log.Null, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct, Login(Client { keep_tokens: true, ..idp() }), hyper.session.Sessions(.{}) } {
+            wait(1_800_000_000)
+            let s = new_key()?
+            defer hyper.jose.Signer.wipe(move s)
+            let call = "Cookie: ${signed_in(s)?}\r\n"
+            wait(120)
+            answer_refresh("at-2", "rt-2")
+            assert hyper.call(.Get, "/broken?status=$status", call).status.to_u64() == (std.num.parse_u64(status) ?? 0) && sent_refresh()? == "rt-1"
+
+            // A provider that turns its tokens takes a second use of rt-1 for theft, and ends the sign-in.
+            wait(1200)
+            answer_refresh("at-3", "rt-3")
+            assert text(hyper.call(.Get, "/token", call)) == "at-3" && sent_refresh()? == "rt-2"
+        }
+    }
+}
+
+test "an outage of the provider takes no token away" {
+    provide { std.sys.Random.Live, std.sys.Clock.Test, std.Log.Null, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct } {
+        wait(1_800_000_000)
+        let s = new_key()?
+        defer hyper.jose.Signer.wipe(move s)
+        let session = ""
+        provide { Login(Client { keep_tokens: true, ..idp() }), hyper.session.Sessions(.{}) } { session = signed_in(s)? }
+        let call = "Cookie: $session\r\n"
+        wait(120)
+        // The app starts again, so it holds no keys.
+        provide { Login(Client { keep_tokens: true, ..idp() }), hyper.session.Sessions(.{}) } {
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on_post("/token", 503, "")
+            for _ in 0..3 { assert text(hyper.call(.Get, "/token", call)) == "-" && sent_refresh()? == "rt-1"; wait(400) }
+
+            // The tokens come again, and the keys for the ID token beside them do not.
+            answer_refresh("at-2", "rt-2", id_token(s, "")?)
+            assert text(hyper.call(.Get, "/token", call)) == "at-2"
+            wait(1200)
+            answer_refresh("at-3", "rt-3")
+            assert text(hyper.call(.Get, "/token", call)) == "at-3" && sent_refresh()? == "rt-2"
+            // Nobody else gets in with an ID token that nobody checked.
+            wait(1200)
+            answer_refresh("at-4", "rt-4", id_token(s, "", "\"sub\":\"ada\"", "\"sub\":\"eve\"")?)
+            assert text(hyper.call(.Get, "/token", call)) == "-" && text(me(session)) == "idp:ada"
+        }
+    }
+}
+
+/// A provider that needs longer for a refresh than the lock holds. `meanwhile` is what another request does then, which finds the lock free.
+priv layer Slow(stolen: bool): http.Client needs { http.Client, hyper.store.Store, std.sys.Clock.TestControl, std.sys.Random } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        if req.url.ends_with("/token") && req.body is .Text { data } && data.contains("refresh_token=rt-1") {
+            wait(60)
+            if stolen {
+                let held: Option<hyper.store.Lock> = try hyper.store.lock("oauth:refresh:${hyper.oauth.digest("rt-1")}", 30_000)
+                if move held is .Some(l) { l.finish(std.json.encode(Spent { at: 1, tokens: .None }), SPENT_MS) }
+            }
+        }
+        http.Client.open(req)?
+    }
+    ..
+}
+
+test "a refresh that takes longer than its lock still counts" {
+    for stolen in [false, true] {
+        provide { std.sys.Random.Live, std.sys.Clock.Test, std.Log.Null, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000) } { provide { Slow(stolen) } { provide { SiteLive, Site.App, Accounts.Direct, Login(Client { keep_tokens: true, ..idp() }), hyper.session.Sessions(.{}) } {
+            wait(1_800_000_000)
+            let s = new_key()?
+            defer hyper.jose.Signer.wipe(move s)
+            let call = "Cookie: ${signed_in(s)?}\r\n"
+            wait(120)
+            answer_refresh("at-2", "rt-2")
+            assert text(hyper.call(.Get, "/token", call)) == "at-2"
+            // Another request that came for the same token sends nothing.
+            let old = Kept { client: "idp", sub: "ada", since: 0, access: "at-1", refresh: "rt-1", expires: 1 }
+            let count = http.ClientStubCtrl.request_count()
+            let spent: Option<Spent> = provide { Quiet } { try refreshed(idp(), old) }
+            assert spent is .Some(x) && x.tokens.is_some() != stolen && http.ClientStubCtrl.request_count() == count
+            wait(1200)
+            answer_refresh("at-3", "rt-3")
+            assert text(hyper.call(.Get, "/token", call)) == "at-3" && sent_refresh()? == "rt-2"
+        } } }
     }
 }

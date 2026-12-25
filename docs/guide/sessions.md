@@ -33,6 +33,7 @@ fn login(mut c: hyper.Ctx, who: Login) -> str fails { LoginError } {
 | `sign_out(mut c)` | Ends this session, also when the operation fails after it |
 | `sign_out_everywhere(mut c)` | Ends every session of the caller |
 | `get(mut c, key)`, `set(mut c, key, value)`, `remove(mut c, key)` | Values of the session, as text |
+| `set_always(mut c, key, value)` | Like `set`, and it counts also when the request fails. For what comes only once, such as a new token of a provider |
 | `csrf_token(c)` | The token for a form |
 | `current(c)` | The handle of this session |
 
