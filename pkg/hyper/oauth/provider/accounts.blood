@@ -76,54 +76,54 @@ pub shareable service Accounts {
     fn sign_out(mut c: hyper.Ctx) { hyper.session.sign_out(mut c) }
 }
 
-priv fn hidden(mut b: http.HtmlBuf, name: str, value: str) {
-    b.void_elem("input", [("type", "hidden"), ("name", name.clone()), ("value", value.clone())])
+priv fn hidden(mut b: html.Buffer, name: str, value: str) {
+    b.void_element("input", [("type", "hidden"), ("name", name.clone()), ("value", value.clone())])
 }
 
 /// A page without a style and without a script.
 pub fn plain_page(page: Page) -> http.Response {
-    let b = http.HtmlBuf.new()
-    b.raw("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Sign in</title></head><body><main>")
+    let b = html.Buffer.new()
+    b.raw_trusted("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Sign in</title></head><body><main>")
     let status: u16 = 200
     match page {
         .Consent { ask } => {
-            b.elem("h1", [], "${ask.client_name} wants access to your account")
-            if !ask.verified { b.elem("p", [], "Nobody checked the name of this app. Continue only if you started this yourself.") }
-            b.elem("p", [], if ask.device { "You are signed in as ${ask.subject}. Continue only if the device with this code is in front of you." } else { "You are signed in as ${ask.subject}. The answer goes to ${ask.destination}." })
+            b.element("h1", [], "${ask.client_name} wants access to your account")
+            if !ask.verified { b.element("p", [], "Nobody checked the name of this app. Continue only if you started this yourself.") }
+            b.element("p", [], if ask.device { "You are signed in as ${ask.subject}. Continue only if the device with this code is in front of you." } else { "You are signed in as ${ask.subject}. The answer goes to ${ask.destination}." })
             b.open("ul", [])
-            for x in ask.scopes { b.elem("li", [], x) }
-            for x in ask.resources { b.elem("li", [], x) }
+            for x in ask.scopes { b.element("li", [], x) }
+            for x in ask.resources { b.element("li", [], x) }
             b.close("ul")
             b.open("form", [("method", "post"), ("action", ask.action.clone())])
             hidden(mut b, "ticket", ask.ticket)
-            b.elem("button", [("name", "decision"), ("value", "allow")], "Allow")
-            b.elem("button", [("name", "decision"), ("value", "deny")], "Deny")
+            b.element("button", [("name", "decision"), ("value", "allow")], "Allow")
+            b.element("button", [("name", "decision"), ("value", "deny")], "Deny")
             b.close("form")
         },
         .SignOut { subject, action, ticket } => {
-            b.elem("h1", [], "Sign out $subject?")
+            b.element("h1", [], "Sign out $subject?")
             b.open("form", [("method", "post"), ("action", action.clone())])
             hidden(mut b, "ticket", ticket)
-            b.elem("button", [], "Sign out")
+            b.element("button", [], "Sign out")
             b.close("form")
         },
-        .SignedOut => b.elem("h1", [], "You are signed out"),
+        .SignedOut => b.element("h1", [], "You are signed out"),
         .Code { action, code, wrong } => {
-            b.elem("h1", [], "Enter the code of your device")
-            if wrong { b.elem("p", [], "There is no such code.") }
+            b.element("h1", [], "Enter the code of your device")
+            if wrong { b.element("p", [], "There is no such code.") }
             b.open("form", [("method", "post"), ("action", action.clone())])
-            b.void_elem("input", [("name", "user_code"), ("autocomplete", "off"), ("value", code.clone())])
-            b.elem("button", [], "Continue")
+            b.void_element("input", [("name", "user_code"), ("autocomplete", "off"), ("value", code.clone())])
+            b.element("button", [], "Continue")
             b.close("form")
         },
-        .Done { allowed } => b.elem("h1", [], if allowed { "Your device is signed in" } else { "Your device gets no access" }),
+        .Done { allowed } => b.element("h1", [], if allowed { "Your device is signed in" } else { "Your device gets no access" }),
         .Refused { error, detail, status: s } => {
             status = s
-            b.elem("h1", [], "This sign-in cannot continue")
-            b.elem("p", [], detail)
-            b.elem("p", [], error)
+            b.element("h1", [], "This sign-in cannot continue")
+            b.element("p", [], detail)
+            b.element("p", [], error)
         },
     }
-    b.raw("</main></body></html>")
+    b.raw_trusted("</main></body></html>")
     http.Response.html(status, b.finish())
 }

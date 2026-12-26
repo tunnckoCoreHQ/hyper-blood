@@ -33,12 +33,12 @@ pub layer NotesLive: Notes {
     fn me(who: hyper.Principal) -> str { who.subject.clone() }
 
     fn login(c: hyper.Ctx, to: str) -> http.Response {
-        let b = http.HtmlBuf.new()
-        b.raw("<!doctype html><title>Sign in</title><form method=\"post\" action=\"/login\"><input name=\"name\" placeholder=\"Name\"><input name=\"password\" type=\"password\">")
-        b.void_elem("input", [("type", "hidden"), ("name", "to"), ("value", hyper.oauth.local_path(to))])
+        let b = html.Buffer.new()
+        b.raw_trusted("<!doctype html><title>Sign in</title><form method=\"post\" action=\"/login\"><input name=\"name\" placeholder=\"Name\"><input name=\"password\" type=\"password\">")
+        b.void_element("input", [("type", "hidden"), ("name", "to"), ("value", hyper.oauth.local_path(to))])
         // Somebody who is signed in already proves it again, for a client that asks for that.
-        b.void_elem("input", [("type", "hidden"), ("name", "csrf_token"), ("value", hyper.session.csrf_token(c) ?? "")])
-        b.raw("<button>Sign in</button></form>")
+        b.void_element("input", [("type", "hidden"), ("name", "csrf_token"), ("value", hyper.session.csrf_token(c) ?? "")])
+        b.raw_trusted("<button>Sign in</button></form>")
         http.Response.html(200, b.finish())
     }
 

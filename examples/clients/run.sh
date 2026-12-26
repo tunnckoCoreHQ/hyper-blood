@@ -26,7 +26,7 @@ with() { # with <packages> -- <command>
 }
 
 cd "$root"
-binary=$root/.blood/clients-example
+binary=$root/target/clients-example
 if [ -z "${BINARY:-}" ]; then
   blood build --dev clients.main -o "$binary"
 else
@@ -77,7 +77,7 @@ case $language in
     ;;
   rust)
     mkdir examples && cp "$here/checks/check.rs" examples/check.rs
-    export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$root/.blood/clients-rust} CARGO_BUILD_JOBS=4
+    export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$root/target/clients-rust} CARGO_BUILD_JOBS=4
     with cargo rustc clippy gcc -- cargo clippy --quiet --all-targets -- -D warnings
     with cargo rustc gcc -- cargo run --quiet --example check
     ;;
@@ -157,7 +157,7 @@ PROJECT
   dart)
     cp "$here/checks/check.dart" .
     printf 'name: check\nenvironment:\n  sdk: ^3.8.0\ndependencies:\n  http: ^1.2.0\n' > pubspec.yaml
-    export PUB_CACHE=${PUB_CACHE:-$root/.blood/clients-pub} DART_DISABLE_ANALYTICS=1
+    export PUB_CACHE=${PUB_CACHE:-$root/target/clients-pub} DART_DISABLE_ANALYTICS=1
     with dart -- dart pub get > /dev/null
     with dart -- dart analyze --fatal-infos --fatal-warnings .
     with dart -- dart run check.dart

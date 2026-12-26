@@ -49,7 +49,21 @@ The server refuses [an order that cannot work](api.md#the-order-of-the-plugins).
 
 The folder `examples/plugins` holds an app with all of them.
 
-A plugin with a wrong config fails with `hyper.BadConfig` when the program starts. Add it to the `fails` of `main`.
+A plugin with a wrong config fails with `hyper.BadConfig` when the program starts. Blood prints only the name of an error that leaves `main`, here `blood failure: hyper.BadConfig`. Catch it to see which plugin refused, and why:
+
+```rust
+pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, http.RouteConflict } {
+    try {
+        provide { BooksInMemory, Books.App, hyper.compress.Plugin(hyper.compress.Config { gzip_level: 77 }) } { hyper.serve(8080)? }
+        0
+    } catch {
+        hyper.BadConfig { plugin, reason } => { std.sys.Stdio.eprintln("error: $plugin: $reason"); 1 },
+        _ => ?,
+    }
+}
+```
+
+This one prints `error: compress: \`gzip_level\` is 1 to 9`.
 
 ## CORS
 

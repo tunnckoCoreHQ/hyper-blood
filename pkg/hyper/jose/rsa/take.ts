@@ -4,21 +4,22 @@
 //
 //   bun pkg/hyper/jose/rsa/take.ts          writes the file again
 //   bun pkg/hyper/jose/rsa/take.ts check    fails when the file is not what the script writes
+import { execFileSync } from "node:child_process"
 import { readFileSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 
 const roots = ["rsa_private_validate", "rsa_crt_sign", "rsa_ct_pub_modpow_into", "rsa_exponent", "rsa_digest_info", "rsa_secret_len", "rsa_push_slot"]
 const exported = ["rsa_key_ok", "hkdf_extract", "hkdf_expand", "HashAlg", "Sha2", "BadSignature"]
 const files = ["bytes", "ct", "mont", "rsa", "rsa_sign", "types"]
 const target = "pkg/hyper/jose/rsa/taken.blood"
 
-const lock = readFileSync("package.lock", "utf8")
-const entry = lock.split("LockedDep {").find((e) => e.includes('name: "tls"\n'))!
-const hash = entry.match(/hash: "blake3:(\w+)"/)![1]
-const commit = entry.match(/commit: "(\w+)"/)![1]
+// Blood says where the package is, because a release can move the cache.
+const { cache_path: dir, source } = JSON.parse(execFileSync("blood", ["--json", "pkg", "info", "tls"], { encoding: "utf8" }))
+const commit = source.commit
 
 const defs = new Map<string, string>()
 for (const file of files) {
-  const lines = readFileSync(`.blood/pkgs/${hash}/${file}.blood`, "utf8").split("\n")
+  const lines = readFileSync(join(dir, `${file}.blood`), "utf8").split("\n")
   let lead: string[] = []
   for (let i = 0; i < lines.length; i++) {
     if (/^(\/\/\/|@)/.test(lines[i])) {

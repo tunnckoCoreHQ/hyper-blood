@@ -30,7 +30,9 @@ The README and the install page name the version as text, and the check of the d
 
 ### The move to a new release
 
-The script [[tools/move-blood.sh]] makes a move, for a person and for CI. It writes the pin, then the lock of the packages, because the packages of Blood come from the tag of its release. Then `take.ts` of [[jose]] copies the RSA code again.
+The script [[tools/move-blood.sh]] makes a move, for a person and for CI. It writes the pin, then the lock of the packages, because the packages of Blood come from the tag of its release.
+
+Then `take.ts` of [[jose]] copies the RSA code again. It asks `blood pkg info` where the package is, because a release can move the cache.
 
 A person runs it in two steps, because the second one needs the new Blood:
 
@@ -52,6 +54,21 @@ That job then approves the pull request as `olstenlarck` with [[development#Merg
 The job then waits for the merge, because nobody else looks at a pull request that a check or the queue refused.
 
 A move that fails opens one issue with the failed step and its first errors. Every run updates it, and a run that passes closes it. The workflow writes nothing to the tracker of Blood, because it cannot tell a bug from a wanted change.
+
+### The disk of a checkout
+
+Blood keeps the packages and the build store of every checkout in `~/.cache/blood/v1`, and nothing in the repo. The store of a worktree is about 700 MB, and `git worktree remove` does not delete it.
+
+So run [[tools/free-store.sh]] in a worktree before you remove it. For a worktree that is already gone, run it in another checkout with the absolute path of the old one:
+
+```sh
+bash tools/free-store.sh
+bash tools/free-store.sh /path/of/the/old/worktree
+```
+
+It deletes the stores that name this path in their file `origin`, also those of `--slot`, and the project of [[development#Conventions#The examples of the docs|the check of the docs]]. The packages and the objects belong to every checkout, so it leaves them. `blood cache prune` limits the objects, and it does not free the store of a removed worktree.
+
+Two checkouts never share a store, so they can run at the same time. In one checkout, `check` and `test` share one, and a cold run of both ends one of them with "source was superseded by a newer owner". `blood --slot check check` has a store of its own.
 
 ### Blood on NixOS
 
@@ -86,7 +103,7 @@ One more workflow only gives advice. [[.depot/workflows/bandage.yml]] notes on t
 
 It is not a required check, and a finding does not fail it. The tool, [bandage](https://github.com/anveld-dev/bandage), is new, so a false alarm must not block a merge.
 
-[[tools/bandage.sh]] pins the commit, builds it once, and also runs it on a laptop. `bandage.toml` lists what it ignores, each with its reason. A new package that apps use joins `public_packages` there. Else every public item that nothing here calls gets a note.
+[[tools/bandage.sh]] pins the commit, builds it once with the Blood that bandage pins, and also runs it on a laptop. `bandage.toml` lists what it ignores, each with its reason. A new package that apps use joins `public_packages` there. Else every public item that nothing here calls gets a note.
 
 The whole repo has no warning, so each one is new. A function over the complexity limit is split where it does two things. One that is better whole keeps its reason beside it, in a comment `bandage-ignore-next-line`.
 
@@ -118,7 +135,7 @@ Without the secret, both skip the approval with a warning. Only the branch `mast
 
 A pull request and the queue read only the caches of their own branch and of `master`, and `master` runs no check.
 
-A cold `blood test` takes seconds, so the jobs keep no cache.
+A cold run of each job takes about a minute, so the jobs keep no cache of Blood.
 
 ### The Redis of the tests
 
