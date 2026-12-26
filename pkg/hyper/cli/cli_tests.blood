@@ -228,7 +228,7 @@ test "a rule that is a function is in the help" {
 }
 
 test "the security check sees the plugins that guard an operation" {
-    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), LoginLive, Login.App, hyper.rate_limit.Plugin(hyper.rate_limit.Config {}), hyper.session.Sessions(hyper.session.Config {}) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), LoginLive, Login.App, hyper.rate_limit.Plugin(hyper.rate_limit.Config {}), hyper.session.Sessions(hyper.session.Config {}) } {
         let found = audit()
         let .Some(rate) = found.find({ f => f.id == "sec-auth-rate" }) else { assert false; return }
         assert rate.level is .Fail && rate.message.contains("POST /login") && !rate.message.contains("/reset") && !rate.message.contains("/enter")

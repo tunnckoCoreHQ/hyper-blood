@@ -53,10 +53,10 @@ priv fn sqlite_connect(path: str) -> bsqlite.Database needs { std.sys.Fs, std.sy
     }
 }
 
-priv fn sqlite_open(path: str) -> std.sync.Shared<std.sync.Mutex<SqliteState>> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { hyper.store.Unavailable } {
+priv fn sqlite_open(path: str) -> std.sync.Shared<std.sync.Mutex<SqliteState>> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { hyper.store.Unavailable } {
     let open: Vec<bsqlite.Database> = Vec.new_linear()
     errdefer sqlite_drop(move open)
-    open.push_linear(sqlite_connect(path)?)
+    open.push_linear(sqlite_connect(path) catch { e => fail hyper.stopped(hyper.store.Unavailable { why: "${hyper.shown(path)}: ${e.why}" }) })
     std.sync.Shared.new_mutex<SqliteState>(SqliteState { open: move open, path: path.clone(), writes: 0 })
 }
 
@@ -150,7 +150,7 @@ priv fn sqlite_run(state: std.sync.Shared<std.sync.Mutex<SqliteState>>, key: str
 /// Keeps the entries in the table `hyper_store` of the SQLite file at `path`, and makes both when they are missing.
 ///
 /// Processes on one machine can share the file. The write-ahead log is on, so a power cut can lose the last writes, and a crash of the process does not.
-pub layer Store(path: str): hyper.store.Store needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { hyper.store.Unavailable } {
+pub layer Store(path: str): hyper.store.Store needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { hyper.store.Unavailable } {
     let state: std.sync.Shared<std.sync.Mutex<SqliteState>> = sqlite_open(path)?
     defer sqlite_close(move state)
 

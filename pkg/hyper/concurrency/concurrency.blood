@@ -17,14 +17,14 @@ priv fn limit_of(e: hyper.Endpoint, config: Config) -> Option<u64> fails { hyper
     let own = e.setting<u64>("max_running", "a number above 0", { t => above_zero(t) })?
     if own is .None && config.limit > 0 { .Some(config.limit) } else { own }
 }
-priv fn limits(config: Config) -> Map<u32, u64> needs { hyper.App } fails { hyper.BadConfig } { hyper.settings<u64>("concurrency", { e => try limit_of(e, config) })? }
+priv fn limits(config: Config) -> Map<u32, u64> needs { hyper.App, std.sys.Stdio } fails { hyper.BadConfig } { hyper.settings<u64>("concurrency", { e => try limit_of(e, config) })? }
 
 priv fn nothing_runs() -> std.sync.Shared<std.sync.Mutex<Map<u32, u64>>> { std.sync.Shared.new_mutex<Map<u32, u64>>(Map.new()) }
 
 /// Refuses a call of an operation of which `max_running` calls already run. The count is for one process.
 ///
 /// Put it right after the API in `provide`, so that an answer from a cache or a refusal of another plugin does not count.
-pub layer Plugin(config: Config): hyper.App needs { hyper.App } fails { hyper.BadConfig } {
+pub layer Plugin(config: Config): hyper.App needs { hyper.App, std.sys.Stdio } fails { hyper.BadConfig } {
     let rules: Map<u32, u64> = limits(config)?
     let running: std.sync.Shared<std.sync.Mutex<Map<u32, u64>>> = nothing_runs()
 

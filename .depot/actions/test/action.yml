@@ -17,3 +17,6 @@ runs:
     - name: Check the supervisor
       shell: bash
       run: bash .depot/run.sh bash bench/crash/check.sh
+    - name: Check what a failed start says
+      shell: bash
+      run: bash .depot/run.sh bash bench/start/check.sh

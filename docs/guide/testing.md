@@ -20,6 +20,8 @@ test "a new book can be read back" {
 }
 ```
 
+A plugin and a store write to standard error when they refuse their config, so they need `std.sys.Stdio`. `std.sys.Host` has it. A test that provides single services, such as `std.sys.Clock.Test`, adds `std.sys.Stdio.Null`, or `std.sys.Stdio.Capture` to read [the reason](server.md#when-the-start-fails).
+
 ## Requests
 
 `get`, `post`, `put`, `patch` and `delete` start a request, and `request(method, path)` takes any method. These add to it, and `send` answers it:

@@ -29,7 +29,7 @@ priv fn ambient(c: hyper.Ctx) -> bool {
     c.header("Cookie").is_some() || std.text.ascii_lower_str(c.header("Authorization") ?? "").starts_with("basic ")
 }
 
-pub layer Plugin(config: Config): hyper.App needs { hyper.App } fails { hyper.BadConfig } {
+pub layer Plugin(config: Config): hyper.App needs { hyper.App, std.sys.Stdio } fails { hyper.BadConfig } {
     let modes: Map<u32, Mode> = modes_of()?
     let level: u8 = checked_level(config)?
 
@@ -69,10 +69,10 @@ priv enum Mode { Usual, Always, Never }
 priv fn mode_of(e: hyper.Endpoint) -> Option<Mode> fails { hyper.BadSetting } {
     e.setting<Mode>("compress", "`always` or `never`", { t => match t { "always" => .Some(.Always), "never" => .Some(.Never), _ => .None } })?
 }
-priv fn modes_of() -> Map<u32, Mode> needs { hyper.App } fails { hyper.BadConfig } { hyper.settings<Mode>("compress", { e => try mode_of(e) })? }
+priv fn modes_of() -> Map<u32, Mode> needs { hyper.App, std.sys.Stdio } fails { hyper.BadConfig } { hyper.settings<Mode>("compress", { e => try mode_of(e) })? }
 
-priv fn checked_level(c: Config) -> u8 fails { hyper.BadConfig } {
+priv fn checked_level(c: Config) -> u8 needs { std.sys.Stdio } fails { hyper.BadConfig } {
     let level: u8 = c.gzip_level
-    if level < 1 || level > 9 { fail hyper.BadConfig { plugin: "compress", reason: "`gzip_level` is 1 to 9" } }
+    if level < 1 || level > 9 { fail hyper.refused("compress", "`gzip_level` is $level, and takes 1 to 9") }
     level
 }

@@ -52,16 +52,16 @@ fn check_guard_and_basic() needs { hyper.App, std.test.Asserts } {
 }
 
 test "a refusal names every way to sign in, in whatever order the plugins stand" {
-    let ada = hyper.basic.User.of("ada", "correct horse battery")?
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), SafeLive, Safe.App, FakeTokens, hyper.basic.Static([ada]) } {
+    let ada = provide { std.sys.Stdio.Null } { hyper.basic.User.of("ada", "correct horse battery")? }
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), SafeLive, Safe.App, FakeTokens, hyper.basic.Static([ada]) } {
         provide { hyper.oauth.resource.Guard(guard()), hyper.basic.Auth(hyper.basic.Config { realm: "staff" }) } { check_guard_and_basic() }
         provide { hyper.basic.Auth(hyper.basic.Config { realm: "staff" }), hyper.oauth.resource.Guard(guard()) } { check_guard_and_basic() }
     }
 }
 
 test "two plugins with one scheme give one challenge" {
-    let ci = hyper.api_key.Key.of("ci", KEY, ["read", "write"])?
-    provide { std.sys.Clock.Test, SafeLive, Safe.App, FakeTokens, hyper.api_key.Static([ci]) } {
+    let ci = provide { std.sys.Stdio.Null } { hyper.api_key.Key.of("ci", KEY, ["read", "write"])? }
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, SafeLive, Safe.App, FakeTokens, hyper.api_key.Static([ci]) } {
         let want = "401 Bearer realm=\"api\", $META"
         provide { hyper.oauth.resource.Guard(guard()), hyper.api_key.Auth(hyper.api_key.Config { prefix: "0" }) } { assert asked("/any") == want && asked("/scoped", "X-API-Key: $KEY\r\n") == "200 " }
         provide { hyper.api_key.Auth(hyper.api_key.Config { prefix: "0" }), hyper.oauth.resource.Guard(guard()) } { assert asked("/any") == want && asked("/scoped", "X-API-Key: $KEY\r\n") == "200 " }
@@ -69,7 +69,7 @@ test "two plugins with one scheme give one challenge" {
 }
 
 test "a proof of possession stands behind Bearer, and its error at its own scheme" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), SafeLive, Safe.App, FakeTokens, hyper.oauth.resource.Guard(guard()), hyper.oauth.resource.Dpop("https://api.example") } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), SafeLive, Safe.App, FakeTokens, hyper.oauth.resource.Guard(guard()), hyper.oauth.resource.Dpop("https://api.example") } {
         assert asked("/any").starts_with("401 Bearer $META, DPoP algs=\"")
         let bad = asked("/any", "Authorization: DPoP good\r\n")
         assert bad.starts_with("401 Bearer $META, DPoP error=\"invalid_dpop_proof\"")
@@ -77,8 +77,8 @@ test "a proof of possession stands behind Bearer, and its error at its own schem
 }
 
 test "an answer with a challenge of its own keeps it, and a refusal for another reason gets none" {
-    let ci = hyper.api_key.Key.of("ci", KEY)?
-    provide { SafeLive, Safe.App, hyper.api_key.Static([ci]), hyper.api_key.Auth(hyper.api_key.Config {}) } {
+    let ci = provide { std.sys.Stdio.Null } { hyper.api_key.Key.of("ci", KEY)? }
+    provide { std.sys.Stdio.Null, SafeLive, Safe.App, hyper.api_key.Static([ci]), hyper.api_key.Auth(hyper.api_key.Config {}) } {
         assert asked("/own") == "401 Custom" && asked("/no", "X-API-Key: $KEY\r\n") == "403 "
     }
     provide { SafeLive, Safe.App } { assert asked("/any") == "401 " }

@@ -71,36 +71,40 @@ fn read(path: str, pairs: Vec<(str, str)>) -> str needs { hyper.App } {
 }
 
 test "a query, a form, a struct in the query and the environment read a text the same way" {
-    let code = std.json.encode(Pick.Code(4))
-    let cases: Vec<(str, str, str)> = [
-        ("count", "7", r#""count":7"#), ("count", "x", "400"), ("count", "300", "400"), ("count", "\"7\"", "400"),
-        ("price", "1.5", r#""price":1.5"#), ("on", "true", r#""on":true"#), ("on", "yes", "400"),
-        ("name", "7", r#""name":"7""#), ("name", "true", r#""name":"true""#), ("name", "\"q\"", r#""name":"\"q\"""#),
-        ("color", "red", r#""color":"red""#), ("color", "Red", "400"),
-        ("pick", "Nobody", r#""pick":"Nobody""#), ("pick", r#"{"Person":{"name":"a"}}"#, r#""pick":{"Person":{"name":"a"}}"#), ("pick", code.clone(), "\"pick\":$code"), ("pick", "Somebody", "400"),
-        ("tags", "7", r#""tags":["7"]"#), ("sizes", "7", r#""sizes":[7]"#), ("sizes", "x", "400"),
-    ]
-    provide { LinesLive, Lines.App } {
-        for (name, text, want) in cases {
-            let pairs: Vec<(str, str)> = if name == "name" { [(name.clone(), text.clone())] } else { [("name", "n"), (name.clone(), text.clone())] }
-            for path in ["/form", "/query", "/params"] { let got = read(path, pairs); assert got.contains(want) || "$path $name=$text" == got }
+    provide { std.sys.Stdio.Null } {
+        let code = std.json.encode(Pick.Code(4))
+        let cases: Vec<(str, str, str)> = [
+            ("count", "7", r#""count":7"#), ("count", "x", "400"), ("count", "300", "400"), ("count", "\"7\"", "400"),
+            ("price", "1.5", r#""price":1.5"#), ("on", "true", r#""on":true"#), ("on", "yes", "400"),
+            ("name", "7", r#""name":"7""#), ("name", "true", r#""name":"true""#), ("name", "\"q\"", r#""name":"\"q\"""#),
+            ("color", "red", r#""color":"red""#), ("color", "Red", "400"),
+            ("pick", "Nobody", r#""pick":"Nobody""#), ("pick", r#"{"Person":{"name":"a"}}"#, r#""pick":{"Person":{"name":"a"}}"#), ("pick", code.clone(), "\"pick\":$code"), ("pick", "Somebody", "400"),
+            ("tags", "7", r#""tags":["7"]"#), ("sizes", "7", r#""sizes":[7]"#), ("sizes", "x", "400"),
+        ]
+        provide { LinesLive, Lines.App } {
+            for (name, text, want) in cases {
+                let pairs: Vec<(str, str)> = if name == "name" { [(name.clone(), text.clone())] } else { [("name", "n"), (name.clone(), text.clone())] }
+                for path in ["/form", "/query", "/params"] { let got = read(path, pairs); assert got.contains(want) || "$path $name=$text" == got }
 
-            let vars: Vec<(str, str)> = [(std.text.ascii_upper_str(k), v.clone()) for (k, v) in pairs]
-            provide { std.sys.Env.Fixed(std.sys.EnvMap.from(vars)?) } {
-                let got = match (try hyper.env<Line>()) { .Ok(line) => std.json.encode(line), .Err(_) => "400" }
-                assert "env $name ${got.contains(want)}" == "env $name true"
+                let vars: Vec<(str, str)> = [(std.text.ascii_upper_str(k), v.clone()) for (k, v) in pairs]
+                provide { std.sys.Env.Fixed(std.sys.EnvMap.from(vars)?) } {
+                    let got = match (try hyper.env<Line>()) { .Ok(line) => std.json.encode(line), .Err(_) => "400" }
+                    assert "env $name ${got.contains(want)}" == "env $name true"
+                }
             }
+            assert read("/form", [("name", "a"), ("sizes", "1"), ("sizes", "2")]).contains(r#""sizes":[1,2]"#)
+            assert read("/form", [("name", "a"), ("name", "b")]) == "400" && read("/query", [("name", "a"), ("name", "b")]) == "400"
         }
-        assert read("/form", [("name", "a"), ("sizes", "1"), ("sizes", "2")]).contains(r#""sizes":[1,2]"#)
-        assert read("/form", [("name", "a"), ("name", "b")]) == "400" && read("/query", [("name", "a"), ("name", "b")]) == "400"
     }
 }
 
 test "an environment variable holds an empty list, and one with commas in its items" {
-    for (text, want) in [("[]", 0u64), ("a,b", 2), ("[\"a,b\",\"c\"]", 2)] {
-        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("NAME", "n"), ("TAGS", text.clone())])?) } { assert hyper.env<Line>()?.tags.len() == want }
+    provide { std.sys.Stdio.Null } {
+        for (text, want) in [("[]", 0u64), ("a,b", 2), ("[\"a,b\",\"c\"]", 2)] {
+            provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("NAME", "n"), ("TAGS", text.clone())])?) } { assert hyper.env<Line>()?.tags.len() == want }
+        }
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("NAME", "n"), ("TAGS", "[a")])?) } { assert (try hyper.env<Line>()).is_err() }
     }
-    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("NAME", "n"), ("TAGS", "[a")])?) } { assert (try hyper.env<Line>()).is_err() }
 }
 
 test "a form takes the other name of a field and refuses a field that it does not know, as a body does" {
@@ -116,7 +120,7 @@ test "a form takes the other name of a field and refuses a field that it does no
 }
 
 test "the token of a page in its form is no unknown field" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), LinesLive, Lines.App, hyper.session.Sessions(hyper.session.Config {}) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), LinesLive, Lines.App, hyper.session.Sessions(hyper.session.Config {}) } {
         hyper.testing.post("/strict").form("name", "a").form("csrf_token", "t").send().expect_text("a -")
         hyper.testing.post("/strict").form("name", "a").form("other", "t").send().expect_issue("body.other", "unknown")
     }

@@ -36,6 +36,8 @@ It makes input from the description, and the server reads it with the codec and 
 
 A test of Blood cannot start itself again, so [[bench/crash/check.sh]] checks the supervisor with real processes, and CI runs it. The rules for a restart are a function without processes, and have tests in Blood.
 
+For the same reason, [[bench/start/check.sh]] starts a program that fails in each way, and compares what the user reads.
+
 The script `bench/crash.ts` counts the requests that a trap costs. Its load must stay well below what the 8 workers can do, or it measures the wait for a worker.
 
 ## A store that dies

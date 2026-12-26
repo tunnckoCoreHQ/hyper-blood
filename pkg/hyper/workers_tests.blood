@@ -107,7 +107,7 @@ fn during_the_surprise() -> u64 needs { http.Client, std.sys.Clock, std.tasks.Ta
     early.load(.SeqCst)
 }
 
-fn sv_test(port: u16, workers: u64, queue: u64) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+fn sv_test(port: u16, workers: u64, queue: u64) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.tasks.Tasks, std.sys.Stdio } fails { std.sys.IoError } {
     run(Serve { port, workers, queue }) catch {
         std.sys.IoError { kind, .. } => fail std.sys.io(kind, "serve"),
         _ => fail std.sys.io(.Invalid, "two routes conflict"),

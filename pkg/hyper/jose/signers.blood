@@ -13,12 +13,17 @@ namespace hyper.jose
 pub linear struct Signers { priv all: Vec<Signer> }
 
 /// Loads private JWKs. The first one signs what names no algorithm. An empty list signs nothing.
-pub fn Signers.load(jwks: Vec<str>) -> std.sync.Shared<std.sync.Mutex<Signers>> fails { Error } { std.sync.Shared.new_mutex(load_all(jwks)?) }
+pub fn Signers.load(jwks: Vec<str>) -> std.sync.Shared<std.sync.Mutex<Signers>> needs { std.sys.Stdio } fails { Error } { hyper.internal.load_signers(jwks) catch { e => fail hyper.stopped(e) } }
+
+/// [[Signers.load]] without a word on standard error, for a plugin that says it with the name of its setting.
+pub fn hyper.internal.load_signers(jwks: Vec<str>) -> std.sync.Shared<std.sync.Mutex<Signers>> fails { Error } { std.sync.Shared.new_mutex(load_all(jwks)?) }
 
 priv fn load_all(jwks: Vec<str>) -> Signers fails { Error } {
     let all = Vec.new_linear<Signer>()
     errdefer wipe_all(move all)
-    for jwk in jwks { all.push_linear(Signer.from_jwk(jwk)?) }
+    for i in 0..jwks.len() {
+        all.push_linear(Signer.from_jwk(jwks[i]) catch { e => fail .BadKey { why: "key ${i + 1} of ${jwks.len()}: ${if e is .BadKey { why } { why.clone() } else { e.message() }}" } })
+    }
     Signers { all }
 }
 

@@ -1,0 +1,83 @@
+/// A start that fails in the way that its first argument names, with a `main` as an app writes it. `check.sh` reads what the user sees.
+///
+///     blood run bench_start.main -- config
+namespace bench_start
+
+@derive(hyper.Api)
+pub shareable service Shop {
+    @hyper.get(path: "/list")
+    fn list() -> str
+}
+@derive(hyper.Api)
+pub shareable service Typo {
+    @hyper.get(path: "/typo")
+    @hyper.meta(cache: "soon")
+    fn typo() -> str
+}
+
+pub layer ShopLive: Shop { fn list() -> str { "" } }
+pub layer TypoLive: Typo { fn typo() -> str { "" } }
+
+/// A plugin that adds a path that the app has already.
+pub layer Twice: hyper.App needs { hyper.App } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { hyper.App.routes(mut b)?; hyper.App.routes(mut b)? }
+    ..
+}
+
+@derive(hyper.Schema)
+struct Settings { @hyper.Schema(format: "secret") session_key: str, port: u16 = 3000 }
+
+pub shareable service Tokens { fn issue(claims: str) -> str fails { hyper.jose.Error } }
+/// The layer of the guide about JOSE.
+pub layer Tokens.Live(jwks: Vec<str>): Tokens needs { std.sys.Stdio } fails { hyper.jose.Error } {
+    let keys: std.sync.Shared<std.sync.Mutex<hyper.jose.Signers>> = hyper.jose.Signers.load(jwks)?
+    defer hyper.jose.Signers.wipe(move keys)
+    fn issue(claims: str) -> str fails { hyper.jose.Error } { hyper.jose.Signers.sign(keys, claims)? }
+}
+
+/// Stands for a password, a key or a token. No line of a failed start may hold it.
+priv const HIDDEN: str = "hunter2-hunter2"
+
+pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, http.RouteConflict, hyper.BadConfig, hyper.BadEnv, hyper.jose.Error, hyper.store.Unavailable } {
+    let port = std.num.parse_u16(std.sys.Env.arg(1) ?? "") ?? 8080
+    provide { std.tasks.PoolTasks, ShopLive, Shop.App } {
+        match std.sys.Env.arg(0) ?? "" {
+            "config" => provide { hyper.compress.Plugin(hyper.compress.Config { gzip_level: 77 }) } { hyper.serve(port)? },
+            "setting" => provide { TypoLive, Typo.App, hyper.store.Memory(1_000_000), hyper.cache.Plugin(hyper.cache.Config {}) } { hyper.serve(port)? },
+            "key" => { let _ = hyper.api_key.Key.of("ci", HIDDEN)? },
+            "password" => { let _ = hyper.basic.User.of("boss", "hunter2")? },
+            "origin" => provide { hyper.cors.Plugin(hyper.cors.Config { origins: ["https://boss:$HIDDEN@app.example.com/shop"] }) } { hyper.serve(port)? },
+            "jose" => provide { Tokens.Live(["{\"kty\":\"oct\",\"k\":\"$HIDDEN\"}"]) } { hyper.serve(port)? },
+            "keys" => provide { http.DnsLookup, http.Client.Reactor(http.ClientReactorConfig.default()), hyper.jose.Keys.Remote(hyper.jose.RemoteKeys { url: "http://boss:$HIDDEN@id.example.com/jwks" }) } { hyper.serve(port)? },
+            "memory" => provide { hyper.store.Memory(0) } { hyper.serve(port)? },
+            "sqlite" => provide { hyper_sqlite.Store("/dev/null/shop.db") } { hyper.serve(port)? },
+            "redis-url" => provide { hyper_redis.Store("redis://boss:$HIDDEN/@127.0.0.1:1") } { hyper.serve(port)? },
+            "redis-down" => provide { hyper_redis.Store("redis://:$HIDDEN@127.0.0.1:1") } { hyper.serve(port)? },
+            "cron" => { let _ = hyper_cron.plans([hyper_cron.Job { name: "mail", schedule: "often" }])? },
+            "env" => { let _ = hyper.env<Settings>()? },
+            "routes" => provide { Twice } { hyper.serve(port)? },
+            "order" => provide { hyper.ip_filter.Plugin(hyper.ip_filter.Config { deny: ["192.0.2.0/24"] }) } { hyper.serve(port)? },
+            "port" => hyper.serve(port)?,
+            "run" => hyper.run(hyper.Serve { port })?,
+            "live" => provide { http.SseHub.None, hyper.Source.None } { hyper.run_live(hyper.Serve { port })? },
+            "unix" => hyper.run(hyper.Serve { unix: "/dev/null/shop.sock" })?,
+            "pem" => hyper.run(hyper.Serve { port, cert: "flake.nix", key: "-----BEGIN PRIVATE KEY-----$HIDDEN" })?,
+            "cert" => hyper.run(hyper.Serve { port, cert: "flake.nix", key: "flake.nix" })?,
+            "serve" => return hyper.cli.run("shop"),
+            "supervise" => {
+                let .Some(options) = hyper.supervise(hyper.Serve { port }, 3)? else { return 0 }
+                hyper.run(options)?
+            },
+            "supervise-config" => {
+                let .Some(options) = hyper.supervise(hyper.Serve { port }, 3)? else { return 0 }
+                provide { hyper.compress.Plugin(hyper.compress.Config { gzip_level: 77 }) } { hyper.run(options)? }
+            },
+            "supervise-order" => {
+                let .Some(options) = hyper.supervise(hyper.Serve { port }, 3)? else { return 0 }
+                provide { hyper.ip_filter.Plugin(hyper.ip_filter.Config { deny: ["192.0.2.0/24"] }) } { hyper.run(options)? }
+            },
+            way => { std.sys.Stdio.eprintln("there is no `$way`"); return 2 },
+        }
+    }
+    0
+}

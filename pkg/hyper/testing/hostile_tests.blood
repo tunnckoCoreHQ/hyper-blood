@@ -57,8 +57,8 @@ layer GuardedLive: Guarded {
 }
 
 test "no header traps the plugins that check a credential, and none opens the door" (seed: u64) {
-    let ci = hyper.api_key.Key.of("ci", "0123456789abcdef0123456789abcdef")?
-    let ada = hyper.basic.User.of("ada", "correct horse battery")?
+    let ci = provide { std.sys.Stdio.Null } { hyper.api_key.Key.of("ci", "0123456789abcdef0123456789abcdef")? }
+    let ada = provide { std.sys.Stdio.Null } { hyper.basic.User.of("ada", "correct horse battery")? }
     let github = hyper.webhook.Source { name: "github", scheme: .GitHub, secrets: ["0123456789abcdef"] }
     provide {
         std.sys.Host, hyper.store.Memory(1_000_000), GuardedLive, Guarded.App

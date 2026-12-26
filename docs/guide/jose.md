@@ -30,14 +30,14 @@ A `Signer` is linear. A program that does not wipe it does not compile. Keep one
 Two threads cannot use one signer at the same time. A server runs operations on [several threads](server.md#slow-operations), so a layer holds its keys in a mutex. `hyper.jose.Signers` loads them, signs with them and wipes them:
 
 ```rust
-layer Tokens.Live(jwks: Vec<str>): Tokens fails { hyper.jose.Error } {
+layer Tokens.Live(jwks: Vec<str>): Tokens needs { std.sys.Stdio } fails { hyper.jose.Error } {
     let keys: std.sync.Shared<std.sync.Mutex<hyper.jose.Signers>> = hyper.jose.Signers.load(jwks)?
     defer hyper.jose.Signers.wipe(move keys)
     fn issue(claims: str) -> str fails { hyper.jose.Error } { hyper.jose.Signers.sign(keys, claims, "at+jwt")? }
 }
 ```
 
-`Signers.load` takes several keys, and the first one signs. `Signers.sign` gets the algorithm of another one as its last argument. Inside of `std.sync.Shared.with_mutex(keys, { s => .. })`, `s.signer()?` is the `Signer` itself, for a function that wants one.
+`Signers.load` takes several keys, and the first one signs. A key that it refuses [stops the start](server.md#when-the-start-fails), and the reason holds nothing of the key. `Signers.sign` gets the algorithm of another one as its last argument. Inside of `std.sync.Shared.with_mutex(keys, { s => .. })`, `s.signer()?` is the `Signer` itself, for a function that wants one.
 
 ## Verify
 

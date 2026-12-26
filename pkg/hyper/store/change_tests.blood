@@ -17,7 +17,7 @@ fn join(key: str, name: str) -> u64 needs { Store } fails { Full, Unavailable } 
 }
 
 test "a step sees what is there, and what it leaves is written" {
-    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Memory(1_000_000) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Fixed, Memory(1_000_000) } {
         assert join("a", "ada")? == 1 && join("a", "bob")? == 2
         let refused = try { join("a", "eve")?; false } catch { Full { size } => size == 2, Unavailable { .. } => false }
         assert refused
@@ -32,7 +32,7 @@ test "a step sees what is there, and what it leaves is written" {
 }
 
 test "a write starts the time again, and a step that changes nothing writes nothing" {
-    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Memory(1_000_000) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Fixed, Memory(1_000_000) } {
         let _ = join("a", "ada")?
         std.sys.Clock.TestControl.advance(std.time.millis(600))
         let _ = join("a", "bob")?
@@ -47,7 +47,7 @@ test "a write starts the time again, and a step that changes nothing writes noth
 }
 
 test "a step runs again on what another request wrote" {
-    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Memory(1_000_000) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Fixed, Memory(1_000_000) } {
         let runs: u64 = 0
         change<Vec<str>, ()>("a", 0, { mut names =>
             runs += 1
@@ -61,7 +61,7 @@ test "a step runs again on what another request wrote" {
 }
 
 test "an entry that is something else stays as it is" {
-    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Memory(1_000_000) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Fixed, Memory(1_000_000) } {
         Store.set("a", "ada bob", 0)?
         assert (try change<Vec<str>, ()>("a", 0, { mut names => names = .Some([]) })).is_err()
         assert Store.get("a")? == .Some("ada bob")

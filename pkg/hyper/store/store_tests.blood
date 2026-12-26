@@ -116,15 +116,15 @@ fn check_parallel(ns: str, times: u64) needs { Store, std.sys.Random, std.tasks.
 }
 
 test "the memory store does what every store does" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, Memory(1_000_000) } { check_store("m")? }
+    provide { std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.Random.Live, Memory(1_000_000) } { check_store("m")? }
 }
 
 test "the memory store counts right from many tasks" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.tasks.PoolTasks, Memory(10_000_000) } { check_parallel("m", 500)? }
+    provide { std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.Random.Live, std.tasks.PoolTasks, Memory(10_000_000) } { check_parallel("m", 500)? }
 }
 
 test "the memory store stays within its size and drops the oldest" {
-    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Memory(2000) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Fixed, Memory(2000) } {
         for i in 0..1000 { Store.set("k$i", "v", 0)? }
         assert Store.get("k0")? == .None && Store.get("k999")? == .Some("v")
         Store.set("k999", "short", 1)?
@@ -198,7 +198,7 @@ test "a Redis server that is not there is an error at the start" {
 }
 
 test "a flood of one kind of key leaves the sessions alone" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, Memory(200_000) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.Random.Live, Memory(200_000) } {
         for i in 0..100 { Store.set("session:$i", "ada", 0)? }
         for i in 0..20_000 { let _ = Store.meter(key("rate", ["$i"]), 10, 60000)? }
         // Large entries: few of them hold the most bytes.
@@ -214,7 +214,7 @@ test "a flood of one kind of key leaves the sessions alone" {
 }
 
 test "keys with a word of their own do not make a list without an end" {
-    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Memory(100_000) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Fixed, Memory(100_000) } {
         for i in 0..2000 { Store.set("$i:x", "$i", 0)? }
         assert Store.get("1999:x")? == .Some("1999")
     }

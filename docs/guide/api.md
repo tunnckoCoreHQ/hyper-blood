@@ -183,9 +183,9 @@ A plugin can have settings for one operation, such as `@hyper.meta(max_size: "10
 fn size_of(e: hyper.Endpoint) -> Option<u64> fails { hyper.BadSetting } {
     e.setting<u64>("max_size", "a number", { t => (try std.num.parse_u64(t)).ok() })?
 }
-fn sizes() -> Map<u32, u64> needs { hyper.App } fails { hyper.BadConfig } { hyper.settings<u64>("max_size", { e => try size_of(e) })? }
+fn sizes() -> Map<u32, u64> needs { hyper.App, std.sys.Stdio } fails { hyper.BadConfig } { hyper.settings<u64>("max_size", { e => try size_of(e) })? }
 
-layer MaxSize: hyper.App needs { hyper.App } fails { hyper.BadConfig } {
+layer MaxSize: hyper.App needs { hyper.App, std.sys.Stdio } fails { hyper.BadConfig } {
     let limits: Map<u32, u64> = sizes()?
 
     fn spec() -> hyper.Spec {
@@ -205,6 +205,7 @@ layer MaxSize: hyper.App needs { hyper.App } fails { hyper.BadConfig } {
 - A text that makes no sense stops the start, and the reason names the operation, the key and the text.
 - `s.fails_on(limits, ..)` adds the failure to the operations in the map and to no other, so every output says the same as the plugin does.
 - An operation can fail with `hyper.BadSetting` for a rule of its own, such as two keys that need each other.
+- For the config of the plugin itself, write `fail hyper.refused("max_size", "`size` is 0, and takes 1 or more")`. It writes the reason and gives a `hyper.BadConfig`. Name a setting that can hold a secret, and leave its value out. For a URL or a path, `hyper.shown(text)` leaves out one that can hold a password or a token.
 
 A plugin that answers by itself, such as with `429`, adds that failure to the operations in its `spec()`, so that every output shows it. An auth plugin adds how callers sign in:
 

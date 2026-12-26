@@ -7,30 +7,34 @@ priv shareable service Hi {
 }
 priv layer HiLive: Hi { fn hi() -> str { "hi" } }
 
-priv fn hit(rule: str, ip: str) -> bool fails { hyper.BadConfig } {
+priv fn hit(rule: str, ip: str) -> bool needs { std.sys.Stdio } fails { hyper.BadConfig } {
     let .Some(addr) = http.parse_ip(ip) else { return false }
     has([network(rule)?], addr)
 }
 
 test "a network holds its addresses, in both families" {
-    let cases: Vec<(str, str, bool)> = [
-        ("10.0.0.0/8", "10.255.255.255", true), ("10.0.0.0/8", "11.0.0.0", false), ("10.1.2.3/8", "10.9.9.9", true),
-        ("192.168.1.7", "192.168.1.7", true), ("192.168.1.7", "192.168.1.8", false),
-        ("0.0.0.0/0", "8.8.8.8", true), ("0.0.0.0/0", "2001:db8::1", false), ("::/0", "8.8.8.8", true),
-        ("128.0.0.0/1", "255.255.255.255", true), ("128.0.0.0/1", "127.255.255.255", false),
-        ("2001:db8::/32", "2001:db8:ffff::1", true), ("2001:db8::/32", "2001:db9::1", false),
-        ("2001:db8::/65", "2001:db8::7fff:0:0:1", true), ("2001:db8::/65", "2001:db8::8000:0:0:1", false),
-        ("::1", "0:0:0:0:0:0:0:1", true), ("::1", "::2", false),
-        ("10.0.0.0/8", "::ffff:10.1.1.1", true), ("::ffff:10.0.0.0/104", "10.200.0.1", true), ("::ffff:10.0.0.0/104", "11.0.0.1", false),
-    ]
-    for (rule, ip, want) in cases { assert hit(rule, ip)? == want }
+    provide { std.sys.Stdio.Null } {
+        let cases: Vec<(str, str, bool)> = [
+            ("10.0.0.0/8", "10.255.255.255", true), ("10.0.0.0/8", "11.0.0.0", false), ("10.1.2.3/8", "10.9.9.9", true),
+            ("192.168.1.7", "192.168.1.7", true), ("192.168.1.7", "192.168.1.8", false),
+            ("0.0.0.0/0", "8.8.8.8", true), ("0.0.0.0/0", "2001:db8::1", false), ("::/0", "8.8.8.8", true),
+            ("128.0.0.0/1", "255.255.255.255", true), ("128.0.0.0/1", "127.255.255.255", false),
+            ("2001:db8::/32", "2001:db8:ffff::1", true), ("2001:db8::/32", "2001:db9::1", false),
+            ("2001:db8::/65", "2001:db8::7fff:0:0:1", true), ("2001:db8::/65", "2001:db8::8000:0:0:1", false),
+            ("::1", "0:0:0:0:0:0:0:1", true), ("::1", "::2", false),
+            ("10.0.0.0/8", "::ffff:10.1.1.1", true), ("::ffff:10.0.0.0/104", "10.200.0.1", true), ("::ffff:10.0.0.0/104", "11.0.0.1", false),
+        ]
+        for (rule, ip, want) in cases { assert hit(rule, ip)? == want }
+    }
 }
 
 test "a rule that is not exact is refused at boot" {
-    for rule in ["10.0.0.0/", "10.0.0.0/ ", "10.0.0.0/8 x", "10.0.0.0/1e1", "10.0.0.0/0x8", "10.0.0.0/-1", "10.0.0.0/+8", "10.0.0.0/33", "::1/129", "::1/", "10.0.0", "10.0.0.256", "010.0.0.1", "", "/8", "1::2::3", "example.com", "*"] {
-        assert (try network(rule)).is_err()
+    provide { std.sys.Stdio.Null } {
+        for rule in ["10.0.0.0/", "10.0.0.0/ ", "10.0.0.0/8 x", "10.0.0.0/1e1", "10.0.0.0/0x8", "10.0.0.0/-1", "10.0.0.0/+8", "10.0.0.0/33", "::1/129", "::1/", "10.0.0", "10.0.0.256", "010.0.0.1", "", "/8", "1::2::3", "example.com", "*"] {
+            assert (try network(rule)).is_err()
+        }
+        assert (try compile(Config {})).is_err()
     }
-    assert (try compile(Config {})).is_err()
 }
 
 priv fn status(peer: str, forwarded: str, path: str = "/") -> u16 needs { hyper.App } {
@@ -39,20 +43,20 @@ priv fn status(peer: str, forwarded: str, path: str = "/") -> u16 needs { hyper.
 }
 
 test "deny wins, an unknown address is out, and a header changes nothing" {
-    provide { HiLive, Hi.App, Plugin(Config { allow: .Some(["10.0.0.0/8"]), deny: ["10.0.0.66"] }) } {
+    provide { std.sys.Stdio.Null, HiLive, Hi.App, Plugin(Config { allow: .Some(["10.0.0.0/8"]), deny: ["10.0.0.66"] }) } {
         assert status("10.0.0.1", "8.8.8.8") == 200 && status("10.0.0.66", "10.0.0.1") == 403
         assert status("11.0.0.1", "10.0.0.1") == 403 && status("", "10.0.0.1") == 403
         assert status("11.0.0.1", "10.0.0.1", "/missing") == 403
         assert hyper.App.spec().endpoints[0].failures.any({ f => f.code == "ip_denied" })
     }
-    provide { HiLive, Hi.App, Plugin(Config { deny: ["10.0.0.66"] }) } {
+    provide { std.sys.Stdio.Null, HiLive, Hi.App, Plugin(Config { deny: ["10.0.0.66"] }) } {
         assert status("8.8.8.8", "") == 200 && status("::ffff:10.0.0.66", "") == 403 && status("", "") == 403
     }
-    provide { HiLive, Hi.App, Plugin(Config { allow: .Some([]) }) } { assert status("10.0.0.1", "") == 403 }
+    provide { std.sys.Stdio.Null, HiLive, Hi.App, Plugin(Config { allow: .Some([]) }) } { assert status("10.0.0.1", "") == 403 }
 }
 
 test "behind one proxy the last entry counts" {
-    provide { HiLive, Hi.App, Plugin(Config { allow: .Some(["10.0.0.0/8"]) }), hyper.TrustedProxies(1) } {
+    provide { std.sys.Stdio.Null, HiLive, Hi.App, Plugin(Config { allow: .Some(["10.0.0.0/8"]) }), hyper.TrustedProxies(1) } {
         assert status("192.0.2.1", "1.2.3.4, 10.0.0.5") == 200 && status("192.0.2.1", "10.0.0.5, 203.0.113.10") == 403
     }
 }

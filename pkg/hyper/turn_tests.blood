@@ -53,7 +53,7 @@ test "a server without open answers sends the first events, and refuses a body i
 }
 
 test "a body in parts goes through the plugins that keep and hash answers, and nobody keeps an empty one" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), FeedLive, Feed.App } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), FeedLive, Feed.App } {
         provide { hyper.etag.Plugin(hyper.etag.Config { min_bytes: 0 }), hyper.compress.Plugin(hyper.compress.Config { min_bytes: 0 }), hyper.cache.Plugin(hyper.cache.Config {}), hyper.idempotency.Plugin(hyper.idempotency.Config {}) } {
             provide { EndedLive, OneLine, http.SseHub.None, hyper.SocketHub.None, hyper.HttpLive } {
                 for _ in 0..2 {

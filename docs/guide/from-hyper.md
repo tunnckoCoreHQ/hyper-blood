@@ -8,7 +8,7 @@ description: Where each package of Hyper for Bun is in hyper-blood
 
 - You write a `service` with routes, and layers answer it. There is no `app.get(..)`.
 - A plugin is a layer. You use `hyper.cors` from the package, and copy nothing into your project.
-- A plugin with a wrong config fails with `hyper.BadConfig` when the program starts.
+- A plugin with a wrong config stops the program when it starts, and [says why](server.md#when-the-start-fails).
 
 ## Packages
 

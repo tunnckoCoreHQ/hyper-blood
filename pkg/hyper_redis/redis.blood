@@ -18,12 +18,13 @@ const REDIS_METER: str = "local limit, window = tonumber(ARGV[1]), tonumber(ARGV
 linear struct RedisIdle { client: redis.Client, since: u64 }
 linear struct RedisPool { idle: Vec<RedisIdle>, config: redis.Config }
 
-priv fn redis_open(url: str) -> std.sync.Shared<std.sync.Mutex<RedisPool>> needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { hyper.store.Unavailable } {
-    let config = try { redis.Config.from_url(url)? } catch { e => fail hyper.store.Unavailable { why: "redis: $e" } }
+priv fn redis_open(url: str) -> std.sync.Shared<std.sync.Mutex<RedisPool>> needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { hyper.store.Unavailable } {
+    // The error of the package quotes the part of the URL that it could not read, and a password can stand there.
+    let config = try { redis.Config.from_url(url)? } catch { _ => fail hyper.stopped(hyper.store.Unavailable { why: "redis: `url` is not valid: write it as `redis://user:password@host:6379/0`, and a `/`, `?`, `#` or `@` in the password as `%2F`, `%3F`, `%23` or `%40`" }) }
     if config.read_timeout_ms == 0 { config.read_timeout_ms = REDIS_WAIT_MS }
     if config.write_timeout_ms == 0 { config.write_timeout_ms = REDIS_WAIT_MS }
     if !url.contains("connect_timeout_ms=") { config.connect_timeout_ms = REDIS_WAIT_MS }
-    let client = try { redis.Client.connect(config)? } catch { e => fail hyper.store.Unavailable { why: "redis: $e" } }
+    let client = try { redis.Client.connect(config)? } catch { e => fail hyper.stopped(hyper.store.Unavailable { why: "redis: $e" }) }
     let idle: Vec<RedisIdle> = Vec.new_linear()
     idle.push_linear(RedisIdle { client: move client, since: std.sys.Clock.now() })
     std.sync.Shared.new_mutex<RedisPool>(RedisPool { idle: move idle, config })
@@ -91,7 +92,7 @@ priv fn redis_set_args(key: str, value: str, ttl_ms: u64) -> Vec<str> {
 ///
 /// It opens a connection for each call that runs at the same time and keeps up to 16 of them. A call waits 2 seconds at most, unless the URL says otherwise.
 /// The keys go to the server as they are, so give the app a database number of its own.
-pub layer Store(url: str): hyper.store.Store needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { hyper.store.Unavailable } {
+pub layer Store(url: str): hyper.store.Store needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { hyper.store.Unavailable } {
     let pool: std.sync.Shared<std.sync.Mutex<RedisPool>> = redis_open(url)?
     defer redis_close(move pool)
 

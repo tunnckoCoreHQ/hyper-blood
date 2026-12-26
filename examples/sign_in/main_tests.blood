@@ -5,7 +5,7 @@ fn sign_in(mut browser: hyper.testing.Visitor) needs { hyper.App, std.test.Asser
 }
 
 test "ada signs in, counts, and signs out on both of her browsers" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), SiteLive, Site.App, hyper.session.Sessions(hyper.session.Config {}) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), SiteLive, Site.App, hyper.session.Sessions(hyper.session.Config {}) } {
         let (laptop, phone) = (hyper.testing.Visitor {}, hyper.testing.Visitor {})
         laptop.send(hyper.testing.post("/login").form("name", "ada").form("password", "guess")).expect_problem(401, "wrong_password")
         laptop.send(hyper.testing.get("/me")).expect_problem(401, "unauthorized")
@@ -25,7 +25,7 @@ test "ada signs in, counts, and signs out on both of her browsers" {
 }
 
 test "a page of another site cannot count for ada" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), SiteLive, Site.App, hyper.session.Sessions(hyper.session.Config {}) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), SiteLive, Site.App, hyper.session.Sessions(hyper.session.Config {}) } {
         let ada = hyper.testing.Visitor {}
         sign_in(mut ada)
         ada.send(hyper.testing.post("/count").header("Origin", "https://evil.example")).expect_problem(403, "cross_site_request")

@@ -63,17 +63,13 @@ priv fn load(id: u64) -> Option<Book> needs { hyper.store.Store } fails { hyper.
     .Some(std.json.decode<Book>(text) catch { std.json.Bad { .. } => fail hyper.store.Unavailable { why: "the entry book:$id is not a book" } })
 }
 
-pub fn main() -> u8 needs { std.sys.Host } {
-    try {
-        provide {
-            hyper_sqlite.Store("shelf.db"), BooksInStore, Books.App,
-            hyper.openapi.Serve(hyper.openapi.Options {}),
-            hyper.llms.Serve(hyper.llms.Options {}),
-            hyper.mcp.Mcp(hyper.mcp.Options {}),
-        } { hyper.cli.run("shelf") }
-    } catch {
-        hyper.store.Unavailable { why } => { std.sys.Stdio.eprintln("error: shelf.db could not be opened: $why"); 1 },
-    }
+pub fn main() -> u8 needs { std.sys.Host } fails { hyper.store.Unavailable } {
+    provide {
+        hyper_sqlite.Store("shelf.db"), BooksInStore, Books.App,
+        hyper.openapi.Serve(hyper.openapi.Options {}),
+        hyper.llms.Serve(hyper.llms.Options {}),
+        hyper.mcp.Mcp(hyper.mcp.Options {}),
+    } { hyper.cli.run("shelf") }
 }
 
 test "a book is still there after the file is opened again" {
@@ -106,14 +102,14 @@ test "books that arrive at the same time are all kept" {
 }
 
 test "an entry that is not a book is a 503" {
-    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1024 * 1024), BooksInStore, Books.App } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1024 * 1024), BooksInStore, Books.App } {
         hyper.store.Store.set("book:1", "Dune", 0)?
         hyper.testing.get("/books/1").send().expect_problem(503, "store_unavailable")
     }
 }
 
 test "the API keeps its spec" (seed: u64) {
-    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1024 * 1024), BooksInStore, Books.App } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1024 * 1024), BooksInStore, Books.App } {
         hyper.testing.fuzz(seed).expect_clean()
     }
 }

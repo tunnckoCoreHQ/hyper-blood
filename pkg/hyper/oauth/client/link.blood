@@ -49,11 +49,11 @@ priv fn secret_claims(c: Client) -> str needs { std.sys.Clock } {
     std.json.encode(SecretClaims { iss: c.secret_issuer.clone(), sub: c.client_id.clone(), aud: c.issuer.clone(), iat: now, exp: now + 300 })
 }
 
-priv fn dpop_keys(c: Client) -> std.sync.Shared<std.sync.Mutex<hyper.jose.Signers>> fails { hyper.BadConfig } { load_key("dpop_jwk", !c.dpop_jwk.is_empty(), c.dpop_jwk)? }
-priv fn client_keys(c: Client) -> std.sync.Shared<std.sync.Mutex<hyper.jose.Signers>> fails { hyper.BadConfig } { load_key("key_jwk", signs(c), c.key_jwk)? }
+priv fn dpop_keys(c: Client) -> std.sync.Shared<std.sync.Mutex<hyper.jose.Signers>> needs { std.sys.Stdio } fails { hyper.BadConfig } { load_key("dpop_jwk", !c.dpop_jwk.is_empty(), c.dpop_jwk)? }
+priv fn client_keys(c: Client) -> std.sync.Shared<std.sync.Mutex<hyper.jose.Signers>> needs { std.sys.Stdio } fails { hyper.BadConfig } { load_key("key_jwk", signs(c), c.key_jwk)? }
 
-priv fn load_key(field: str, used: bool, jwk: str) -> std.sync.Shared<std.sync.Mutex<hyper.jose.Signers>> fails { hyper.BadConfig } {
-    hyper.jose.Signers.load(if used { [jwk.clone()] } else { [] }) catch { e => fail bad("the $field is refused: ${e.message()}") }
+priv fn load_key(field: str, used: bool, jwk: str) -> std.sync.Shared<std.sync.Mutex<hyper.jose.Signers>> needs { std.sys.Stdio } fails { hyper.BadConfig } {
+    hyper.internal.load_signers(if used { [jwk.clone()] } else { [] }) catch { e => fail bad("`$field` is refused: ${e.message()}") }
 }
 
 /// Whether the client proves who it is with `key_jwk`.

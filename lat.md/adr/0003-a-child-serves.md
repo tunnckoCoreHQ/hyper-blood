@@ -10,6 +10,7 @@ One child is the default, because it behaves like one server: a layer that keeps
 - `supervise` returns the options in a child and `None` in the parent. A function that takes the app as a closure was the first design, but Blood refuses to build layers inside a closure.
 - More than one child is a choice of the app. It then needs a store that all children share, and the start refuses the plugins that would count or remember wrongly.
 - A server with events or WebSockets has one child, because a hub is in the memory of one process.
+- Of several children, the first one starts alone until the port is open. So a start that fails gives its reason once.
 - The parent restarts after every end but exit code 0. Before the port was open once, only a trap gets another try, and only three times. So a port in use or a wrong certificate ends the program.
 
 ## What was left out

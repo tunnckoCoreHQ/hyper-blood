@@ -191,20 +191,20 @@ pub fn sign(source: Source, id: str, now_s: u64, body: [u8]) -> Vec<(str, str)> 
 priv fn first(keys: Vec<Vec<u8>>) -> Vec<u8> { keys.get_cloned(0) ?? [] }
 
 /// Why a source cannot guard anything, or nothing.
-pub fn Source.check(s: Source) fails { hyper.BadConfig } {
-    if s.name.is_empty() { fail hyper.BadConfig { plugin: "webhook", reason: "a source needs a name" } }
-    if s.secrets.is_empty() { fail hyper.BadConfig { plugin: "webhook", reason: "${s.name}: it has no secret" } }
+pub fn Source.check(s: Source) needs { std.sys.Stdio } fails { hyper.BadConfig } {
+    if s.name.is_empty() { fail hyper.refused("webhook", "the `name` of a source is empty") }
+    if s.secrets.is_empty() { fail hyper.refused("webhook", "${s.name}: `secrets` is empty, and a source needs one") }
     let least: u64 = if s.scheme is .Standard { 24 } else { 16 }
     for secret in s.secrets {
-        if key_of(s.scheme, secret).len() < least { fail hyper.BadConfig { plugin: "webhook", reason: "${s.name}: a secret is not valid, or shorter than $least bytes" } }
+        if key_of(s.scheme, secret).len() < least { fail hyper.refused("webhook", "${s.name}: one of `secrets` is not valid, or shorter than $least bytes") }
     }
     if s.scheme is .Hmac { header, .. } {
-        if header.is_empty() { fail hyper.BadConfig { plugin: "webhook", reason: "${s.name}: the header has no name" } }
+        if header.is_empty() { fail hyper.refused("webhook", "${s.name}: `header` is empty, and needs the name of a header") }
     }
 }
 
 /// The place in `sources` of the source of each operation that has one.
-priv fn bind(sources: Vec<Source>) -> Map<u32, u64> needs { hyper.App } fails { hyper.BadConfig } {
+priv fn bind(sources: Vec<Source>) -> Map<u32, u64> needs { hyper.App, std.sys.Stdio } fails { hyper.BadConfig } {
     for s in sources { s.check()? }
     hyper.settings<u64>("webhook", { e => try source_of(e, sources) })?
 }
@@ -225,7 +225,7 @@ priv fn place_of(sources: Vec<Source>, name: str) -> Option<u64> {
 /// The same delivery is handled once: a second one gets `200` with no body when the first went well,
 /// and `409` while it still runs. After an answer that is not `2xx`, the sender may try again.
 /// The id and the time are in `ctx` as `webhook.id` and `webhook.timestamp`.
-pub layer Webhooks(sources: Vec<Source>): hyper.App needs { hyper.App, hyper.store.Store, std.sys.Clock, std.sys.Random } fails { hyper.BadConfig } {
+pub layer Webhooks(sources: Vec<Source>): hyper.App needs { hyper.App, hyper.store.Store, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { hyper.BadConfig } {
     let bound: Map<u32, u64> = bind(sources)?
 
     fn spec() -> hyper.Spec {

@@ -15,28 +15,18 @@ struct Config {
     sentry_dsn: Option<str>,
 }
 
-pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict } {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
-        match move (try hyper.env<Config>()) {
-            .Ok(config) => {
-                provide { BooksInMemory, Books.App } { hyper.run(hyper.Serve { port: config.port })? }
-                0
-            },
-            .Err(wrong) => {
-                std.sys.Stdio.eprintln("$wrong")
-                1
-            },
-        }
-    }
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError, http.RouteConflict, hyper.BadEnv } {
+    let config = hyper.env<Config>()?
+    provide { std.tasks.PoolTasks, BooksInMemory, Books.App } { hyper.run(hyper.Serve { port: config.port })? }
 }
 ```
 
 The field `session_key` reads the variable `SESSION_KEY`. An empty variable counts as missing. A list is one variable with commas, or a JSON list.
 
-When something is wrong, the app does not start. The message names every variable at once, and it never shows a value, because it reaches the log:
+When something is wrong, the app does not start. The message names every variable at once, and it never shows a value, because it reaches the log. You catch nothing:
 
 ```text
-the environment does not fit the configuration
+error: the environment does not fit the configuration
   SESSION_KEY: is required
   PORT: expected an integer of 0 or more
 ```

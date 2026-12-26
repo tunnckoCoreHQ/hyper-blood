@@ -12,23 +12,23 @@ pub shareable service Keys {
     fn jwks() -> str
 }
 
-priv fn load_signers(jwks: Vec<str>) -> std.sync.Shared<std.sync.Mutex<hyper.jose.Signers>> fails { hyper.BadConfig } {
-    hyper.jose.Signers.load(jwks) catch { e => fail hyper.BadConfig { plugin: "oauth.provider", reason: "a signing key is refused: ${e.message()}" } }
+priv fn load_signers(jwks: Vec<str>) -> std.sync.Shared<std.sync.Mutex<hyper.jose.Signers>> needs { std.sys.Stdio } fails { hyper.BadConfig } {
+    hyper.internal.load_signers(jwks) catch { e => fail bad_config("`signing` is refused: ${e.message()}") }
 }
 
 /// The public keys of the signers, and the ones of `published`.
-priv fn key_set(signing: Vec<hyper.jose.Key>, published: str) -> hyper.jose.KeySet fails { hyper.BadConfig } {
-    if signing.is_empty() { bad_config("there is no signing key")? }
+priv fn key_set(signing: Vec<hyper.jose.Key>, published: str) -> hyper.jose.KeySet needs { std.sys.Stdio } fails { hyper.BadConfig } {
+    if signing.is_empty() { fail bad_config("`signing` is empty, and needs one private JWK or more") }
     let set = try { if published.is_empty() { hyper.jose.KeySet.new() } else { hyper.jose.KeySet.parse(published)? } } catch {
-        _ => fail hyper.BadConfig { plugin: "oauth.provider", reason: "`published` is not a JWKS document" },
+        _ => fail bad_config("`published` is not a JWKS document"),
     }
     let algs: Vec<str> = []
     for key in signing {
         let name = key.alg().name()
-        if key.alg().is_symmetric() { bad_config("a shared secret cannot sign tokens, because clients could sign them too")? }
-        if key.kid().is_empty() { bad_config("a signing key needs a `kid`")? }
-        if algs.contains(name) { bad_config("two signing keys have the algorithm $name")? }
-        if set.pick(key.alg(), key.kid()).is_some() { bad_config("two keys have the same `kid`")? }
+        if key.alg().is_symmetric() { fail bad_config("a shared secret cannot sign tokens, because clients could sign them too") }
+        if key.kid().is_empty() { fail bad_config("a signing key needs a `kid`") }
+        if algs.contains(name) { fail bad_config("two signing keys have the algorithm $name") }
+        if set.pick(key.alg(), key.kid()).is_some() { fail bad_config("two keys have the same `kid`") }
         algs.push(name)
         set.add(key.clone())
     }
@@ -40,7 +40,7 @@ priv fn key_set(signing: Vec<hyper.jose.Key>, published: str) -> hyper.jose.KeyS
 ///
 /// To change a key without a failure at the clients: put the new one in `published`, then swap the
 /// two, and drop the old one when its last token has expired.
-pub layer Keys.Live(signing: Vec<str>, published: str): Keys needs { std.sys.Clock } fails { hyper.BadConfig } {
+pub layer Keys.Live(signing: Vec<str>, published: str): Keys needs { std.sys.Clock, std.sys.Stdio } fails { hyper.BadConfig } {
     let signers: std.sync.Shared<std.sync.Mutex<hyper.jose.Signers>> = load_signers(signing)?
     defer hyper.jose.Signers.wipe(move signers)
     let public: Vec<hyper.jose.Key> = hyper.jose.Signers.verifiers(signers)

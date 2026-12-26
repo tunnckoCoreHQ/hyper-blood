@@ -31,7 +31,7 @@ fn call(method: http.Method, path: str, who: hyper.testing.Visitor = hyper.testi
 fn status(method: http.Method, path: str, who: hyper.testing.Visitor = hyper.testing.Visitor { peer: "9.9.9.9" }) -> u16 needs { hyper.App } { call(method, path, who).status }
 
 test "the request above the limit gets 429 with the time to wait, and a new window starts over" {
-    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), ShopLive, Shop.App, Plugin(Config { limit: 2, window: "10s", algorithm: .Window }) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), ShopLive, Shop.App, Plugin(Config { limit: 2, window: "10s", algorithm: .Window }) } {
         let one = call(.Get, "/a")
         assert one.status == 200 && one.header("RateLimit-Limit") == .Some("2") && one.header("RateLimit-Remaining") == .Some("1") && one.header("RateLimit-Reset") == .Some("10")
         assert call(.Get, "/a").header("RateLimit-Remaining") == .Some("0")
@@ -45,7 +45,7 @@ test "the request above the limit gets 429 with the time to wait, and a new wind
 }
 
 test "each caller has a limit: the subject, else the address, and a /64 of IPv6 is one" {
-    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), ShopLive, Shop.App, Plugin(Config { limit: 1 }) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), ShopLive, Shop.App, Plugin(Config { limit: 1 }) } {
         assert status(.Get, "/a", at("1.1.1.1")) == 200 && status(.Get, "/a", at("1.1.1.1")) == 429
         assert status(.Get, "/a", at("1.1.1.2")) == 200
         assert status(.Get, "/a", hyper.testing.Visitor { headers: "X-Forwarded-For: 5.5.5.5\r\n", ..at("1.1.1.2") }) == 429
@@ -58,7 +58,7 @@ test "each caller has a limit: the subject, else the address, and a /64 of IPv6 
 }
 
 test "a limit by address does not start over with another account" {
-    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), ShopLive, Shop.App, Plugin(Config {}) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), ShopLive, Shop.App, Plugin(Config {}) } {
         for (user, code) in [("a", 200u16), ("b", 200u16), ("c", 429u16)] { assert status(.Post, "/sign-in", at("9.9.9.9", "$user")) == code }
         assert status(.Post, "/sign-in") == 429 && status(.Post, "/sign-in", at("8.8.8.8", "a")) == 200
         for user in ["a", "b", "c"] { assert status(.Post, "/login", at("9.9.9.9", "$user")) == 200 }
@@ -66,7 +66,7 @@ test "a limit by address does not start over with another account" {
 }
 
 test "an operation has a limit of its own, beside the one of the app" {
-    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), ShopLive, Shop.App, Plugin(Config { limit: 5 }) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), ShopLive, Shop.App, Plugin(Config { limit: 5 }) } {
         let first = call(.Post, "/login")
         assert first.header("RateLimit-Limit") == .Some("2") && first.header("RateLimit-Remaining") == .Some("1")
         assert status(.Post, "/login") == 200 && status(.Post, "/login") == 429
@@ -74,19 +74,19 @@ test "an operation has a limit of its own, beside the one of the app" {
         assert status(.Get, "/nothing") == 404
         assert status(.Get, "/a") == 429
     }
-    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), ShopLive, Shop.App, Plugin(Config {}) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), ShopLive, Shop.App, Plugin(Config {}) } {
         assert call(.Get, "/a").header("RateLimit-Limit") == .None
         assert status(.Post, "/login") == 200 && status(.Post, "/login") == 200 && status(.Post, "/login") == 429
     }
 }
 
 test "without the store nobody passes, unless the app says so" {
-    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), hyper.testing.StoreSwitch, ShopLive, Shop.App, Plugin(Config { limit: 5 }) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), hyper.testing.StoreSwitch, ShopLive, Shop.App, Plugin(Config { limit: 5 }) } {
         hyper.testing.store_down()?
         let r = call(.Get, "/a")
         assert r.status == 503 && r.header("Retry-After").is_some()
     }
-    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), hyper.testing.StoreSwitch, ShopLive, Shop.App, Plugin(Config { limit: 5, open_when_down: true }) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), hyper.testing.StoreSwitch, ShopLive, Shop.App, Plugin(Config { limit: 5, open_when_down: true }) } {
         hyper.testing.store_down()?
         assert status(.Get, "/a") == 200
     }
@@ -94,16 +94,16 @@ test "without the store nobody passes, unless the app says so" {
 
 test "a limit that makes no sense stops the start" {
     for w in ["", "0s", "x", "1/2"] {
-        let ok = try { provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), ShopLive, Shop.App, Plugin(Config { limit: 5, window: w.clone() }) } { true } } catch { hyper.BadConfig { .. } => false, hyper.store.Unavailable { .. } => true }
+        let ok = try { provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), ShopLive, Shop.App, Plugin(Config { limit: 5, window: w.clone() }) } { true } } catch { hyper.BadConfig { .. } => false, hyper.store.Unavailable { .. } => true }
         assert !ok
     }
 }
 
 test "the description says which operations answer 429" {
-    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), ShopLive, Shop.App, Plugin(Config {}) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), ShopLive, Shop.App, Plugin(Config {}) } {
         for e in hyper.App.spec().endpoints { assert e.failures.any({ f => f.code == "rate_limited" }) == (e.name != "a") }
     }
-    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), ShopLive, Shop.App, Plugin(Config { limit: 1 }) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), ShopLive, Shop.App, Plugin(Config { limit: 1 }) } {
         for e in hyper.App.spec().endpoints { assert e.failures.any({ f => f.status == 429 }) && e.failures.any({ f => f.status == 503 }) }
     }
 }
@@ -120,17 +120,17 @@ fn around_the_end() -> u64 needs { hyper.App, std.sys.Clock.TestControl } {
 }
 
 test "a bucket has no burst at the end of a window, and a window has one" {
-    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), ShopLive, Shop.App, Plugin(Config { limit: 100, window: "10s" }) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), ShopLive, Shop.App, Plugin(Config { limit: 100, window: "10s" }) } {
         // One, then a full bucket of 100, then the 2 that fit after 200 ms.
         assert around_the_end() == 103
     }
-    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), ShopLive, Shop.App, Plugin(Config { limit: 100, window: "10s", algorithm: .Window }) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), ShopLive, Shop.App, Plugin(Config { limit: 100, window: "10s", algorithm: .Window }) } {
         assert around_the_end() == 200
     }
 }
 
 test "a full bucket says when the next request fits" {
-    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), ShopLive, Shop.App, Plugin(Config { limit: 2, window: "10s" }) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), ShopLive, Shop.App, Plugin(Config { limit: 2, window: "10s" }) } {
         assert call(.Get, "/a").header("RateLimit-Reset") == .Some("5") && call(.Get, "/a").header("RateLimit-Reset") == .Some("10")
         let over = call(.Get, "/a")
         assert over.status == 429 && over.header("Retry-After") == .Some("5") && over.header("RateLimit-Reset") == .Some("10")

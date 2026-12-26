@@ -32,10 +32,10 @@ priv fn rule_of(e: hyper.Endpoint) -> Option<Rule> fails { hyper.BadSetting } {
     .Some(Rule { fresh_ms, stale_ms, tags: hyper.internal.words(e.meta_of("cache_tags") ?? "", ","), endpoint: e.clone() })
 }
 
-priv fn compile(config: Config) -> Rules needs { hyper.App } fails { hyper.BadConfig } {
+priv fn compile(config: Config) -> Rules needs { hyper.App, std.sys.Stdio } fails { hyper.BadConfig } {
     let by_route = hyper.settings<Rule>("cache", { e => try rule_of(e) })?
     let refresh_ms = hyper.store.duration_ms(config.refresh) ?? 0
-    if refresh_ms == 0 { fail hyper.BadConfig { plugin: "cache", reason: "`${config.refresh}` in `refresh` is not a time such as `30s`" } }
+    if refresh_ms == 0 { fail hyper.refused("cache", "`${config.refresh}` in `refresh` is not a time such as `30s`") }
     Rules { by_route, refresh_ms }
 }
 
@@ -157,7 +157,7 @@ priv fn make(mut c: hyper.Ctx, rule: Rule, found: Found, now: u64, max_bytes: u6
 /// Keeps the answers of an operation with `@hyper.meta(cache: "60s")`, apart for each caller and URL. `cache_stale: "5m"` also gives an old answer while one request makes a new one, and `cache_tags: "books"` names what [[purge]] drops.
 ///
 /// In `provide` it comes before the auth plugin, which then runs first. When the store is down, every request runs its operation.
-pub layer Plugin(move config: Config): hyper.App needs { hyper.App, hyper.store.Store, std.sys.Clock, std.sys.Random } fails { hyper.BadConfig } {
+pub layer Plugin(move config: Config): hyper.App needs { hyper.App, hyper.store.Store, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { hyper.BadConfig } {
     let rules: Rules = compile(config)?
 
     fn handle(mut c: hyper.Ctx) -> http.Response {

@@ -448,7 +448,7 @@ fn devices_sign_in() needs { hyper.App, std.sys.Clock.TestControl, std.test.Asse
 
 test "a refresh chain ends, and so does the one of an account that is gone" {
     let s = provide { std.sys.Random.Live } { hyper.jose.generate_jwk(.ES256)? }
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), std.Log.Null, NotesLive, Notes.App, People, Clients.Fixed(clients()), Keys.Live([s], ""), Provider(Config { grant_seconds: 1000, refresh_seconds: 600, ..config() }) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), std.Log.Null, NotesLive, Notes.App, People, Clients.Fixed(clients()), Keys.Live([s], ""), Provider(Config { grant_seconds: 1000, refresh_seconds: 600, ..config() }) } {
         start_clock()
         let one = field(exchange("own", sent(ask("own", APP, "notes"), "code")), "refresh_token")
         wait(500)
@@ -542,24 +542,26 @@ fn pairwise_subjects() needs { hyper.App, std.sys.Clock.TestControl, std.test.As
 }
 
 test "discovery names the endpoints, and a wrong configuration does not start" {
-    let s = provide { std.sys.Random.Live } { hyper.jose.generate_jwk(.ES256)? }
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), std.Log.Null, NotesLive, Notes.App, People, Clients.Fixed([]), Keys.Live([s], ""), Provider(Config { issuer: "http://localhost:8080/id" }) } {
-        for path in ["/id/.well-known/openid-configuration", "/.well-known/openid-configuration/id", "/.well-known/oauth-authorization-server/id"] {
-            let r = hyper.call(.Get, path)
-            assert field(r, "issuer") == "http://localhost:8080/id" && field(r, "token_endpoint") == "http://localhost:8080/id/oauth/token"
-            assert field(r, "id_token_signing_alg_values_supported") == "[\"ES256\"]"
+    provide { std.sys.Stdio.Null } {
+        let s = provide { std.sys.Random.Live } { hyper.jose.generate_jwk(.ES256)? }
+        provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), std.Log.Null, NotesLive, Notes.App, People, Clients.Fixed([]), Keys.Live([s], ""), Provider(Config { issuer: "http://localhost:8080/id" }) } {
+            for path in ["/id/.well-known/openid-configuration", "/.well-known/openid-configuration/id", "/.well-known/oauth-authorization-server/id"] {
+                let r = hyper.call(.Get, path)
+                assert field(r, "issuer") == "http://localhost:8080/id" && field(r, "token_endpoint") == "http://localhost:8080/id/oauth/token"
+                assert field(r, "id_token_signing_alg_values_supported") == "[\"ES256\"]"
+            }
+            assert hyper.call(.Get, "/me").status == 401 && hyper.call(.Get, "/nothing").status == 404
         }
-        assert hyper.call(.Get, "/me").status == 401 && hyper.call(.Get, "/nothing").status == 404
+        for bad in ["http://id.example", "https://id.example/", "https://ID.example", "https://id.example?x", "id.example", "https://id.example:443"] {
+            assert (try open_site(Config { issuer: bad.clone() })).is_err()
+        }
+        assert (try open_site(Config { issuer: ISSUER, pairwise_secret: "short" })).is_err()
     }
-    for bad in ["http://id.example", "https://id.example/", "https://ID.example", "https://id.example?x", "id.example", "https://id.example:443"] {
-        assert (try open_site(Config { issuer: bad.clone() })).is_err()
-    }
-    assert (try open_site(Config { issuer: ISSUER, pairwise_secret: "short" })).is_err()
 }
 
 test "no request traps the endpoints" (seed: u64) {
     let s = provide { std.sys.Random.Live } { hyper.jose.generate_jwk(.ES256)? }
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), std.Log.Null, NotesLive, Notes.App, People, Clients.Fixed(clients()), Keys.Live([s], ""), Provider(Config { tries: 1_000_000, ..config() }) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), std.Log.Null, NotesLive, Notes.App, People, Clients.Fixed(clients()), Keys.Live([s], ""), Provider(Config { tries: 1_000_000, ..config() }) } {
         start_clock()
         let t = std.tape.fresh(seed)
         let names = ["client_id", "client_secret", "redirect_uri", "scope", "state", "code", "code_verifier", "code_challenge", "code_challenge_method", "grant_type", "refresh_token", "token", "ticket", "decision", "resource", "max_age", "prompt", "id_token_hint", "user_code", "device_code", "request_uri", "post_logout_redirect_uri", "response_type", "client_assertion", "client_assertion_type", "é"]
@@ -584,7 +586,7 @@ test "the provider follows OAuth 2.1 and OpenID Connect, and refuses the known a
     defer hyper.jose.Signer.wipe(move key)
     let set = hyper.jose.KeySet.new()
     set.add(key.verifier())
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(10_000_000), std.Log.Null, NotesLive, Notes.App, Keys.Live([s, second], ""), OwnTokens(ISSUER, API), hyper.oauth.resource.Guard(hyper.oauth.resource.Config { resource: API, authorization_servers: [ISSUER], scopes: ["notes"] }), People, Clients.Fixed(clients(set.to_json())), Provider(config()) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(10_000_000), std.Log.Null, NotesLive, Notes.App, Keys.Live([s, second], ""), OwnTokens(ISSUER, API), hyper.oauth.resource.Guard(hyper.oauth.resource.Config { resource: API, authorization_servers: [ISSUER], scopes: ["notes"] }), People, Clients.Fixed(clients(set.to_json())), Provider(config()) } {
         prompts_and_hints()
         nobody_agrees_for_others()
         signs_in_and_agrees()?
@@ -605,7 +607,7 @@ test "the provider follows OAuth 2.1 and OpenID Connect, and refuses the known a
 
 test "a flood of sign-ins that nobody finishes ends no grant" {
     let s = provide { std.sys.Random.Live } { hyper.jose.generate_jwk(.EdDSA)? }
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(100_000), std.Log.Null, NotesLive, Notes.App, People, Clients.Fixed(clients()), Keys.Live([s], ""), Provider(config()) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(100_000), std.Log.Null, NotesLive, Notes.App, People, Clients.Fixed(clients()), Keys.Live([s], ""), Provider(config()) } {
         start_clock()
         let first = ask("own", APP, "notes", "", "").header("Location") ?? ""
         let token = field(exchange("own", sent(ask("own", APP, "notes"), "code")), "refresh_token")
@@ -636,7 +638,7 @@ test "guesses at a device code at the same time get no more tries" {
 
 test "a whole /64 of IPv6 is one caller for the limits" {
     let s = provide { std.sys.Random.Live } { hyper.jose.generate_jwk(.EdDSA)? }
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), std.Log.Null, NotesLive, Notes.App, People, Clients.Fixed(clients()), Keys.Live([s], ""), Provider(Config { starts: 3, tries: 3, ..config() }), hyper.TrustedHeader("X-Ip") } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), std.Log.Null, NotesLive, Notes.App, People, Clients.Fixed(clients()), Keys.Live([s], ""), Provider(Config { starts: 3, tries: 3, ..config() }), hyper.TrustedHeader("X-Ip") } {
         start_clock()
         for i in 1..=5 {
             let from = "X-Ip: 2001:db8:0:1::$i\r\n"

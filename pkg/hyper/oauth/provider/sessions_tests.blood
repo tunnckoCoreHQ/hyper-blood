@@ -36,7 +36,7 @@ fn say(mut v: hyper.testing.Visitor, path: str, ticket: str, origin: str = "http
 test "an app with sessions writes the sign-in page and the claims, and the provider reads the rest" {
     let key = provide { std.sys.Random.Live } { hyper.jose.generate_jwk(.ES256)? }
     let web = hyper.oauth.provider.Client { id: "web", name: "Web", redirect_uris: ["https://app.example/cb"], sign_out_uris: ["https://app.example/"] }
-    provide {
+    provide { std.sys.Stdio.Null,
         std.sys.Clock.Test, std.sys.Random.Live, std.Log.Null, hyper.store.Memory(1_000_000), DoorLive, Door.App, People, hyper.oauth.provider.Clients.Fixed([web]),
         hyper.oauth.provider.Keys.Live([key], ""), hyper.oauth.provider.Provider(hyper.oauth.provider.Config { issuer: "https://id.example" }), hyper.session.Sessions(hyper.session.Config {}),
     } {

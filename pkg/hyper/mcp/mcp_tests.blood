@@ -424,7 +424,7 @@ test "the OAuth guard around the server leads a client to the sign-in" {
     let resource = "https://api.example.com/mcp"
     let url = hyper.oauth.resource_url(resource)
     let config = hyper.oauth.resource.Config { resource: resource.clone(), authorization_servers: ["https://id.example"] }
-    provide {
+    provide { std.sys.Stdio.Null,
         std.sys.Clock.Live, OrdersLive, Orders.App, Mcp(Options { resource_metadata: url.clone() }),
         hyper.jose.Keys.Fixed(hyper.jose.KeySet.new()), hyper.oauth.resource.Tokens.Jwt("https://id.example", resource, false), hyper.oauth.resource.Guard(config),
     } {

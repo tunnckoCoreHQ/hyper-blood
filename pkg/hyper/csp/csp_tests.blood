@@ -10,10 +10,10 @@ priv layer PageLive: Page { fn index(mut c: hyper.Ctx) -> str { nonce(c) } }
 priv const CSP: str = "Content-Security-Policy"
 
 priv fn text(r: http.Response) -> str { std.bytes.to_str(r.body.as_bytes()) ?? "" }
-priv fn refused(c: Config) -> bool { (try compile(c)).is_err() }
+priv fn refused(c: Config) -> bool needs { std.sys.Stdio } { (try compile(c)).is_err() }
 
 test "the default closes everything, also on a 404" {
-    provide { std.sys.Random.Live, PageLive, Page.App, Plugin(Config {}) } {
+    provide { std.sys.Stdio.Null, std.sys.Random.Live, PageLive, Page.App, Plugin(Config {}) } {
         for path in ["/", "/missing"] {
             let v = hyper.call(.Get, path).header(CSP) ?? ""
             assert v == "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; upgrade-insecure-requests"
@@ -23,7 +23,7 @@ test "the default closes everything, also on a 404" {
 }
 
 test "each request has its own nonce, and the header carries it" {
-    provide { std.sys.Random.Live, PageLive, Page.App, Plugin(Config { nonce: true, directives: [("script-src", "'self'"), ("style-src", "'none'")] }) } {
+    provide { std.sys.Stdio.Null, std.sys.Random.Live, PageLive, Page.App, Plugin(Config { nonce: true, directives: [("script-src", "'self'"), ("style-src", "'none'")] }) } {
         let seen: Set<str> = Set.new()
         for _ in 0..10 {
             let r = hyper.call(.Get, "/")
@@ -40,7 +40,7 @@ test "a directive replaces its default only, and the siblings are set" {
         directives: [("default-src", "'self'")], report_only: true, report_uri: "https://r.example/csp",
         referrer_policy: "no-referrer", permissions_policy: "camera=()", opener_policy: "same-origin", embedder_policy: "require-corp", resource_policy: "same-origin",
     }
-    provide { std.sys.Random.Live, PageLive, Page.App, Plugin(c) } {
+    provide { std.sys.Stdio.Null, std.sys.Random.Live, PageLive, Page.App, Plugin(c) } {
         let r = hyper.call(.Get, "/missing")
         assert r.header(CSP) is .None
         let v = r.header("Content-Security-Policy-Report-Only") ?? ""
@@ -53,9 +53,11 @@ test "a directive replaces its default only, and the siblings are set" {
 }
 
 test "a value cannot add a directive or a header" {
-    assert refused(Config { directives: [("script-src", "'self'; default-src *")] })
-    assert refused(Config { directives: [("script-src", "'self'\nX-Injected: 1")] })
-    assert refused(Config { directives: [("script-src *; x", "'self'")] })
-    assert refused(Config { report_uri: "https://a.example/r\r\nX-Injected: 1" })
-    assert refused(Config { referrer_policy: "no-referrer\r\nX-Injected: 1" })
+    provide { std.sys.Stdio.Null } {
+        assert refused(Config { directives: [("script-src", "'self'; default-src *")] })
+        assert refused(Config { directives: [("script-src", "'self'\nX-Injected: 1")] })
+        assert refused(Config { directives: [("script-src *; x", "'self'")] })
+        assert refused(Config { report_uri: "https://a.example/r\r\nX-Injected: 1" })
+        assert refused(Config { referrer_policy: "no-referrer\r\nX-Injected: 1" })
+    }
 }

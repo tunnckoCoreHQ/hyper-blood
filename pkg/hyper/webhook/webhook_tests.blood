@@ -102,7 +102,7 @@ fn sources() -> Vec<Source> {
 fn at_now() needs { std.sys.Clock.TestControl } { std.sys.Clock.Test.advance(std.time.seconds(NOW.to_i64())) }
 
 test "an operation with a source is closed to a request without its signature" {
-    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), HooksLive, Hooks.App, Webhooks(sources()) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), HooksLive, Hooks.App, Webhooks(sources()) } {
         at_now()
         let heads = lines(sign(sources()[0], "", NOW, "{}"))
         let none = hyper.call(.Post, "/hooks/github", "", "{}")
@@ -119,7 +119,7 @@ test "an operation with a source is closed to a request without its signature" {
 }
 
 test "a delivery runs once, and again only after it failed" {
-    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), HooksLive, Hooks.App, Webhooks(sources()) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), HooksLive, Hooks.App, Webhooks(sources()) } {
         at_now()
         let s = sources()[1]
         let json = "Content-Type: application/json\r\n"
@@ -146,7 +146,7 @@ layer StoreDies: Hooks needs { Hooks, hyper.store.Store } {
 }
 
 test "a delivery that went well gets 200 also when the store died, and does not run again" {
-    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), hyper.testing.StoreSwitch, HooksLive, StoreDies, Hooks.App, Webhooks(sources()) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), hyper.testing.StoreSwitch, HooksLive, StoreDies, Hooks.App, Webhooks(sources()) } {
         at_now()
         let one = "Content-Type: application/json\r\n".concat(lines(sign(sources()[1], "msg_1", NOW, "{\"id\":1}")))
         assert text(hyper.call(.Post, "/hooks/standard", one, "{\"id\":1}")) == "1 msg_1 $NOW"
@@ -156,23 +156,25 @@ test "a delivery that went well gets 200 also when the store died, and does not 
     }
 }
 
-fn starts(list: Vec<Source>) -> bool needs { hyper.App } { (try bind(list)).is_ok() }
+fn starts(list: Vec<Source>) -> bool needs { hyper.App, std.sys.Stdio } { (try bind(list)).is_ok() }
 
 test "an app with a weak secret or an unknown source does not start" {
-    provide { HooksLive, Hooks.App } {
-        assert starts(sources())
-        assert !starts([sources()[0].clone()])
-        for bad in ["", "short", "whsec_", "whsec_c2hvcnQ=", "whsec_!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"] {
-            assert !starts([sources()[0].clone(), Source { name: "standard", scheme: .Standard, secrets: [bad.clone()] }])
+    provide { std.sys.Stdio.Null } {
+        provide { HooksLive, Hooks.App } {
+            assert starts(sources())
+            assert !starts([sources()[0].clone()])
+            for bad in ["", "short", "whsec_", "whsec_c2hvcnQ=", "whsec_!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"] {
+                assert !starts([sources()[0].clone(), Source { name: "standard", scheme: .Standard, secrets: [bad.clone()] }])
+            }
+            assert !starts([sources()[1].clone(), Source { name: "github", scheme: .GitHub, secrets: [] }])
+            assert !starts([sources()[1].clone(), Source { name: "github", scheme: .GitHub, secrets: [SECRET.clone(), ""] }])
         }
-        assert !starts([sources()[1].clone(), Source { name: "github", scheme: .GitHub, secrets: [] }])
-        assert !starts([sources()[1].clone(), Source { name: "github", scheme: .GitHub, secrets: [SECRET.clone(), ""] }])
+        let started = try { provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), HooksLive, Hooks.App, Webhooks([]) } { true } } catch {
+            hyper.BadConfig { .. } => false,
+            hyper.store.Unavailable { .. } => true,
+        }
+        assert !started
     }
-    let started = try { provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1_000_000), HooksLive, Hooks.App, Webhooks([]) } { true } } catch {
-        hyper.BadConfig { .. } => false,
-        hyper.store.Unavailable { .. } => true,
-    }
-    assert !started
 }
 
 test "fuzz: no header can trap the server or pass" (seed: u64) {

@@ -18,12 +18,12 @@ layer Work: Jobs needs { Runs, std.sys.Clock } {
 
 const S: i64 = 1_000_000_000
 
-fn one(schedule: str) -> Plan needs { std.sys.Fs } fails { hyper.BadConfig } { plans([Job { name: "j", schedule: schedule.clone() }])?[0].clone() }
+fn one(schedule: str) -> Plan needs { std.sys.Fs, std.sys.Stdio } fails { hyper.BadConfig } { plans([Job { name: "j", schedule: schedule.clone() }])?[0].clone() }
 
 fn at(text: str) -> i64 { match (try std.time.parse_rfc3339(text)).ok() { .Some(t) => t.ns, .None => -1 } }
 
 test "the next tick of each kind of schedule" {
-    provide { std.sys.Fs.Empty } {
+    provide { std.sys.Stdio.Null, std.sys.Fs.Empty } {
         assert one("*/15 * * * *")?.next(at("2026-01-01T00:07:30Z")) == .Some(at("2026-01-01T00:15:00Z"))
         assert one("0 9 * * MON-FRI")?.next(at("2026-01-02T09:00:00Z")) == .Some(at("2026-01-05T09:00:00Z"))
         assert one("@daily")?.next(at("2026-01-01T00:00:00Z")) == .Some(at("2026-01-02T00:00:00Z"))
@@ -33,7 +33,7 @@ test "the next tick of each kind of schedule" {
 }
 
 test "a wrong job stops the start" {
-    provide { std.sys.Fs.Empty } {
+    provide { std.sys.Stdio.Null, std.sys.Fs.Empty } {
         for s in ["", "* * *", "61 * * * *", "@every", "@every 0s", "@every soon", "0 0 30 2 *"] { assert (try one(s)).is_err() }
         assert (try plans([Job { name: "a", schedule: "@daily" }, Job { name: "a", schedule: "@daily" }])).is_err()
         assert (try plans([Job { name: "", schedule: "@daily" }])).is_err() && (try plans([Job { name: "a", schedule: "@daily", max_run: "x" }])).is_err()
@@ -42,7 +42,7 @@ test "a wrong job stops the start" {
 }
 
 test "a tick runs once, a run never overlaps, and a failure frees the job" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Fs.Empty, std.Log.Null, hyper.store.Memory(100000), RunsLive, Work } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, std.sys.Fs.Empty, std.Log.Null, hyper.store.Memory(100000), RunsLive, Work } {
         let p = one("@daily")?
         assert tick(p, 1) is .Ran && tick(p, 1) is .Elsewhere
         assert tick(p, 2) is .Ran
@@ -59,7 +59,7 @@ test "a tick runs once, a run never overlaps, and a failure frees the job" {
 }
 
 test "without the store no job runs" {
-    provide { std.sys.Random.Live, std.sys.Fs.Empty, std.Log.Null, std.sys.Clock.Live, hyper.store.Memory(100000), hyper.testing.StoreSwitch, RunsLive, Work } {
+    provide { std.sys.Stdio.Null, std.sys.Random.Live, std.sys.Fs.Empty, std.Log.Null, std.sys.Clock.Live, hyper.store.Memory(100000), hyper.testing.StoreSwitch, RunsLive, Work } {
         hyper.testing.store_down()?
         assert tick(one("@daily")?, 1) is .NoStore && trigger(one("@daily")?) is .NoStore && Runs.seen().is_empty()
     }
@@ -82,7 +82,7 @@ fn new_york() -> Vec<u8> {
 }
 
 test "a time zone follows its clock, also on the days when the clock changes" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.Stdio.Null, std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/z/America")?
         std.sys.Fs.write("/z/America/New_York", new_york())?
         let made = plans([

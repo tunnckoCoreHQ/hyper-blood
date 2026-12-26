@@ -65,7 +65,7 @@ test "the client signs in at the provider, refreshes, and signs out, however it 
     for (auth, pushed) in [(hyper.oauth.AuthMethod.SecretBasic, false), (.SecretPost, true), (.PrivateKeyJwt, true), (.None, false)] {
         let there = hyper.oauth.provider.Config { issuer: ISS.clone(), resources: ["https://app.example"], require_pushed: pushed }
         let api = hyper.oauth.resource.Config { resource: "https://app.example", authorization_servers: [ISS.clone()] }
-        provide {
+        provide { std.sys.Stdio.Null,
             std.sys.Clock.Test, std.sys.Random.Live, std.Log.Null, hyper.store.Memory(4_000_000), http.Client.Stub(.empty()),
             SiteLive, Site.App, People, hyper.oauth.provider.Clients.Fixed([registered(auth, set.to_json())]), hyper.oauth.provider.Keys.Live([key.clone()], ""), hyper.oauth.provider.Provider(there), ToProvider,
         } { provide {

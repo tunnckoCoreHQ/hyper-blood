@@ -95,25 +95,22 @@ priv fn serve_on(text: str, children: str) -> u8 needs { hyper.App, std.sys.Cloc
     }
     if !hyper.internal.sp_inside() { std.sys.Stdio.eprintln("http://127.0.0.1:$port") }
     let options = hyper.Serve { port: port.to_u16(), workers: 0 }
-    try {
-        let mine: Option<hyper.Serve> = if processes == 0 { .Some(options) } else { hyper.supervise(options, processes)? }
-        if mine is .Some(o) { hyper.internal.serve_alone(o)? }
-        EXIT_OK
-    } catch {
-        // A setting that is missing, such as the address of the caller, is `.Invalid` with the reason.
-        std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln(if kind is .Invalid && !path.is_empty() { "error: $path" } else { "error: port $port could not be opened" }); EXIT_FAILED },
-        conflict => { std.sys.Stdio.eprintln("error: two operations clash: $conflict"); EXIT_FAILED },
-    }
+    // The server writes the reason when it fails.
+    let served: Option<()> = try serve_in(move options, processes)
+    if served is .Some(_) { EXIT_OK } else { EXIT_FAILED }
+}
+
+priv fn serve_in(move options: hyper.Serve, processes: u64) needs { hyper.App, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError, http.RouteConflict } {
+    let mine: Option<hyper.Serve> = if processes == 0 { .Some(options) } else { hyper.supervise(options, processes)? }
+    if mine is .Some(o) { hyper.internal.serve_alone(o)? }
 }
 
 /// Standard output belongs to the protocol here, so every other word goes to the error stream.
 priv fn serve_tools(given: Vec<str>, token: str, dev: bool) -> u8 needs { hyper.App, std.sys.Stdio } {
     let headers = given.clone()
     if !token.is_empty() { headers.push("Authorization: Bearer $token") }
-    try { hyper.mcp.serve_stdio(hyper.mcp.StdioOptions { headers: std.text.join(headers, "\n"), dev })?; EXIT_OK } catch {
-        std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln(if kind is .Invalid && !path.is_empty() { "error: $path" } else { "error: the standard input or output broke" }); EXIT_FAILED },
-        conflict => { std.sys.Stdio.eprintln("error: two operations clash: $conflict"); EXIT_FAILED },
-    }
+    let served: Option<()> = try hyper.mcp.serve_stdio(hyper.mcp.StdioOptions { headers: std.text.join(headers, "\n"), dev })
+    if served is .Some(_) { EXIT_OK } else { EXIT_FAILED }
 }
 
 priv fn list_routes(s: hyper.Spec, json: bool) -> u8 needs { std.sys.Stdio } {

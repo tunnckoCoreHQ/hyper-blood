@@ -23,7 +23,7 @@ priv fn fill() needs { std.sys.Fs } fails { std.sys.IoError } {
 test "files, folders and routes" {
     provide { std.sys.MemFs } {
         fill()?
-        provide { SiteLive, Site.App, Plugin(Config { root: "/site" }) } {
+        provide { std.sys.Stdio.Null, SiteLive, Site.App, Plugin(Config { root: "/site" }) } {
             let r = hyper.call(.Get, "/app.js")
             assert r.status == 200 && text(r) == "0123456789" && r.content_type.starts_with("text/javascript")
             assert r.header("X-Content-Type-Options") == .Some("nosniff") && r.header("Accept-Ranges") == .Some("bytes") && r.header("ETag").is_some()
@@ -40,7 +40,7 @@ test "files, folders and routes" {
 test "no path leaves the folder or reaches a hidden file" {
     provide { std.sys.MemFs } {
         fill()?
-        provide { SiteLive, Site.App, Plugin(Config { root: "/site", fallback: "index.html" }) } {
+        provide { std.sys.Stdio.Null, SiteLive, Site.App, Plugin(Config { root: "/site", fallback: "index.html" }) } {
             for path in [
                 "/../secret.txt", "/..%2fsecret.txt", "/%2e%2e/secret.txt", "/docs/../../secret.txt", "/%2e%2e%2f%2e%2e%2fsecret.txt",
                 "/..%5csecret.txt", "/.env", "/%2eenv", "/.git/config", "/docs/../.env", "/out.txt", "/env.txt", "//secret.txt",
@@ -56,7 +56,7 @@ test "no path leaves the folder or reaches a hidden file" {
 test "conditional requests and ranges" {
     provide { std.sys.MemFs } {
         fill()?
-        provide { SiteLive, Site.App, Plugin(Config { root: "/site" }) } {
+        provide { std.sys.Stdio.Null, SiteLive, Site.App, Plugin(Config { root: "/site" }) } {
             let first = hyper.call(.Get, "/app.js")
             let (tag, date) = (first.header("ETag") ?? "", first.header("Last-Modified") ?? "")
             let again = hyper.call(.Get, "/app.js", "If-None-Match: $tag\r\n")
@@ -78,7 +78,7 @@ test "conditional requests and ranges" {
 test "a prefix, a fallback and a limit" {
     provide { std.sys.MemFs } {
         fill()?
-        provide { SiteLive, Site.App, Plugin(Config { root: "/site/", prefix: "/web/", fallback: "index.html", max_bytes: 5, cache_control: "max-age=9" }) } {
+        provide { std.sys.Stdio.Null, SiteLive, Site.App, Plugin(Config { root: "/site/", prefix: "/web/", fallback: "index.html", max_bytes: 5, cache_control: "max-age=9" }) } {
             assert text(hyper.call(.Get, "/web")) == "home" && text(hyper.call(.Get, "/web/some/page")) == "home"
             assert hyper.call(.Get, "/web/none.js").status == 404 && hyper.call(.Get, "/website").status == 404 && hyper.call(.Get, "/app.js").status == 404
             assert hyper.call(.Get, "/web").header("Cache-Control") == .Some("max-age=9")
@@ -93,7 +93,7 @@ test "the compressed file beside a file" {
         std.sys.write_text("/site/app.js.gz", "gz")?
         std.sys.write_text("/site/app.js.zst", "zst")?
         std.sys.write_text("/site/app.js.br", "larger than the file")?
-        provide { SiteLive, Site.App, Plugin(Config { root: "/site", precompressed: true }) } {
+        provide { std.sys.Stdio.Null, SiteLive, Site.App, Plugin(Config { root: "/site", precompressed: true }) } {
             let r = hyper.call(.Get, "/app.js", "Accept-Encoding: gzip, br, zstd\r\n")
             assert text(r) == "gz" && r.header("Content-Encoding") == .Some("gzip") && r.header("Vary") == .Some("Accept-Encoding")
             assert r.content_type.starts_with("text/javascript")
@@ -105,7 +105,7 @@ test "the compressed file beside a file" {
 }
 
 test "a folder that is not there is refused at boot" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.Stdio.Null, std.sys.MemFs } {
         fill()?
         for root in ["", "/none", "/secret.txt", "/"] { assert (try mount(Config { root: root.clone() })).is_err() }
         assert (try mount(Config { root: "/site", prefix: "web" })).is_err()

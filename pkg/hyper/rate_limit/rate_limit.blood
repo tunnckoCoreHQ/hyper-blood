@@ -44,10 +44,10 @@ priv fn rule_of(e: hyper.Endpoint) -> Option<Rule> fails { hyper.BadSetting } {
 }
 
 /// The rules of each operation by its route, and those of the whole app under `http.NO_ROUTE`.
-priv fn compile(config: Config) -> Map<u32, Rule> needs { hyper.App } fails { hyper.BadConfig } {
+priv fn compile(config: Config) -> Map<u32, Rule> needs { hyper.App, std.sys.Stdio } fails { hyper.BadConfig } {
     let out = hyper.settings<Rule>("rate_limit", { e => try rule_of(e) })?
     if config.limit > 0 {
-        let (limit, window_ms) = parse("${config.limit}/${config.window}") ?? fail hyper.BadConfig { plugin: "rate_limit", reason: "the window `${config.window}` is not a time such as `1m`" }
+        let (limit, window_ms) = parse("${config.limit}/${config.window}") ?? fail hyper.refused("rate_limit", "`${config.window}` in `window` is not a time such as `1m`")
         out.insert(http.NO_ROUTE, Rule { limit, window_ms, name: "app" })
     }
     out
@@ -94,7 +94,7 @@ priv fn note(mut c: hyper.Ctx, t: Taken) {
 /// Answers `429` with `Retry-After` when a caller sends too much. `@hyper.meta(rate_limit: "10/1m")` gives an operation a limit of its own, beside the one of the app. With `rate_by: "address"`, that limit counts the address also for a known caller: a sign-in needs it, because one person can have many accounts.
 ///
 /// In `provide` it comes before the auth plugin, which then runs first, so that a known caller is counted by its subject.
-pub layer Plugin(move config: Config): hyper.App needs { hyper.App, hyper.store.Store } fails { hyper.BadConfig } {
+pub layer Plugin(move config: Config): hyper.App needs { hyper.App, hyper.store.Store, std.sys.Stdio } fails { hyper.BadConfig } {
     let rules: Map<u32, Rule> = compile(config)?
 
     fn spec() -> hyper.Spec {

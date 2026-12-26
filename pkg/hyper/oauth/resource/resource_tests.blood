@@ -40,7 +40,7 @@ test "a JWT names the caller, and everything that is not an access token for thi
         let keys = hyper.jose.KeySet.new()
         keys.add(s.verifier())
         let good = hyper.jose.sign(s, claims(), "at+jwt")?
-        provide { FilesLive, Files.App, hyper.jose.Keys.Fixed(keys), Tokens.Jwt(ISS, API, false), Guard(config()) } {
+        provide { std.sys.Stdio.Null, FilesLive, Files.App, hyper.jose.Keys.Fixed(keys), Tokens.Jwt(ISS, API, false), Guard(config()) } {
             assert text(get("/me", good)) == "ada" && text(get("/files", good)) == "files" && text(get("/open")) == "open"
 
             assert get("/me", hyper.jose.sign(s, claims(), "JWT")?).status == 401
@@ -62,7 +62,7 @@ test "a JWT names the caller, and everything that is not an access token for thi
 }
 
 test "a client without a token learns where to sign in" {
-    provide { std.sys.Clock.Live, FilesLive, Files.App, hyper.jose.Keys.Fixed(hyper.jose.KeySet.new()), Tokens.Jwt(ISS, API, false), Guard(config()) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Live, FilesLive, Files.App, hyper.jose.Keys.Fixed(hyper.jose.KeySet.new()), Tokens.Jwt(ISS, API, false), Guard(config()) } {
         let r = get("/me")
         assert r.status == 401
         assert challenge_of(r) == "Bearer resource_metadata=\"https://api.example/.well-known/oauth-protected-resource/v1\""
@@ -82,7 +82,7 @@ priv fn asking(any_audience: bool = false) -> Introspection {
 }
 
 test "the provider says whether a token is good" {
-    provide { std.sys.Clock.Live, http.Client.Stub(.empty()), FilesLive, Files.App, Tokens.Introspect(asking()), Guard(config()) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Live, http.Client.Stub(.empty()), FilesLive, Files.App, Tokens.Introspect(asking()), Guard(config()) } {
         let active = claims("{", "{\"active\":true,")
         let cases: Vec<(str, u16)> = [
             (active.clone(), 200), ("{\"active\":false}", 401), ("{\"active\":\"true\"}", 401), ("{}", 401), (claims(), 401),
@@ -108,16 +108,18 @@ test "the provider says whether a token is good" {
 }
 
 test "a bad configuration does not start" {
-    for bad in [
-        Config { resource: "http://api.example", authorization_servers: [ISS.clone()] }, Config { resource: API.clone(), authorization_servers: [] },
-        Config { resource: API.clone(), authorization_servers: ["http://id.example"] },
-    ] { assert (try prepared(bad)) is .Err(_) }
-    assert (try introspection_ok(Introspection { endpoint: "http://id.example/i", ..asking() })) is .Err(_)
-    assert (try introspection_ok(Introspection { client_secret: "", ..asking() })) is .Err(_)
+    provide { std.sys.Stdio.Null } {
+        for bad in [
+            Config { resource: "http://api.example", authorization_servers: [ISS.clone()] }, Config { resource: API.clone(), authorization_servers: [] },
+            Config { resource: API.clone(), authorization_servers: ["http://id.example"] },
+        ] { assert (try prepared(bad)) is .Err(_) }
+        assert (try introspection_ok(Introspection { endpoint: "http://id.example/i", ..asking() })) is .Err(_)
+        assert (try introspection_ok(Introspection { client_secret: "", ..asking() })) is .Err(_)
+    }
 }
 
 test "a token of a key opens the API only with the proof of that key" {
-    provide { std.sys.Random.Live, std.sys.Clock.Live, hyper.store.Memory(100_000) } {
+    provide { std.sys.Stdio.Null, std.sys.Random.Live, std.sys.Clock.Live, hyper.store.Memory(100_000) } {
         let (s, k, thief) = (key()?, key()?, key()?)
         defer hyper.jose.Signer.wipe(move s)
         defer hyper.jose.Signer.wipe(move k)
@@ -147,7 +149,7 @@ test "a token of a key opens the API only with the proof of that key" {
 }
 
 test "the proofs of a stranger push no used proof out of the store" {
-    provide { std.sys.Random.Live, std.sys.Clock.Live, hyper.store.Memory(30_000) } {
+    provide { std.sys.Stdio.Null, std.sys.Random.Live, std.sys.Clock.Live, hyper.store.Memory(30_000) } {
         let (s, k, stranger) = (key()?, key()?, key()?)
         defer hyper.jose.Signer.wipe(move s)
         defer hyper.jose.Signer.wipe(move k)

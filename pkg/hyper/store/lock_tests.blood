@@ -11,7 +11,7 @@ fn state(key: str) -> str needs { Store, std.sys.Random } {
 }
 
 test "one run has the lock, and what it leaves is there for the others" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, Memory(1_000_000) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, Memory(1_000_000) } {
         let held = lock("a", 1000, "note 1 2")?
         let others = state("a")
         held.finish(" lock 3 é", 5000)
@@ -22,7 +22,7 @@ test "one run has the lock, and what it leaves is there for the others" {
 }
 
 test "a lock that is given back is free at once, and one that is left ends with its time" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, Memory(1_000_000) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, Memory(1_000_000) } {
         lock("a", 1000)?.release()
         assert state("a") == "mine" && state("a") == "busy later"
         std.sys.Clock.TestControl.advance(std.time.millis(1001))
@@ -31,7 +31,7 @@ test "a lock that is given back is free at once, and one that is left ends with 
 }
 
 test "a run that took too long touches no lock of a later run" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, Memory(1_000_000) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, Memory(1_000_000) } {
         for finish in [true, false] {
             let slow = lock("a$finish", 1000)?
             std.sys.Clock.TestControl.advance(std.time.millis(1001))
@@ -43,7 +43,7 @@ test "a run that took too long touches no lock of a later run" {
 }
 
 test "the result of a run that took too long counts when nobody came since" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, Memory(1_000_000) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, Memory(1_000_000) } {
         let slow = lock("a", 1000)?
         std.sys.Clock.TestControl.advance(std.time.millis(1001))
         slow.finish("late", 5000)
@@ -52,7 +52,7 @@ test "the result of a run that took too long counts when nobody came since" {
 }
 
 test "without the store nobody gets the lock, and a run that ends then leaves it as it is" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, Memory(1_000_000), hyper.testing.StoreSwitch } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, Memory(1_000_000), hyper.testing.StoreSwitch } {
         for finish in [true, false] {
             let held = lock("a$finish", 1000)?
             let _ = try hyper.testing.store_down()

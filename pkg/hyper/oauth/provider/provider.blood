@@ -59,35 +59,33 @@ struct Site {
 fn Site.path(s: Site, name: str) -> str { "${s.base}${s.config.prefix}/$name" }
 fn Site.url(s: Site, name: str) -> str { "${s.origin}${s.path(name)}" }
 
-priv fn bad_config(reason: str) fails { hyper.BadConfig } {
-    fail hyper.BadConfig { plugin: "oauth.provider", reason: reason.clone() }
-}
+priv fn bad_config(reason: str) -> hyper.BadConfig needs { std.sys.Stdio } { hyper.refused("oauth.provider", reason) }
 
-priv fn open_site(config: Config) -> Site fails { hyper.BadConfig } {
+priv fn open_site(config: Config) -> Site needs { std.sys.Stdio } fails { hyper.BadConfig } {
     let u = try { std.url.parse(config.issuer)? } catch {
-        std.Malformed { .. } => fail hyper.BadConfig { plugin: "oauth.provider", reason: "`issuer` is not a URL" },
+        std.Malformed { .. } => fail bad_config("`issuer` is not a URL"),
     }
-    if !(u.scheme == "https" || (u.scheme == "http" && hyper.oauth.is_loopback(u.host))) { bad_config("`issuer` needs https")? }
+    if !(u.scheme == "https" || (u.scheme == "http" && hyper.oauth.is_loopback(u.host))) { fail bad_config("`issuer` needs https") }
     let origin = u.origin()
     let base: str = if u.path == "/" { "" } else { u.path.clone() }
     if config.issuer != "$origin$base" || base.ends_with("/") {
-        bad_config("`issuer` must be written as `$origin$base`, without a last `/`, a query or a fragment")?
+        fail bad_config("`issuer` must be written as `$origin$base`, without a last `/`, a query or a fragment")
     }
     if !config.prefix.is_empty() && (!config.prefix.starts_with("/") || config.prefix.ends_with("/")) {
-        bad_config("`prefix` starts with `/` and does not end with it")?
+        fail bad_config("`${config.prefix}` in `prefix` does not start with `/`, or ends with it")
     }
 
     for s in config.scopes {
-        if !is_scope(s) { bad_config("`$s` is not a scope")? }
+        if !is_scope(s) { fail bad_config("`$s` in `scopes` is not a scope") }
     }
     for r in config.resources {
-        if !is_resource(r) { bad_config("the resource `$r` is not an absolute URL without a fragment")? }
+        if !is_resource(r) { fail bad_config("${hyper.shown(r)} in `resources` is not an absolute URL without a fragment") }
     }
     if !config.pairwise_secret.is_empty() && config.pairwise_secret.len() < 32 {
-        bad_config("`pairwise_secret` needs 32 bytes or more")?
+        fail bad_config("`pairwise_secret` needs 32 bytes or more")
     }
     if config.access_seconds == 0 || config.id_seconds == 0 || config.refresh_seconds == 0 || config.grant_seconds == 0 {
-        bad_config("a lifetime is 0")?
+        fail bad_config("`access_seconds`, `id_seconds`, `refresh_seconds` or `grant_seconds` is 0, and each takes 1 or more")
     }
     Site { config: copy_config(config), origin, base }
 }
@@ -157,7 +155,7 @@ priv fn own_paths(s: Site) -> hyper.OwnPaths {
 }
 
 /// The endpoints beside the ones of the app.
-pub layer Provider(move config: Config): hyper.App needs { hyper.App, Parts } fails { hyper.BadConfig } {
+pub layer Provider(move config: Config): hyper.App needs { hyper.App, Parts, std.sys.Stdio } fails { hyper.BadConfig } {
     let site: Site = open_site(config)?
     let paths: hyper.OwnPaths = own_paths(site)
 

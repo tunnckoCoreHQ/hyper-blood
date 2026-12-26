@@ -80,7 +80,7 @@ priv fn me(session: str) -> http.Response needs { hyper.App } { hyper.call(.Get,
 priv fn new_key() -> hyper.jose.Signer needs { std.sys.Random } fails { hyper.jose.Error, std.os.Errno } { hyper.jose.Signer.from_jwk(hyper.jose.generate_jwk(.ES256)?)? }
 
 test "a person signs in once, and the request to the provider proves the browser and the app" {
-    provide { World, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct, Login(idp()), hyper.session.Sessions(.{}) } {
+    provide { std.sys.Stdio.Null, World, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct, Login(idp()), hyper.session.Sessions(.{}) } {
         let s = new_key()?
         defer hyper.jose.Signer.wipe(move s)
         assert me("a=b").status == 401
@@ -109,7 +109,7 @@ test "a person signs in once, and the request to the provider proves the browser
 }
 
 test "a state works for its own browser, and no code is sent for a wrong answer" {
-    provide { World, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct, Login(idp()), hyper.session.Sessions(.{}) } {
+    provide { std.sys.Stdio.Null, World, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct, Login(idp()), hyper.session.Sessions(.{}) } {
         let f = start()?
         let other = start()?
         for bad in [
@@ -129,7 +129,7 @@ test "a state works for its own browser, and no code is sent for a wrong answer"
 
 test "an ID token that is wrong in one thing signs nobody in" {
     let config = Client { max_age: .Some(300), ..idp() }
-    provide { World, http.Client.Stub(.empty()), hyper.store.Memory(4_000_000), SiteLive, Site.App, Accounts.Direct, Login(config.clone()), hyper.session.Sessions(.{}) } {
+    provide { std.sys.Stdio.Null, World, http.Client.Stub(.empty()), hyper.store.Memory(4_000_000), SiteLive, Site.App, Accounts.Direct, Login(config.clone()), hyper.session.Sessions(.{}) } {
         let (s, stranger) = (new_key()?, new_key()?)
         defer hyper.jose.Signer.wipe(move s)
         defer hyper.jose.Signer.wipe(move stranger)
@@ -171,7 +171,7 @@ test "an ID token that is wrong in one thing signs nobody in" {
 }
 
 test "a place to return to is never another site" {
-    provide { World, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct, Login(idp()), hyper.session.Sessions(.{}) } {
+    provide { std.sys.Stdio.Null, World, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct, Login(idp()), hyper.session.Sessions(.{}) } {
         let s = new_key()?
         defer hyper.jose.Signer.wipe(move s)
         for bad in ["https%3A%2F%2Fevil.example", "%2F%2Fevil.example", "%2F%5Cevil.example", "%2F%09%2Fevil.example", "javascript%3Aalert(1)"] {
@@ -184,7 +184,7 @@ test "a place to return to is never another site" {
 
 test "the access token is refreshed once, and a refused refresh takes it away" {
     let config = Client { keep_tokens: true, ..idp() }
-    provide { World, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct, Login(config.clone()), hyper.session.Sessions(.{}) } {
+    provide { std.sys.Stdio.Null, World, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct, Login(config.clone()), hyper.session.Sessions(.{}) } {
         let s = new_key()?
         defer hyper.jose.Signer.wipe(move s)
         let f = start()?
@@ -215,7 +215,7 @@ test "the access token is refreshed once, and a refused refresh takes it away" {
 
 test "a sign-out ends the session here and at the provider" {
     let config = Client { keep_tokens: true, post_logout_redirect_uri: "https://app.example/bye", ..idp() }
-    provide { World, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct, Login(config.clone()), hyper.session.Sessions(.{}) } {
+    provide { std.sys.Stdio.Null, World, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct, Login(config.clone()), hyper.session.Sessions(.{}) } {
         let s = new_key()?
         defer hyper.jose.Signer.wipe(move s)
         let f = start()?
@@ -243,7 +243,7 @@ priv fn logout_token(s: hyper.jose.Signer, jti: str, from: str = "", to: str = "
 
 test "the provider ends a session with a logout token, and with nothing else" {
     let config = Client { backchannel_logout: true, ..idp() }
-    provide { World, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct, Login(config.clone()), hyper.session.Sessions(.{}) } {
+    provide { std.sys.Stdio.Null, World, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct, Login(config.clone()), hyper.session.Sessions(.{}) } {
         let s = new_key()?
         defer hyper.jose.Signer.wipe(move s)
         let f = start()?
@@ -267,7 +267,7 @@ test "the provider ends a session with a logout token, and with nothing else" {
 }
 
 test "a logout token works again when the store failed the first time" {
-    provide { World, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), hyper.testing.StoreSwitch, SiteLive, Site.App, Accounts.Direct, Login(Client { backchannel_logout: true, ..idp() }), hyper.session.Sessions(.{}) } {
+    provide { std.sys.Stdio.Null, World, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), hyper.testing.StoreSwitch, SiteLive, Site.App, Accounts.Direct, Login(Client { backchannel_logout: true, ..idp() }), hyper.session.Sessions(.{}) } {
         let s = new_key()?
         defer hyper.jose.Signer.wipe(move s)
         let f = start()?
@@ -285,7 +285,7 @@ test "a logout token works again when the store failed the first time" {
 }
 
 test "a flood of sign-ins that nobody finishes brings no ended session back" {
-    provide { World, http.Client.Stub(.empty()), hyper.store.Memory(100_000), SiteLive, Site.App, Accounts.Direct, Login(Client { backchannel_logout: true, ..idp() }), hyper.session.Sessions(.{}) } {
+    provide { std.sys.Stdio.Null, World, http.Client.Stub(.empty()), hyper.store.Memory(100_000), SiteLive, Site.App, Accounts.Direct, Login(Client { backchannel_logout: true, ..idp() }), hyper.session.Sessions(.{}) } {
         let s = new_key()?
         defer hyper.jose.Signer.wipe(move s)
         let f = start()?
@@ -300,7 +300,7 @@ test "a flood of sign-ins that nobody finishes brings no ended session back" {
 
 test "a provider without OpenID names the person in its API, and two providers live in one app" {
     let hub = Client { metadata: .Some(hyper.oauth.Metadata { issuer: "https://github.com/login/oauth", authorization_endpoint: "https://github.com/login/oauth/authorize", token_endpoint: "https://github.com/login/oauth/access_token" }), ..github("gh", "secret", "https://app.example/auth/github/callback") }
-    provide { World, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct, Login(idp()), Login(hub), hyper.session.Sessions(.{}) } {
+    provide { std.sys.Stdio.Null, World, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct, Login(idp()), Login(hub), hyper.session.Sessions(.{}) } {
         let f = start("/auth/github/login")?
         assert f.nonce.is_empty() && f.asked.get("scope") == .Some("read:user")
         assert back(f, "&iss=https%3A%2F%2Fid.example").status == 400
@@ -322,7 +322,7 @@ test "a provider without OpenID names the person in its API, and two providers l
 test "a posted answer becomes a GET, and the secret of Apple is a signed JWT" {
     let jwk = provide { std.sys.Random.Live } { hyper.jose.generate_jwk(.ES256)? }
     let config = Client { metadata: .Some(hyper.oauth.Metadata { issuer: "https://appleid.apple.com", ..meta() }), id_token_alg: .ES256, ..apple("com.example.app", "TEAM", jwk, "https://app.example/auth/apple/callback") }
-    provide { World, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct, Login(config.clone()), hyper.session.Sessions(.{}) } {
+    provide { std.sys.Stdio.Null, World, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct, Login(config.clone()), hyper.session.Sessions(.{}) } {
         let f = start("/auth/apple/login")?
         assert f.asked.get("response_mode") == .Some("form_post")
         let r = hyper.call(.Post, "/auth/apple/callback", "Content-Type: application/x-www-form-urlencoded\r\nOrigin: https://appleid.apple.com\r\nSec-Fetch-Site: cross-site\r\n", "code=c%26x&state=${f.state}&user=%7B%7D")
@@ -340,7 +340,7 @@ test "a posted answer becomes a GET, and the secret of Apple is a signed JWT" {
 
 test "a provider that wants pushed requests gets them, and the browser carries a reference" {
     let config = Client { metadata: .Some(hyper.oauth.Metadata { require_pushed_authorization_requests: true, pushed_authorization_request_endpoint: "$ISS/par", ..meta() }), ..idp() }
-    provide { World, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct, Login(config.clone()), hyper.session.Sessions(.{}) } {
+    provide { std.sys.Stdio.Null, World, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct, Login(config.clone()), hyper.session.Sessions(.{}) } {
         assert hyper.call(.Get, "/auth/idp/login").status == 503
         http.ClientStubCtrl.on_post("/par", 201, "{\"request_uri\":\"urn:x:1\",\"expires_in\":60}")
         assert location(hyper.call(.Get, "/auth/idp/login")) == "$ISS/authorize?request_uri=urn%3Ax%3A1&client_id=app"
@@ -349,12 +349,12 @@ test "a provider that wants pushed requests gets them, and the browser carries a
 
 test "the metadata is read once, and only for the right issuer" {
     let config = Client { metadata: .None, ..idp() }
-    provide { World, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct, Login(config.clone()), hyper.session.Sessions(.{}) } {
+    provide { std.sys.Stdio.Null, World, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct, Login(config.clone()), hyper.session.Sessions(.{}) } {
         http.ClientStubCtrl.on_get("/.well-known/openid-configuration", 200, std.json.encode(meta()))
         for _ in 0..2 { let _ = start()? }
         assert http.ClientStubCtrl.request_count() == 1
     }
-    provide { World, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct, Login(config.clone()), hyper.session.Sessions(.{}) } {
+    provide { std.sys.Stdio.Null, World, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct, Login(config.clone()), hyper.session.Sessions(.{}) } {
         http.ClientStubCtrl.on_get("/.well-known/openid-configuration", 200, std.json.encode(hyper.oauth.Metadata { issuer: OTHER.clone(), ..meta() }))
         assert hyper.call(.Get, "/auth/idp/login").status == 500
         assert hyper.call(.Get, "/auth/idp/login").status == 503 && http.ClientStubCtrl.request_count() == 1
@@ -362,19 +362,21 @@ test "the metadata is read once, and only for the right issuer" {
 }
 
 test "a client that cannot be safe does not start" {
-    let jwk = provide { std.sys.Random.Live } { hyper.jose.generate_jwk(.ES256)? }
-    for good in [
-        idp(), google("a", "b", "https://app.example/auth/google/callback"), github("a", "b", "https://app.example/auth/github/callback"),
-        microsoft("9188040d-6c67-4c5b-b112-36a304b66dad", "a", "b", "http://localhost:3000/cb"), apple("a", "T", jwk, "https://app.example/cb"),
-        Client { auth: .None, client_secret: "", ..idp() }, Client { auth: .PrivateKeyJwt, key_jwk: jwk.clone(), ..idp() },
-    ] { assert (try paths_of(good)).is_ok() }
-    for bad in [
-        Client { name: "", ..idp() }, Client { name: "a/b", ..idp() }, Client { issuer: "http://id.example", ..idp() }, Client { client_id: "", ..idp() },
-        Client { redirect_uri: "http://app.example/cb", ..idp() }, Client { redirect_uri: "https://app.example", ..idp() }, Client { redirect_uri: "https://app.example/auth/idp/login", ..idp() },
-        Client { client_secret: "", ..idp() }, Client { auth: .None, ..idp() }, Client { auth: .PrivateKeyJwt, ..idp() }, Client { id_token_alg: .HS256, ..idp() },
-        Client { scopes: ["profile"], ..idp() }, Client { after_login: "//evil.example", ..idp() }, Client { params: [("state", "x")], ..idp() },
-        Client { metadata: .Some(hyper.oauth.Metadata { issuer: OTHER.clone() }), ..idp() },
-    ] { assert (try paths_of(bad)) is .Err(_) }
+    provide { std.sys.Stdio.Null } {
+        let jwk = provide { std.sys.Random.Live } { hyper.jose.generate_jwk(.ES256)? }
+        for good in [
+            idp(), google("a", "b", "https://app.example/auth/google/callback"), github("a", "b", "https://app.example/auth/github/callback"),
+            microsoft("9188040d-6c67-4c5b-b112-36a304b66dad", "a", "b", "http://localhost:3000/cb"), apple("a", "T", jwk, "https://app.example/cb"),
+            Client { auth: .None, client_secret: "", ..idp() }, Client { auth: .PrivateKeyJwt, key_jwk: jwk.clone(), ..idp() },
+        ] { assert (try paths_of(good)).is_ok() }
+        for bad in [
+            Client { name: "", ..idp() }, Client { name: "a/b", ..idp() }, Client { issuer: "http://id.example", ..idp() }, Client { client_id: "", ..idp() },
+            Client { redirect_uri: "http://app.example/cb", ..idp() }, Client { redirect_uri: "https://app.example", ..idp() }, Client { redirect_uri: "https://app.example/auth/idp/login", ..idp() },
+            Client { client_secret: "", ..idp() }, Client { auth: .None, ..idp() }, Client { auth: .PrivateKeyJwt, ..idp() }, Client { id_token_alg: .HS256, ..idp() },
+            Client { scopes: ["profile"], ..idp() }, Client { after_login: "//evil.example", ..idp() }, Client { params: [("state", "x")], ..idp() },
+            Client { metadata: .Some(hyper.oauth.Metadata { issuer: OTHER.clone() }), ..idp() },
+        ] { assert (try paths_of(bad)) is .Err(_) }
+    }
 }
 
 test "each way to prove the client is the one that a provider reads" {
@@ -382,7 +384,7 @@ test "each way to prove the client is the one that a provider reads" {
     for config in [
         idp(), Client { auth: .SecretPost, ..idp() }, Client { auth: .None, client_secret: "", ..idp() }, Client { auth: .PrivateKeyJwt, client_secret: "", key_jwk: jwk.clone(), ..idp() },
     ] {
-        provide { World, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct, Login(config.clone()), hyper.session.Sessions(.{}) } {
+        provide { std.sys.Stdio.Null, World, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct, Login(config.clone()), hyper.session.Sessions(.{}) } {
             http.ClientStubCtrl.on_post("/token", 200, "{}")
             assert back(start()?).status == 502
             let sent = http.ClientStubCtrl.requests()
@@ -400,7 +402,7 @@ test "each way to prove the client is the one that a provider reads" {
 test "no answer of a provider and no callback stops the program" (seed: u64) {
     let t = std.tape.fresh(seed)
     let words = ["{", "}", "[", "]", ":", ",", "\"", "\"access_token\":\"a\"", "\"token_type\":\"bearer\"", "\"expires_in\":", "1e400", "-1", "99999999999999999999", "\"error\":", "\"sub\"", "\"aud\":[]", "null", "\"iat\":1", "é", "\\u0000", "&", "=", "%", "state", "code"]
-    provide { World, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct, Login(Client { form_post: true, backchannel_logout: true, ..idp() }), hyper.session.Sessions(.{}) } {
+    provide { std.sys.Stdio.Null, World, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct, Login(Client { form_post: true, backchannel_logout: true, ..idp() }), hyper.session.Sessions(.{}) } {
         for _ in 0..60 {
             let made: str = ""
             for _ in 0..t.pick(14) { made.push(words[t.pick(words.len())]) }
@@ -422,7 +424,7 @@ test "no answer of a provider and no callback stops the program" (seed: u64) {
 test "with DPoP, each request proves the key, and the nonce of the provider goes into a second try" {
     let jwk = provide { std.sys.Random.Live } { hyper.jose.generate_jwk(.ES256)? }
     let config = Client { dpop_jwk: jwk.clone(), ..idp() }
-    provide { World, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct, Login(config.clone()), hyper.session.Sessions(.{}) } {
+    provide { std.sys.Stdio.Null, World, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct, Login(config.clone()), hyper.session.Sessions(.{}) } {
         let jkt = hyper.jose.Key.from_jwk(jwk)?.thumbprint()
         assert start()?.asked.get("dpop_jkt") == .Some(jkt.clone())
 
@@ -472,7 +474,7 @@ priv fn signed_in(s: hyper.jose.Signer) -> str needs { hyper.App, http.ClientStu
 
 test "a new token stays when the request that got it fails" {
     for status in ["500", "503", "404"] {
-        provide { std.sys.Random.Live, std.sys.Clock.Test, std.Log.Null, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct, Login(Client { keep_tokens: true, ..idp() }), hyper.session.Sessions(.{}) } {
+        provide { std.sys.Stdio.Null, std.sys.Random.Live, std.sys.Clock.Test, std.Log.Null, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct, Login(Client { keep_tokens: true, ..idp() }), hyper.session.Sessions(.{}) } {
             wait(1_800_000_000)
             let s = new_key()?
             defer hyper.jose.Signer.wipe(move s)
@@ -490,7 +492,7 @@ test "a new token stays when the request that got it fails" {
 }
 
 test "an outage of the provider takes no token away" {
-    provide { std.sys.Random.Live, std.sys.Clock.Test, std.Log.Null, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct } {
+    provide { std.sys.Stdio.Null, std.sys.Random.Live, std.sys.Clock.Test, std.Log.Null, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct } {
         wait(1_800_000_000)
         let s = new_key()?
         defer hyper.jose.Signer.wipe(move s)
@@ -535,7 +537,7 @@ priv layer Slow(stolen: bool): http.Client needs { http.Client, hyper.store.Stor
 
 test "a refresh that takes longer than its lock still counts" {
     for stolen in [false, true] {
-        provide { std.sys.Random.Live, std.sys.Clock.Test, std.Log.Null, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000) } { provide { Slow(stolen) } { provide { SiteLive, Site.App, Accounts.Direct, Login(Client { keep_tokens: true, ..idp() }), hyper.session.Sessions(.{}) } {
+        provide { std.sys.Stdio.Null, std.sys.Random.Live, std.sys.Clock.Test, std.Log.Null, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000) } { provide { Slow(stolen) } { provide { SiteLive, Site.App, Accounts.Direct, Login(Client { keep_tokens: true, ..idp() }), hyper.session.Sessions(.{}) } {
             wait(1_800_000_000)
             let s = new_key()?
             defer hyper.jose.Signer.wipe(move s)

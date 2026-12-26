@@ -179,21 +179,16 @@ pub layer BooksInStore: Books needs { hyper.store.Store } {
 }
 
 /// `SHELF_TOKEN` is the key of the agent. `SHELF_PASSWORD` is the password of the person `ada`, and only the server needs it. Without one of them, that caller does not exist.
-pub fn main() -> u8 needs { std.sys.Host } {
+pub fn main() -> u8 needs { std.sys.Host } fails { hyper.BadConfig, hyper.store.Unavailable } {
     let token = std.sys.Env.var("SHELF_TOKEN") ?? ""
     let password = std.sys.Env.var("SHELF_PASSWORD") ?? ""
-    try {
-        let agents: Vec<hyper.api_key.Key> = if token.is_empty() { [] } else { [hyper.api_key.Key.of("agent", token, ["draft"])?] }
-        let people: Vec<hyper.basic.User> = if password.is_empty() { [] } else { [hyper.basic.User.of("ada", password, ["draft", "merge"])?] }
-        provide {
-            std.os.Libc, hyper_sqlite.Store(std.sys.Env.var("SHELF_DB") ?? "shelf.db"), BooksInStore, Books.App,
-            hyper.openapi.Serve(hyper.openapi.Options {}),
-            hyper.api_key.Static(agents), hyper.api_key.Auth(hyper.api_key.Config {}),
-            hyper.basic.Static(people), hyper.basic.Auth(hyper.basic.Config { realm: "Books" }),
-            hyper.mcp.Mcp(hyper.mcp.Options {}), hyper_peers.SocketPeers,
-        } { hyper.cli.run("shelf") }
-    } catch {
-        hyper.store.Unavailable { why } => { std.sys.Stdio.eprintln("error: the file of the shelf could not be opened: $why"); 1 },
-        hyper.BadConfig { plugin, reason } => { std.sys.Stdio.eprintln("error: $plugin: $reason"); 1 },
-    }
+    let agents: Vec<hyper.api_key.Key> = if token.is_empty() { [] } else { [hyper.api_key.Key.of("agent", token, ["draft"])?] }
+    let people: Vec<hyper.basic.User> = if password.is_empty() { [] } else { [hyper.basic.User.of("ada", password, ["draft", "merge"])?] }
+    provide {
+        std.os.Libc, hyper_sqlite.Store(std.sys.Env.var("SHELF_DB") ?? "shelf.db"), BooksInStore, Books.App,
+        hyper.openapi.Serve(hyper.openapi.Options {}),
+        hyper.api_key.Static(agents), hyper.api_key.Auth(hyper.api_key.Config {}),
+        hyper.basic.Static(people), hyper.basic.Auth(hyper.basic.Config { realm: "Books" }),
+        hyper.mcp.Mcp(hyper.mcp.Options {}), hyper_peers.SocketPeers,
+    } { hyper.cli.run("shelf") }
 }

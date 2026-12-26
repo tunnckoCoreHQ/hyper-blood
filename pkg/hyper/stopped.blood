@@ -1,0 +1,63 @@
+/// What a user reads when a program does not start. Blood prints only the name of an error that leaves `main`, so whoever refuses the start writes the reason first, and this file has the text of each error.
+///
+/// No text here may show a secret. A setting that can hold a key, a password or a URL with one is named, and its value goes through [[hyper.shown]].
+namespace hyper
+
+/// An error that can end the start of a program.
+pub trait StartError {
+    /// Who refused, which setting, what is wrong with it, and what is allowed.
+    fn why(e: Self) -> str
+}
+
+/// Writes why the program does not start as one `error:` on standard error, and gives the error back:
+///
+///     read(path) catch { e => fail hyper.stopped(e) }
+///
+/// Call it where the error begins and nowhere else, so the reason comes once.
+pub fn stopped<E: StartError>(move e: E) -> E needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("error: ${e.why()}")
+    move e
+}
+
+/// The refusal of a plugin, already written to standard error. `reason` names the setting and what it takes:
+///
+///     if config.size == 0 { fail hyper.refused("max_size", "`size` is 0, and takes 1 or more") }
+pub fn refused(plugin: str, reason: str) -> BadConfig needs { std.sys.Stdio } {
+    stopped(BadConfig { plugin: plugin.clone(), reason: reason.clone() })
+}
+
+/// A path or a URL for a reason. It stays out when it can hold a password, a token or a whole key.
+pub fn hyper.shown(text: str) -> str {
+    for mark in ["@", "?", "#", "\n", "-----"] {
+        if text.contains(mark) { return "the text (not shown, because it can hold a secret)" }
+    }
+    "`$text`"
+}
+
+impl StartError for BadConfig { fn why(e: Self) -> str { "${e.plugin}: ${e.reason}" } }
+impl StartError for BadEnv { fn why(e: Self) -> str { "$e" } }
+impl StartError for hyper.store.Unavailable { fn why(e: Self) -> str { "store: ${e.why}" } }
+impl StartError for hyper.jose.Error { fn why(e: Self) -> str { "jose: ${e.message()}" } }
+
+impl StartError for std.sys.IoError {
+    fn why(e: Self) -> str {
+        match e.kind {
+            // [[std.sys.io]] with a whole sentence, such as the ones of [[check_app]].
+            .Invalid if !e.path.is_empty() => e.path.clone(),
+            .Other { code } if code == std.os.EADDRINUSE => "$e. Stop the other server, or take another port.",
+            _ => "$e",
+        }
+    }
+}
+
+impl StartError for http.RouteConflict {
+    fn why(e: Self) -> str {
+        match e {
+            .Duplicate { method, path, .. } => "two operations answer ${http.method_name(method)} $path: change the path of one",
+            .AmbiguousParam { first_path, second_path, .. } | .AmbiguousAffix { first_path, second_path, .. } => "the paths $first_path and $second_path fit the same request: give their parameters the same name, or change one path",
+            .InvalidPattern { path, reason, .. } => "the path $path is not valid: $reason",
+            .DuplicateRouteId { .. } => "two plugins gave their paths the same number: make them with hyper.OwnPaths",
+            .BacktrackLimitExceeded { .. } => "too many paths begin with a parameter: begin them with a fixed word",
+        }
+    }
+}

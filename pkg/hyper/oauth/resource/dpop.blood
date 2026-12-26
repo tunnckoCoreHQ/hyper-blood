@@ -6,7 +6,7 @@ namespace hyper.oauth.resource
 ///
 /// `resource` is the address of the API that clients see: a proof names the address of its request, and
 /// behind a proxy the app does not know that address.
-pub layer Dpop(resource: str): hyper.App needs { hyper.App, Tokens, hyper.store.Store, std.sys.Clock } fails { hyper.BadConfig } {
+pub layer Dpop(resource: str): hyper.App needs { hyper.App, Tokens, hyper.store.Store, std.sys.Clock, std.sys.Stdio } fails { hyper.BadConfig } {
     let origin: str = origin_of(resource)?
 
     fn spec() -> hyper.Spec {
@@ -40,8 +40,8 @@ pub layer Dpop(resource: str): hyper.App needs { hyper.App, Tokens, hyper.store.
     ..
 }
 
-priv fn origin_of(resource: str) -> str fails { hyper.BadConfig } {
-    if !hyper.oauth.is_issuer(resource) { fail bad("the resource is an https address without a query") }
+priv fn origin_of(resource: str) -> str needs { std.sys.Stdio } fails { hyper.BadConfig } {
+    if !hyper.oauth.is_issuer(resource) { fail bad("${hyper.shown(resource)} in `resource` is not an https address without a query") }
     let host: u64 = (resource.find("://") ?? 0) + 3
     resource[0..resource.find_from("/", host) ?? resource.len()].clone()
 }

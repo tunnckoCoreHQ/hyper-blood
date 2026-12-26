@@ -67,7 +67,7 @@ pub struct Introspection {
 }
 
 /// Access tokens of any form. Each request asks the provider, so a revoked token stops at once.
-pub layer Tokens.Introspect(move config: Introspection): Tokens needs { http.Client, std.sys.Clock } fails { hyper.BadConfig } {
+pub layer Tokens.Introspect(move config: Introspection): Tokens needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { hyper.BadConfig } {
     let _ready: bool = introspection_ok(config)?
 
     fn check(token: str) -> hyper.Principal fails { Refused } {
@@ -77,13 +77,13 @@ pub layer Tokens.Introspect(move config: Introspection): Tokens needs { http.Cli
     }
 }
 
-priv fn introspection_ok(c: Introspection) -> bool fails { hyper.BadConfig } {
-    if !hyper.oauth.is_safe_url(c.endpoint) { fail bad("the introspection endpoint must use https") }
-    if c.client_id.is_empty() || c.client_secret.is_empty() { fail bad("the introspection endpoint needs a client and its secret") }
+priv fn introspection_ok(c: Introspection) -> bool needs { std.sys.Stdio } fails { hyper.BadConfig } {
+    if !hyper.oauth.is_safe_url(c.endpoint) { fail bad("${hyper.shown(c.endpoint)} in `endpoint` is not an https address") }
+    if c.client_id.is_empty() || c.client_secret.is_empty() { fail bad("`client_id` or `client_secret` is empty, and the introspection endpoint needs both") }
     true
 }
 
-priv fn bad(reason: str) -> hyper.BadConfig { hyper.BadConfig { plugin: "oauth.resource", reason: reason.clone() } }
+priv fn bad(reason: str) -> hyper.BadConfig needs { std.sys.Stdio } { hyper.refused("oauth.resource", reason) }
 
 priv fn ask(c: Introspection, token: str) -> str needs { http.Client } fails { Refused } {
     let form = hyper.oauth.Params.new()
@@ -155,7 +155,7 @@ priv fn fits_key(who: hyper.Principal, proven: Option<str>) fails { Refused } {
 ///
 /// A request without a token goes on without a caller, and the routes with `auth` or `scopes`
 /// refuse it. When a plugin outside of this one found the caller already, the header is left alone.
-pub layer Guard(move config: Config): hyper.App needs { hyper.App, Tokens } fails { hyper.BadConfig } {
+pub layer Guard(move config: Config): hyper.App needs { hyper.App, Tokens, std.sys.Stdio } fails { hyper.BadConfig } {
     let ready: Ready = prepared(config)?
     let paths: hyper.OwnPaths = own_paths(ready)
 
@@ -214,11 +214,11 @@ struct Ready { url: str, path: str, json: str }
 
 priv fn own_paths(r: Ready) -> hyper.OwnPaths { hyper.OwnPaths.new("hyper.oauth.resource", [hyper.OwnPath { at: 0, method: .Get, path: r.path.clone() }]) }
 
-priv fn prepared(c: Config) -> Ready fails { hyper.BadConfig } {
-    if !hyper.oauth.is_issuer(c.resource) { fail bad("the resource is an https address without a query") }
-    if c.authorization_servers.is_empty() { fail bad("name at least one authorization server") }
+priv fn prepared(c: Config) -> Ready needs { std.sys.Stdio } fails { hyper.BadConfig } {
+    if !hyper.oauth.is_issuer(c.resource) { fail bad("${hyper.shown(c.resource)} in `resource` is not an https address without a query") }
+    if c.authorization_servers.is_empty() { fail bad("`authorization_servers` is empty, and needs one address or more") }
     for s in c.authorization_servers {
-        if !hyper.oauth.is_issuer(s) { fail bad("the authorization server $s is not an https address") }
+        if !hyper.oauth.is_issuer(s) { fail bad("${hyper.shown(s)} in `authorization_servers` is not an https address without a query") }
     }
     let url = hyper.oauth.resource_url(c.resource)
     let host: u64 = (url.find("://") ?? 0) + 3

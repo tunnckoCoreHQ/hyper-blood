@@ -14,7 +14,9 @@ pub struct StdioOptions {
 
 /// Serves the tools over standard input and output, one JSON-RPC message in each line, until the
 /// input ends. Nothing else may write to standard output meanwhile.
-pub fn serve_stdio(options: StdioOptions) needs { hyper.App, std.sys.Stdio } fails { std.sys.IoError, http.RouteConflict } {
+pub fn serve_stdio(options: StdioOptions) needs { hyper.App, std.sys.Stdio } fails { std.sys.IoError, http.RouteConflict } { try { serve_lines(options)? } catch { e => fail hyper.stopped(e) } }
+
+priv fn serve_lines(options: StdioOptions) needs { hyper.App, std.sys.Stdio } fails { std.sys.IoError, http.RouteConflict } {
     let twins = hyper.internal.twin_tools(hyper.App.spec())
     if !twins.is_empty() { fail std.sys.io(.Invalid, std.text.join(twins, "\n")) }
     let server = Server.open(options.instructions, "")?
