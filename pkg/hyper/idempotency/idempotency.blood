@@ -16,9 +16,9 @@ const INVALID: hyper.FailureSpec = hyper.FailureSpec { status: 400, code: "idemp
 @derive(Copy)
 struct Times { keep_ms: u64, lock_ms: u64 }
 
-priv fn time(text: str, field: str) -> u64 fails { hyper.BadConfig } {
+priv fn time(text: str, field: str) -> u64 needs { std.sys.Stdio } fails { hyper.BadConfig } {
     let ms = hyper.store.duration_ms(text) ?? 0
-    if ms == 0 { fail hyper.BadConfig { plugin: "idempotency", reason: "`$text` in `$field` is not a time such as `5m`" } }
+    if ms == 0 { fail hyper.refused("idempotency", "`$text` in `$field` is not a time such as `5m`") }
     ms
 }
 
@@ -26,14 +26,14 @@ priv fn time(text: str, field: str) -> u64 fails { hyper.BadConfig } {
 struct Guarded { required: bool, endpoint: hyper.Endpoint }
 
 /// Every operation that changes something, but not one that says `off`.
-priv fn guarded() -> Map<u32, Guarded> needs { hyper.App } fails { hyper.BadConfig } { hyper.settings<Guarded>("idempotency", { e => try guard_of(e) })? }
+priv fn guarded() -> Map<u32, Guarded> needs { hyper.App, std.sys.Stdio } fails { hyper.BadConfig } { hyper.settings<Guarded>("idempotency", { e => try guard_of(e) })? }
 
 priv fn guard_of(e: hyper.Endpoint) -> Option<Guarded> fails { hyper.BadSetting } {
     let mode = e.setting<str>("idempotency", "`required` or `off`", { t => if t == "required" || t == "off" { .Some(t.clone()) } else { .None } })? ?? ""
     if e.is_read_only() || mode == "off" { .None } else { .Some(Guarded { required: mode == "required", endpoint: e.clone() }) }
 }
 
-priv fn times_of(config: Config) -> Times fails { hyper.BadConfig } { Times { keep_ms: time(config.keep, "keep")?, lock_ms: time(config.lock, "lock")? } }
+priv fn times_of(config: Config) -> Times needs { std.sys.Stdio } fails { hyper.BadConfig } { Times { keep_ms: time(config.keep, "keep")?, lock_ms: time(config.lock, "lock")? } }
 
 priv fn valid_key(k: str) -> bool {
     if k.is_empty() || k.len() > 255 { return false }
@@ -54,7 +54,7 @@ priv fn replay(kept: str) -> http.Response {
 /// Works for `POST`, `PUT`, `PATCH` and `DELETE`. `@hyper.meta(idempotency: "required")` refuses a request without the header, and `"off"` ignores the header.
 ///
 /// In `provide` it comes before the auth plugin, which then runs first, so that a key belongs to its caller.
-pub layer Plugin(move config: Config): hyper.App needs { hyper.App, hyper.store.Store, std.sys.Random } fails { hyper.BadConfig } {
+pub layer Plugin(move config: Config): hyper.App needs { hyper.App, hyper.store.Store, std.sys.Random, std.sys.Stdio } fails { hyper.BadConfig } {
     let times: Times = times_of(config)?
     let kept: Map<u32, Guarded> = guarded()?
 

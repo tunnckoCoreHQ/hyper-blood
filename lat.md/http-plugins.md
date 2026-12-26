@@ -12,7 +12,7 @@ A header stands on the response or in the context, because an operation with a t
 
 ## A bad config stops the start
 
-A plugin compiles its config in a step of its layer, and that step fails with `hyper.BadConfig` from [[pkg/hyper/plugin.blood]]. The program then ends before it serves a request, so an unsafe setting never runs.
+A plugin compiles its config in a step of its layer, and that step fails with `hyper.BadConfig` from [[pkg/hyper/plugin.blood]]. The program then ends before it serves a request, so an unsafe setting never runs. Who writes the reason is in [[overview#Overview#The core#Why a start says its reason itself]].
 
 ### The settings of an operation
 

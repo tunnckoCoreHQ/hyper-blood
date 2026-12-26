@@ -1,0 +1,79 @@
+namespace hyper.stopped_tests
+
+/// What a user reads when `e` ends the start.
+fn line<E: hyper.StartError>(move e: E) -> str {
+    provide { std.sys.Stdio.Capture } {
+        let _ = hyper.stopped(e)
+        std.sys.Stdio.Capture.stderr_text() ?? ""
+    }
+}
+fn io(kind: std.sys.IoKind, path: str) -> std.sys.IoError { std.sys.io(kind, path) }
+
+test "each error that ends a start says why in one line" {
+    assert line(hyper.BadConfig { plugin: "cors", reason: "no" }) == "error: cors: no\n"
+    assert line(hyper.BadEnv { issues: [hyper.Issue { path: "PORT", code: "x", message: "is required" }] }) == "error: the environment does not fit the configuration\n  PORT: is required\n"
+    assert line(hyper.store.Unavailable { why: "it is gone" }) == "error: store: it is gone\n"
+    assert line(hyper.jose.Error.BadKey { why: "it is short" }) == "error: jose: The key is not usable: it is short.\n"
+    assert line(io(.Invalid, "a sentence")) == "error: a sentence\n"
+    assert line(io(.NotFound, "shop.sock")) == "error: shop.sock: No such file or directory\n"
+    assert line(io(.Other { code: std.os.EADDRINUSE }, "127.0.0.1:80")).ends_with("Stop the other server, or take another port.\n")
+}
+
+test "each clash of two paths names them" {
+    assert line(http.RouteConflict.Duplicate { method: .Post, first: 0, second: 1, path: "/a" }) == "error: two operations answer POST /a: change the path of one\n"
+    assert line(http.RouteConflict.AmbiguousParam { first: 0, second: 1, first_path: "/{a}", second_path: "/{b}/c" }).contains("/{a} and /{b}/c")
+    assert line(http.RouteConflict.InvalidPattern { index: 0, path: "a", reason: "no slash" }) == "error: the path a is not valid: no slash\n"
+}
+
+@derive(hyper.Api)
+shareable service Quiet { @hyper.get(path: "/") fn home() -> str }
+layer QuietLive: Quiet { fn home() -> str { "" } }
+
+test "a plugin says its reason once, and a plugin around it says nothing" {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Random.Live, QuietLive, Quiet.App } {
+        let ran = try {
+            provide { hyper.compress.Plugin(hyper.compress.Config { gzip_level: 77 }), hyper.cors.Plugin(hyper.cors.Config { origins: ["*"] }) } { true }
+        } catch { hyper.BadConfig { .. } => false }
+        assert !ran && std.sys.Stdio.Capture.stderr_text()? == "error: compress: `gzip_level` is 77, and takes 1 to 9\n"
+    }
+}
+
+const HIDDEN: str = "hunter2-hunter2"
+
+/// A URL with a password in it, in the setting that `way` names.
+fn starts(way: str) -> bool needs { hyper.App, http.Client, hyper.store.Store, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { hyper.jose.Error } {
+    let url = "http://boss:$HIDDEN@id.example"
+    let token = "https://id.example?token=$HIDDEN"
+    let client = hyper.oauth.client.Client { name: "id", issuer: "https://id.example", client_id: "app", client_secret: HIDDEN, redirect_uri: "https://app.example/back" }
+    try {
+        match way {
+            "cors" => provide { hyper.cors.Plugin(hyper.cors.Config { origins: ["$url/"] }) } { true },
+            "issuer" => provide { hyper.oauth.IssuerKeys(hyper.oauth.Issuer { issuer: token }) } { true },
+            "jwks" => provide { hyper.jose.Keys.Remote(hyper.jose.RemoteKeys { url }) } { true },
+            "client" => { let c = client.clone(); c.issuer = url; provide { std.Log.Null, hyper.oauth.client.Accounts.Direct, hyper.oauth.client.Login(c) } { true } },
+            "redirect" => { let c = client.clone(); c.redirect_uri = token; provide { std.Log.Null, hyper.oauth.client.Accounts.Direct, hyper.oauth.client.Login(c) } { true } },
+            "key" => { let c = client.clone(); c.dpop_jwk = "{\"kty\":\"OKP\",\"d\":\"$HIDDEN\"}"; provide { std.Log.Null, hyper.oauth.client.Accounts.Direct, hyper.oauth.client.Login(c) } { true } },
+            "webhook" => provide { hyper.webhook.Webhooks([hyper.webhook.Source { name: "github", scheme: .Standard, secrets: [HIDDEN] }]) } { true },
+            "api_key" => { let _ = hyper.api_key.Key.of("ci", HIDDEN)?; true },
+            _ => { let _ = hyper.basic.User.of("boss:$HIDDEN", HIDDEN)?; true },
+        }
+    } catch { hyper.BadConfig { .. } => false, hyper.jose.Error.BadKey { .. } => false, _ => ? }
+}
+
+test "no reason holds a secret" {
+    let config = http.ClientReactorConfig.default()
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Reactor(config), hyper.store.Memory(1_000_000), QuietLive, Quiet.App } {
+        for way in ["cors", "issuer", "jwks", "client", "redirect", "key", "webhook", "api_key", "basic"] {
+            provide { std.sys.Stdio.Capture } {
+                assert !starts(way)?
+                let said = std.sys.Stdio.Capture.stderr_text()?
+                assert said.starts_with("error: ") && !said.contains("hunter2")
+            }
+        }
+    }
+}
+
+test "a text is shown only when it can hold no secret" {
+    assert hyper.shown("https://id.example") == "`https://id.example`"
+    for text in ["https://boss:pw@id.example", "/a?key=pw", "/a#pw", "-----BEGIN PRIVATE KEY-----", "a\npw"] { assert !hyper.shown(text).contains(text) }
+}

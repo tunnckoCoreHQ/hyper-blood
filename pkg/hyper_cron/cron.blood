@@ -48,30 +48,30 @@ const LATE_NS: i64 = 600_000_000_000
 /// How long the store knows that a tick ran. Longer than [[LATE_NS]].
 const CLAIM_MS: u64 = 3_600_000
 
-priv fn refuse(j: Job, why: str) -> hyper.BadConfig { hyper.BadConfig { plugin: "cron", reason: "the job `${j.name}`: $why" } }
+priv fn refuse(j: Job, why: str) -> hyper.BadConfig needs { std.sys.Stdio } { hyper.refused("cron", "the job `${j.name}`: $why") }
 
 /// Reads the jobs, and refuses a wrong one. `zones` is the folder of the time zones.
-pub fn plans(jobs: Vec<Job>, zones: str = ZONES) -> Vec<Plan> needs { std.sys.Fs } fails { hyper.BadConfig } {
+pub fn plans(jobs: Vec<Job>, zones: str = ZONES) -> Vec<Plan> needs { std.sys.Fs, std.sys.Stdio } fails { hyper.BadConfig } {
     let out: Vec<Plan> = []
     for j in jobs {
         if j.name.is_empty() || out.any({ p => p.name == j.name }) { fail refuse(j, "the name is empty or taken") }
         let hold_ms = hyper.store.duration_ms(j.max_run) ?? 0
-        if hold_ms == 0 { fail refuse(j, "`${j.max_run}` is not a time such as `1h`") }
+        if hold_ms == 0 { fail refuse(j, "`${j.max_run}` in `max_run` is not a time such as `1h`") }
 
         let text = j.schedule.trim()
         let when = if text.starts_with("@every ") {
             let ms = hyper.store.duration_ms(text[7..]) ?? 0
-            if ms == 0 || ms > hyper.store.MAX_TTL_MS { fail refuse(j, "`$text` is not a time such as `@every 30s`") }
+            if ms == 0 || ms > hyper.store.MAX_TTL_MS { fail refuse(j, "`$text` in `schedule` is not a time such as `@every 30s`") }
             When.Every(ms.to_i64() * 1_000_000)
         } else {
-            let cron = try { schedule.CronSchedule.parse(text)? } catch { e => fail refuse(j, "`$text` is not a schedule ($e)") }
+            let cron = try { schedule.CronSchedule.parse(text)? } catch { e => fail refuse(j, "`$text` in `schedule` is not a schedule ($e)") }
             let fields = text.split(" ")
             // A job at a time of the day. One that repeats in the hour keeps its pace when the clock changes.
             let fixed = text.starts_with("@") || (fields.len() > 1 && !fields[0].contains("*") && !fields[1].contains("*"))
             When.At { cron, fixed: fixed && text != "@hourly" }
         }
         let zone = if j.zone == "UTC" { time.TimeZone.utc() } else {
-            try { time.load_from_dir(zones, j.zone)? } catch { _ => fail refuse(j, "the time zone `${j.zone}` is not in `$zones`") }
+            try { time.load_from_dir(zones, j.zone)? } catch { _ => fail refuse(j, "the time zone `${j.zone}` in `zone` is not in `$zones`") }
         }
         out.push(Plan { name: j.name.clone(), when, zone, hold_ms })
     }

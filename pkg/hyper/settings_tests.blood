@@ -24,7 +24,7 @@ layer Says(key: str, value: str): hyper.App needs { hyper.App } {
 }
 
 /// Every plugin that reads a setting, around an app that says `key: value`. Gives the reason when the app does not start, and otherwise the ids of the operations that got a failure.
-fn start(plugin: str, key: str, value: str) -> str needs { hyper.App, hyper.store.Store, std.sys.Clock, std.sys.Random } {
+fn start(plugin: str, key: str, value: str) -> str needs { hyper.App, hyper.store.Store, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     let github = hyper.webhook.Source { name: "github", scheme: .GitHub, secrets: ["0123456789abcdef"] }
     try {
         provide { Says(key, value) } {
@@ -44,7 +44,7 @@ fn start(plugin: str, key: str, value: str) -> str needs { hyper.App, hyper.stor
 fn failing() -> str needs { hyper.App } { std.text.join([e.id() for e in hyper.App.spec().endpoints if !e.failures.is_empty()], " ") }
 
 test "a setting that makes no sense stops the start, and the reason names the operation, the key and the text" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), ShopLive, Shop.App } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), ShopLive, Shop.App } {
         let cases = [
             ("cache", "cache", "soon", "a time such as `60s`"), ("cache", "cache_stale", "x", "a time such as `60s`"), ("circuit", "circuit", "", "a name"),
             ("compress", "compress", "nevr", "`always` or `never`"), ("concurrency", "max_running", "many", "a number above 0"), ("concurrency", "max_running", "0", "a number above 0"),
@@ -56,7 +56,7 @@ test "a setting that makes no sense stops the start, and the reason names the op
 }
 
 test "a rule between two settings stops the start too" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), ShopLive, Shop.App } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), ShopLive, Shop.App } {
         assert start("rate_limit", "rate_by", "address") == "rate_limit, shop_list: `rate_by` needs a `rate_limit` beside it"
         assert start("cache", "cache", "60s") == "cache, shop_pay: it is no `GET`, so its answer cannot be kept"
         assert start("webhook", "webhook", "github").starts_with("webhook, shop_list: it takes no body")
@@ -64,7 +64,7 @@ test "a rule between two settings stops the start too" {
 }
 
 test "the operations with a setting are the ones that say in the description that they can fail" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), ShopLive, Shop.App } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), ShopLive, Shop.App } {
         assert start("circuit", "", "") == "" && start("circuit", "circuit", "bank") == "shop_list shop_pay"
         assert start("concurrency", "", "") == "" && start("concurrency", "max_running", "2") == "shop_list shop_pay"
         assert start("rate_limit", "", "") == "" && start("rate_limit", "rate_limit", "10/1m") == "shop_list shop_pay"

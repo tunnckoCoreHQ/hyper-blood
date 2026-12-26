@@ -13,11 +13,14 @@ For people in a browser, use [sessions](sessions.md).
 ## API keys
 
 ```rust
-let ci = hyper.api_key.Key.of("ci", secret, ["books:read"])?
-provide {
-    std.sys.Host, BooksInMemory, Books.App,
-    hyper.api_key.Static([ci]), hyper.api_key.Auth(hyper.api_key.Config { prefix: "sk_" }),
-} { hyper.serve(8080)? }
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError, http.RouteConflict, hyper.BadConfig } {
+    let secret = std.sys.Env.var("CI_KEY") ?? ""
+    let ci = hyper.api_key.Key.of("ci", secret, ["books:read"])?
+    provide {
+        BooksInMemory, Books.App,
+        hyper.api_key.Static([ci]), hyper.api_key.Auth(hyper.api_key.Config { prefix: "sk_" }),
+    } { hyper.serve(8080)? }
+}
 ```
 
 The key comes in `X-API-Key` or in `Authorization: Bearer`. It never comes from the query, because addresses end up in logs.
@@ -38,11 +41,14 @@ There is no limit on wrong keys, because nobody can guess 256 bits.
 ## Basic authentication
 
 ```rust
-let boss = hyper.basic.User.of("boss", password, ["staff"])?
-provide {
-    std.sys.Host, hyper.store.Memory(1024 * 1024), SiteLive, Site.App,
-    hyper.basic.Static([boss]), hyper.basic.Auth(hyper.basic.Config { realm: "Staff" }),
-} { hyper.serve(8080)? }
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError, http.RouteConflict, hyper.BadConfig, hyper.store.Unavailable } {
+    let password = std.sys.Env.var("BOSS_PASSWORD") ?? ""
+    let boss = hyper.basic.User.of("boss", password, ["staff"])?
+    provide {
+        hyper.store.Memory(1024 * 1024), SiteLive, Site.App,
+        hyper.basic.Static([boss]), hyper.basic.Auth(hyper.basic.Config { realm: "Staff" }),
+    } { hyper.serve(8080)? }
+}
 ```
 
 - `User.of` refuses a password shorter than 12 bytes, and keeps only its hash.

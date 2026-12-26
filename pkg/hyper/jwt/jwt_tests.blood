@@ -97,7 +97,7 @@ test "keys that cannot be fetched are 503, not 401" {
     let s = hyper.jose.Signer.from_jwk(jwk)?
     defer hyper.jose.Signer.wipe(move s)
     let t = hyper.jose.sign(s, "{\"sub\":\"ada\",\"exp\":60}")?
-    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()), hyper.jose.Keys.Remote(hyper.jose.RemoteKeys { url: "https://id.example/jwks" }), Notes.Live, Notes.App, Bearer(options()) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()), hyper.jose.Keys.Remote(hyper.jose.RemoteKeys { url: "https://id.example/jwks" }), Notes.Live, Notes.App, Bearer(options()) } {
         let r = hyper.call(.Get, "/me", "Authorization: Bearer $t\r\n")
         assert r.status == 503
         assert r.header("WWW-Authenticate") is .None

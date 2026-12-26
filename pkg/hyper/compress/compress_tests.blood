@@ -33,7 +33,7 @@ priv layer TextLive: Text {
 priv fn coding(path: str, headers: str) -> str needs { hyper.App } { hyper.call(.Get, path, headers).header("Content-Encoding") ?? "" }
 
 test "the body comes back whole from zstd and from gzip" {
-    provide { TextLive, Text.App, Plugin(Config {}) } {
+    provide { std.sys.Stdio.Null, TextLive, Text.App, Plugin(Config {}) } {
         let z = hyper.call(.Get, "/text", "Accept-Encoding: gzip, zstd\r\n")
         assert z.header("Content-Encoding") == .Some("zstd") && z.header("Vary") == .Some("Accept-Encoding") && z.body.len() < 200
         assert std.compress.zstd.decompress(z.body.as_bytes(), 10_000)?.len() == 5000
@@ -44,7 +44,7 @@ test "the body comes back whole from zstd and from gzip" {
 }
 
 test "what must stay as it is stays" {
-    provide { TextLive, Text.App, Plugin(Config {}) } {
+    provide { std.sys.Stdio.Null, TextLive, Text.App, Plugin(Config {}) } {
         let accept = "Accept-Encoding: gzip\r\n"
         assert coding("/text", "") == "" && coding("/text", "Accept-Encoding: br, *\r\n") == ""
         assert coding("/text", accept.concat("X-Size: 1000\r\n")) == ""
@@ -59,7 +59,7 @@ test "what must stay as it is stays" {
 }
 
 test "a request with ambient credentials is not compressed, unless the operation says so" {
-    provide { TextLive, Text.App, Plugin(Config {}) } {
+    provide { std.sys.Stdio.Null, TextLive, Text.App, Plugin(Config {}) } {
         let accept = "Accept-Encoding: gzip\r\n"
         assert coding("/text", accept.concat("Cookie: sid=1\r\n")) == ""
         assert coding("/text", accept.concat("Authorization: Basic YTpi\r\n")) == ""
@@ -78,12 +78,14 @@ priv layer Late: hyper.App needs { hyper.App } {
 }
 
 test "a strong tag becomes weak" {
-    provide { TextLive, Text.App, Late, Plugin(Config {}) } {
+    provide { std.sys.Stdio.Null, TextLive, Text.App, Late, Plugin(Config {}) } {
         assert hyper.call(.Get, "/text", "Accept-Encoding: gzip\r\nX-Late: \"v1\"\r\n").header("ETag") == .Some("W/\"v1\"")
         assert hyper.call(.Get, "/text", "Accept-Encoding: gzip\r\nX-Set: ETag=\"v1\"\r\n").header("ETag") == .Some("W/\"v1\"")
     }
 }
 
 test "a level that gzip does not have is refused at boot" {
-    assert (try checked_level(Config { gzip_level: 0 })).is_err() && (try checked_level(Config { gzip_level: 10 })).is_err()
+    provide { std.sys.Stdio.Null } {
+        assert (try checked_level(Config { gzip_level: 0 })).is_err() && (try checked_level(Config { gzip_level: 10 })).is_err()
+    }
 }

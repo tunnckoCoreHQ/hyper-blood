@@ -22,14 +22,17 @@ pub struct Times { priv window_ms: u64, priv cooldown_ms: u64, priv failures: u6
 @derive(Copy)
 pub struct Permit { priv trial: bool }
 
+/// The config in numbers. An operation can call it for each request, so it writes nothing.
 pub fn Config.check(config: Config) -> Times fails { hyper.BadConfig } {
     let window_ms = hyper.store.duration_ms(config.window) ?? 0
     let cooldown_ms = hyper.store.duration_ms(config.cooldown) ?? 0
     let max = hyper.store.MAX_TTL_MS
-    if window_ms == 0 || cooldown_ms == 0 || window_ms > max || cooldown_ms > max { fail hyper.BadConfig { plugin: "circuit", reason: "`window` and `cooldown` are times such as `30s`" } }
-    if config.failures == 0 || config.successes == 0 { fail hyper.BadConfig { plugin: "circuit", reason: "`failures` and `successes` are at least 1" } }
+    if window_ms == 0 || cooldown_ms == 0 || window_ms > max || cooldown_ms > max { fail hyper.BadConfig { plugin: "circuit", reason: "`window` is `${config.window}` and `cooldown` is `${config.cooldown}`: both take a time such as `30s`" } }
+    if config.failures == 0 || config.successes == 0 { fail hyper.BadConfig { plugin: "circuit", reason: "`failures` is ${config.failures} and `successes` is ${config.successes}: both take 1 or more" } }
     Times { window_ms, cooldown_ms, failures: config.failures, successes: config.successes }
 }
+
+priv fn times_of(config: Config) -> Times needs { std.sys.Stdio } fails { hyper.BadConfig } { Config.check(config) catch { e => fail hyper.stopped(e) } }
 
 priv fn part(name: str, what: str) -> str { hyper.store.key("circuit", [name.clone(), what.clone()]) }
 
@@ -92,11 +95,11 @@ pub fn reset(name: str) needs { hyper.store.Store } fails { hyper.store.Unavaila
 }
 
 priv fn name_of(e: hyper.Endpoint) -> Option<str> fails { hyper.BadSetting } { e.setting<str>("circuit", "a name", { t => if t.is_empty() { .None } else { .Some(t.clone()) } })? }
-priv fn names() -> Map<u32, str> needs { hyper.App } fails { hyper.BadConfig } { hyper.settings<str>("circuit", { e => try name_of(e) })? }
+priv fn names() -> Map<u32, str> needs { hyper.App, std.sys.Stdio } fails { hyper.BadConfig } { hyper.settings<str>("circuit", { e => try name_of(e) })? }
 
 /// Guards the operations with `@hyper.meta(circuit: "payments")`. Those with the same name share a breaker. An answer of `500` or more is a failure.
-pub layer Plugin(config: Config): hyper.App needs { hyper.App, hyper.store.Store, std.sys.Clock } fails { hyper.BadConfig } {
-    let times: Times = Config.check(config)?
+pub layer Plugin(config: Config): hyper.App needs { hyper.App, hyper.store.Store, std.sys.Clock, std.sys.Stdio } fails { hyper.BadConfig } {
+    let times: Times = times_of(config)?
     let guarded: Map<u32, str> = names()?
 
     fn spec() -> hyper.Spec {

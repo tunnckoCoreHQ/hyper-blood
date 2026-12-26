@@ -11,16 +11,16 @@ pub struct MetricsConfig {
 
 priv struct Numbers { all: metrics.Registry, seconds: metrics.HistogramVec }
 
-priv fn numbers(c: MetricsConfig) -> Numbers fails { hyper.BadConfig } {
-    if !c.open && c.token.len() < 16 { fail hyper.BadConfig { plugin: "metrics", reason: "write a `token` of 16 characters or more, or `open: true`" } }
-    if !c.path.starts_with("/") { fail hyper.BadConfig { plugin: "metrics", reason: "`path` starts with `/`" } }
+priv fn numbers(c: MetricsConfig) -> Numbers needs { std.sys.Stdio } fails { hyper.BadConfig } {
+    if !c.open && c.token.len() < 16 { fail hyper.refused("metrics", "`token` has less than 16 characters: write a longer one, or `open: true`") }
+    if !c.path.starts_with("/") { fail hyper.refused("metrics", "`${c.path}` in `path` does not start with `/`") }
     let all = metrics.Registry.new()
     let made = try all.histogram_vec("http_server_request_duration_seconds", "How long a request took.", ["http_request_method", "http_route", "http_response_status_code"], metrics.default_buckets())
     match move made {
         .Ok(seconds) => Numbers { all, seconds },
         .Err(_) => {
             metrics.Registry.close(move all)
-            fail hyper.BadConfig { plugin: "metrics", reason: "the registry refused the metric" }
+            fail hyper.refused("metrics", "the registry refused the metric")
         },
     }
 }
@@ -31,7 +31,7 @@ priv fn close(move n: Numbers) {
     metrics.Registry.close(move all)
 }
 
-pub layer Metrics(move config: MetricsConfig): hyper.App needs { hyper.App, std.sys.Clock } fails { hyper.BadConfig } {
+pub layer Metrics(move config: MetricsConfig): hyper.App needs { hyper.App, std.sys.Clock, std.sys.Stdio } fails { hyper.BadConfig } {
     let kept: Numbers = numbers(config)?
     defer close(move kept)
 

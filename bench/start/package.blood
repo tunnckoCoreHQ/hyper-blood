@@ -1,0 +1,11 @@
+/// Every way in which a start can fail, for `bench/start/check.sh`.
+Package {
+    name: "bench_start"
+    entry: "bench_start.main"
+    deps: [
+        Dep { name: "hyper", source: .Path { path: "../../pkg/hyper" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "hyper_cron", source: .Path { path: "../../pkg/hyper_cron" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "hyper_redis", source: .Path { path: "../../pkg/hyper_redis" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "hyper_sqlite", source: .Path { path: "../../pkg/hyper_sqlite" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+    ]
+}

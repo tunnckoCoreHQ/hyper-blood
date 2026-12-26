@@ -46,11 +46,11 @@ priv fn new_queue(service_name: str) -> otel.SharedBatchProcessor {
 /// the plugin. Send it only to services that may know the ids.
 pub fn traceparent(c: hyper.Ctx) -> str { c.get(hyper.TRACEPARENT) ?? "" }
 
-priv fn open_tracer(c: Config) -> std.sync.Shared<std.sync.Mutex<otel.Tracer>> needs { std.sys.Random } fails { hyper.BadConfig } {
-    if !(c.ratio >= 0.0 && c.ratio <= 1.0) { fail hyper.BadConfig { plugin: "otel", reason: "`ratio` is 0 to 1" } }
+priv fn open_tracer(c: Config) -> std.sync.Shared<std.sync.Mutex<otel.Tracer>> needs { std.sys.Random, std.sys.Stdio } fails { hyper.BadConfig } {
+    if !(c.ratio >= 0.0 && c.ratio <= 1.0) { fail hyper.refused("otel", "`ratio` is ${c.ratio}, and takes 0 to 1") }
     let config = otel.TracerConfig { scope: otel.Scope.new("hyper"), sampler: otel.Sampler.parent_based(otel.SampleRule.ratio(c.ratio)) }
     let tracer: otel.Tracer = try { otel.Tracer.new(config)? } catch {
-        _ => fail hyper.BadConfig { plugin: "otel", reason: "the system gives no random bytes" },
+        _ => fail hyper.refused("otel", "the system gives no random bytes"),
     }
     std.sync.Shared.new_mutex<otel.Tracer>(tracer)
 }
@@ -61,7 +61,7 @@ priv fn caller_of(c: hyper.Ctx) -> otel.SpanContext {
     otel.extract_trace_context_from_str(parent, c.header("tracestate") ?? "") ?? otel.SpanContext.invalid()
 }
 
-pub layer Plugin(config: Config): hyper.App needs { hyper.App, Spans, std.sys.Clock, std.sys.Random } fails { hyper.BadConfig } {
+pub layer Plugin(config: Config): hyper.App needs { hyper.App, Spans, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { hyper.BadConfig } {
     let tracer: std.sync.Shared<std.sync.Mutex<otel.Tracer>> = open_tracer(config)?
 
     fn handle(mut c: hyper.Ctx) -> http.Response {

@@ -51,6 +51,8 @@ kill "$parent"
 wait "$parent"
 
 start 2
+# The second child starts when the first one is up.
+for _ in $(seq 60); do [ "$(running)" = 3 ] && break; sleep 0.05; done
 is "there are two children" "$(running)" 3
 kill -9 "$parent"
 wait "$parent" 2> /dev/null

@@ -16,8 +16,8 @@ pub struct Config {
     pub max_age: u64 = 600,
 }
 
-priv fn refuse(reason: str) fails { hyper.BadConfig } {
-    fail hyper.BadConfig { plugin: "cors", reason: reason.clone() }
+priv fn refuse(reason: str) needs { std.sys.Stdio } fails { hyper.BadConfig } {
+    fail hyper.refused("cors", reason)
 }
 
 /// Whether `o` is an origin as a browser writes it: a scheme and a host, without a path.
@@ -27,7 +27,7 @@ priv fn is_origin(o: str) -> bool {
         && hyper.internal.header_safe(o) && std.text.ascii_lower_str(o) == o
 }
 
-priv fn compile(c: Config) -> http.CorsConfig fails { hyper.BadConfig } {
+priv fn compile(c: Config) -> http.CorsConfig needs { std.sys.Stdio } fails { hyper.BadConfig } {
     if c.any_origin && c.credentials {
         refuse("a browser sends no cookies when every origin may read the answer: list the origins")?
     }
@@ -35,8 +35,8 @@ priv fn compile(c: Config) -> http.CorsConfig fails { hyper.BadConfig } {
         refuse("set `origins` or `any_origin`, not both")?
     }
     for o in c.origins {
-        if o == "*" { refuse("`*` lets every site read the answers: list the origins, or set `any_origin: true`")? }
-        if !is_origin(o) { refuse("`$o` is not an origin: write it as `https://app.example.com`, without a path")? }
+        if o == "*" { refuse("`*` in `origins` lets every site read the answers: list the origins, or set `any_origin: true`")? }
+        if !is_origin(o) { refuse("${hyper.shown(o)} in `origins` is not an origin: write it as `https://app.example.com`, without a path")? }
     }
     for text in [c.methods.clone(), c.headers.clone(), c.expose.clone()] {
         if !hyper.internal.header_safe(text) { refuse("a list of methods or headers holds a control character")? }
@@ -52,7 +52,7 @@ priv fn compile(c: Config) -> http.CorsConfig fails { hyper.BadConfig } {
 }
 
 /// Answers each preflight, and marks each other answer, also a `404` and an error.
-pub layer Plugin(move config: Config): hyper.App needs { hyper.App } fails { hyper.BadConfig } {
+pub layer Plugin(move config: Config): hyper.App needs { hyper.App, std.sys.Stdio } fails { hyper.BadConfig } {
     let cors: http.CorsConfig = compile(config)?
 
     fn handle(mut c: hyper.Ctx) -> http.Response {

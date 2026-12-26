@@ -18,8 +18,8 @@ pub struct Config {
 
 priv const NONCE: str = "csp.nonce"
 
-priv fn refuse(reason: str) fails { hyper.BadConfig } {
-    fail hyper.BadConfig { plugin: "csp", reason: reason.clone() }
+priv fn refuse(reason: str) needs { std.sys.Stdio } fails { hyper.BadConfig } {
+    fail hyper.refused("csp", reason)
 }
 
 priv fn defaults() -> Vec<(str, str)> {
@@ -54,7 +54,7 @@ priv struct Policy {
     style: str,
 }
 
-priv fn compile(c: Config) -> Policy fails { hyper.BadConfig } {
+priv fn compile(c: Config) -> Policy needs { std.sys.Stdio } fails { hyper.BadConfig } {
     let all = defaults()
     for (name, value) in c.directives {
         if name.is_empty() || name.contains(" ") || !hyper.internal.header_safe(name) || name.contains(";") {
@@ -108,7 +108,7 @@ priv fn fresh_nonce() -> str needs { std.sys.Random } {
     std.text.to_hex(bytes)
 }
 
-pub layer Plugin(move config: Config): hyper.App needs { hyper.App, std.sys.Random } fails { hyper.BadConfig } {
+pub layer Plugin(move config: Config): hyper.App needs { hyper.App, std.sys.Random, std.sys.Stdio } fails { hyper.BadConfig } {
     let policy: Policy = compile(config)?
     let extra: Vec<(str, str)> = siblings(config)
 

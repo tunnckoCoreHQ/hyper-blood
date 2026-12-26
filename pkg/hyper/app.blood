@@ -68,7 +68,7 @@ pub layer Http: http.App needs { App } {
 }
 
 /// Serves the app on `127.0.0.1`, one request at a time, until `SIGINT` or `SIGTERM`. [[run]] has the options.
-pub fn serve(port: u16) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } { hyper.internal.serve_alone(Serve { port, workers: 0 })? }
+pub fn serve(port: u16) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError, http.RouteConflict } { hyper.internal.serve_alone(Serve { port, workers: 0 })? }
 
 /// Answers one request in memory, through every plugin.
 pub fn call(method: http.Method, target: str, headers: str = "", body: str = "") -> http.Response needs { App } {

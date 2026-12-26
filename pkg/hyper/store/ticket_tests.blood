@@ -6,7 +6,7 @@ struct Invite { email: str }
 fn all(_: Invite) -> bool { true }
 
 test "a ticket works once, for the one that it fits" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, Memory(1_000_000) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, Memory(1_000_000) } {
         let code = issue("invite", Invite { email: "ada@example" }, 1000)?
         assert code.len() == 43 && look<Invite>("invite", code)? == .Some(Invite { email: "ada@example" })
         // The store never sees the secret.
@@ -21,7 +21,7 @@ test "a ticket works once, for the one that it fits" {
 }
 
 test "a ticket ends with its time, and one that is something else is none" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, Memory(1_000_000) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, Memory(1_000_000) } {
         let code = issue("invite", Invite { email: "ada" }, 1000)?
         std.sys.Clock.TestControl.advance(std.time.millis(1001))
         assert take<Invite>("invite", code, { i => all(i) })? is .None
@@ -31,7 +31,7 @@ test "a ticket ends with its time, and one that is something else is none" {
 }
 
 test "a ticket stays when the check fails or the store dies" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, Memory(1_000_000), hyper.testing.StoreSwitch } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, Memory(1_000_000), hyper.testing.StoreSwitch } {
         let code = issue("invite", Invite { email: "ada" }, 0)?
         let refused = try { take<Invite>("invite", code, { _ => fail std.NotFound {} })?; false } catch { std.NotFound { .. } => true, Unavailable { .. } => false }
         assert refused

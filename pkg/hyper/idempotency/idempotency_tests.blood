@@ -62,7 +62,7 @@ fn order(key: str, item: str, more: str = "") -> http.Response needs { hyper.App
 }
 
 test "a retry gets the first answer, and the operation runs once" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, PayLive, Pay.App, Plugin(Config {}), Fake() } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, PayLive, Pay.App, Plugin(Config {}), Fake() } {
         let first = order("k1", "tea")
         assert first.status == 201 && body_of(first) == "tea 1" && first.header("Set-Cookie").is_some() && first.header("Idempotent-Replayed") is .None
         let again = order("k1", "tea")
@@ -78,7 +78,7 @@ test "a retry gets the first answer, and the operation runs once" {
 }
 
 test "a key belongs to its caller, its URL and its body" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, PayLive, Pay.App, Plugin(Config {}), Fake() } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, PayLive, Pay.App, Plugin(Config {}), Fake() } {
         assert body_of(order("k", "tea", "X-User: ada\r\n")) == "tea 1" && body_of(order("k", "tea", "X-User: bob\r\n")) == "tea 2"
         assert body_of(order("k", "tea", "Authorization: Bearer a\r\n")) == "tea 3" && body_of(order("k", "tea", "Authorization: Bearer b\r\n")) == "tea 4"
         assert body_of(order("k", "tea", "Cookie: a=1\r\nCookie: b=1\r\n")) == "tea 5" && body_of(order("k", "tea", "Cookie: a=1\r\nCookie: b=2\r\n")) == "tea 6"
@@ -90,7 +90,7 @@ test "a key belongs to its caller, its URL and its body" {
 }
 
 test "a failed run can be tried again, and a refusal is not kept" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, PayLive, Pay.App, Plugin(Config {}), Fake() } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, PayLive, Pay.App, Plugin(Config {}), Fake() } {
         assert hyper.call(.Post, "/broken", "Idempotency-Key: k\r\n").status == 500
         let next = hyper.call(.Post, "/broken", "Idempotency-Key: k\r\n")
         assert next.status == 200 && next.header("Idempotent-Replayed") is .None
@@ -104,7 +104,7 @@ test "a failed run can be tried again, and a refusal is not kept" {
 }
 
 test "the header is required, ignored or refused as the operation says" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, PayLive, Pay.App, Plugin(Config {}) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, PayLive, Pay.App, Plugin(Config {}) } {
         assert body_of(hyper.call(.Post, "/orders/1/pay")).contains("idempotency_key_missing")
         assert body_of(hyper.call(.Post, "/off", "Idempotency-Key: k\r\n")) == "1" && body_of(hyper.call(.Post, "/off", "Idempotency-Key: k\r\n")) == "2"
         assert body_of(hyper.call(.Get, "/read", "Idempotency-Key: k\r\n")) == "3" && body_of(hyper.call(.Get, "/read", "Idempotency-Key: k\r\n")) == "4"
@@ -123,7 +123,7 @@ layer StoreDies: Pay needs { Pay, hyper.store.Store } {
 }
 
 test "a store that dies while the operation runs loses no answer, and nothing runs again before the lock ends" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), hyper.testing.StoreSwitch, RunsLive, PayLive, StoreDies, Pay.App, Plugin(Config {}), Fake() } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), hyper.testing.StoreSwitch, RunsLive, PayLive, StoreDies, Pay.App, Plugin(Config {}), Fake() } {
         assert body_of(order("k", "tea")) == "tea 1"
         assert order("k", "tea").status == 503
 
@@ -137,12 +137,12 @@ test "a store that dies while the operation runs loses no answer, and nothing ru
 }
 
 test "a config that makes no sense stops the start" {
-    let ok = try { provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, PayLive, Pay.App, Plugin(Config { lock: "soon" }) } { true } } catch { hyper.BadConfig { .. } => false, hyper.store.Unavailable { .. } => true }
+    let ok = try { provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, PayLive, Pay.App, Plugin(Config { lock: "soon" }) } { true } } catch { hyper.BadConfig { .. } => false, hyper.store.Unavailable { .. } => true }
     assert !ok
 }
 
 test "the description has the header where it is required, and the answers" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, PayLive, Pay.App, Plugin(Config {}) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, PayLive, Pay.App, Plugin(Config {}) } {
         for e in hyper.App.spec().endpoints {
             assert e.params.any({ p => p.wire == "Idempotency-Key" && p.required }) == (e.name == "pay")
             assert e.failures.any({ f => f.code == "idempotency_in_flight" }) == (e.name != "read" && e.name != "off")

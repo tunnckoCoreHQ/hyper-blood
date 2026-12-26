@@ -36,8 +36,8 @@ priv fn is_forwarded(name: str) -> bool {
 
 priv struct Target { base: str, path: str, prefix: str }
 
-priv fn refuse(reason: str) fails { hyper.BadConfig } {
-    fail hyper.BadConfig { plugin: "proxy", reason: reason.clone() }
+priv fn refuse(reason: str) needs { std.sys.Stdio } fails { hyper.BadConfig } {
+    fail hyper.refused("proxy", reason)
 }
 
 priv fn trimmed(path: str) -> str {
@@ -46,14 +46,14 @@ priv fn trimmed(path: str) -> str {
     out
 }
 
-priv fn compile(c: Config) -> Target fails { hyper.BadConfig } {
+priv fn compile(c: Config) -> Target needs { std.sys.Stdio } fails { hyper.BadConfig } {
     let url: http.Url = try { http.parse_url(c.target)? } catch {
         _ => { refuse("`target` is not a URL, such as `http://10.0.0.7:9000`")?; return Target { base: "", path: "", prefix: "" } },
     }
     if url.target.contains("?") || c.target.contains("#") { refuse("`target` has a query or a fragment")? }
     let prefix = trimmed(c.prefix)
-    if !prefix.is_empty() && !prefix.starts_with("/") { refuse("`prefix` starts with `/`")? }
-    if c.scheme != "http" && c.scheme != "https" { refuse("`scheme` is `http` or `https`")? }
+    if !prefix.is_empty() && !prefix.starts_with("/") { refuse("`$prefix` in `prefix` does not start with `/`")? }
+    if c.scheme != "http" && c.scheme != "https" { refuse("`${c.scheme}` in `scheme` is not `http` or `https`")? }
     for (name, value) in c.headers {
         if !http.is_valid_header(name, value) || stays_here(std.text.ascii_lower_str(name)) { refuse("the header `$name` cannot be set")? }
     }
@@ -192,7 +192,7 @@ priv fn url_of(c: hyper.Ctx, t: Target, strip: bool) -> Option<str> fails { http
 }
 
 /// Passes on every request below `prefix`, before the routes of the app.
-pub layer Plugin(move config: Config): hyper.App needs { hyper.App, std.Log, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup } fails { hyper.BadConfig } {
+pub layer Plugin(move config: Config): hyper.App needs { hyper.App, std.Log, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, http.HostLookup } fails { hyper.BadConfig } {
     let target: Target = compile(config)?
 
     fn handle(mut c: hyper.Ctx) -> http.Response {

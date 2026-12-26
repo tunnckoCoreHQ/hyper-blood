@@ -21,9 +21,9 @@ struct MemoryState { kinds: Vec<MemoryKind>, key: std.crypto.SipKey, max_bytes: 
 /// More words than this share one kind, so that keys without a fixed word cannot make a list without an end.
 const MAX_KINDS: u64 = 64
 
-priv fn memory_state(max_bytes: u64) -> std.sync.Shared<std.sync.Mutex<MemoryState>> needs { std.sys.Random } fails { Unavailable } {
-    if max_bytes == 0 { fail Unavailable { why: "max_bytes must be more than 0" } }
-    let key = try { std.crypto.SipKey.random()? } catch { e => fail Unavailable { why: "no random bytes: $e" } }
+priv fn memory_state(max_bytes: u64) -> std.sync.Shared<std.sync.Mutex<MemoryState>> needs { std.sys.Random, std.sys.Stdio } fails { Unavailable } {
+    if max_bytes == 0 { fail hyper.stopped(Unavailable { why: "`max_bytes` is 0, and takes 1 or more" }) }
+    let key = try { std.crypto.SipKey.random()? } catch { e => fail hyper.stopped(Unavailable { why: "no random bytes: $e" }) }
     std.sync.Shared.new_mutex<MemoryState>(MemoryState { kinds: [], key, max_bytes })
 }
 
@@ -101,7 +101,7 @@ priv fn memory_put(mut s: MemoryState, key: str, value: str, until: u64, now: u6
 /// Holds at most about `max_bytes`. When it is full, the kind of key that holds the most bytes gives up what nobody used for the longest time. The kind is the word before the first `:`.
 ///
 /// The entries end with the process, and other processes do not see them.
-pub layer Memory(max_bytes: u64): Store needs { std.sys.Clock, std.sys.Random } fails { Unavailable } {
+pub layer Memory(max_bytes: u64): Store needs { std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Unavailable } {
     let state: std.sync.Shared<std.sync.Mutex<MemoryState>> = memory_state(max_bytes)?
 
     fn get(key: str) -> Option<str> fails { Unavailable } {

@@ -14,6 +14,8 @@ work=$(mktemp -d)
 server=
 finish() {
   [ -z "$server" ] || kill "$server" 2> /dev/null || true
+  # Blood keeps a store for the workspace of the Blood client, and nothing uses it again.
+  if [ "$language" = blood ] && [ -d "$work/app" ]; then bash "$root/tools/free-store.sh" "$(cd "$work/app" && pwd -P)" || true; fi
   if [ -n "${KEEP:-}" ]; then echo "kept $work"; else rm -rf "$work"; fi
 }
 trap finish EXIT

@@ -55,7 +55,7 @@ pub fn supervise(options: Serve, children: u64 = 1) -> Option<Serve> needs { std
         own.child = child
         return .Some(own)
     }
-    let code = sp_watch(options, children)?
+    let code = sp_watch(options, children) catch { e => fail stopped(e) }
     if code != 0 { std.sys.Process.exit(code) }
     .None
 }
@@ -160,6 +160,8 @@ priv fn sp_look(mut slots: Vec<SpSlot>, place: Place, up: bool, stopping: bool) 
     for i in 0..slots.len() {
         let ended = sp_ended(mut slots[i])
         if stopping || end is .Some(_) { continue }
+        // One child shows whether the server starts at all. Several would all say the same reason.
+        if !up && i > 0 { break }
         end = sp_turn(mut slots[i], place, Child { index: i, count: slots.len() }, ended, up)
         if end is .Some(_) { sp_signal(slots, 15) }
     }

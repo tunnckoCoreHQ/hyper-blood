@@ -14,8 +14,8 @@ priv struct Net { hi: u64, lo: u64, bits: u64 }
 
 priv const MAPPED: u64 = 0xffff_0000_0000
 
-priv fn refuse(reason: str) fails { hyper.BadConfig } {
-    fail hyper.BadConfig { plugin: "ip_filter", reason: reason.clone() }
+priv fn refuse(reason: str) needs { std.sys.Stdio } fails { hyper.BadConfig } {
+    fail hyper.refused("ip_filter", reason)
 }
 
 priv fn halves(ip: http.Ip) -> (u64, u64) {
@@ -27,7 +27,7 @@ priv fn front(x: u64, bits: u64) -> u64 {
     if bits == 0 { 0 } else if bits >= 64 { x } else { x & (std.u64.MAX << (64 - bits)) }
 }
 
-priv fn network(rule: str) -> Net fails { hyper.BadConfig } {
+priv fn network(rule: str) -> Net needs { std.sys.Stdio } fails { hyper.BadConfig } {
     let slash: u64 = rule.find("/") ?? rule.len()
     let .Some(ip) = http.parse_ip(rule[0..slash]) else { refuse("`$rule` is not an address or a network, such as `10.0.0.0/8`")?; return Net { hi: 0, lo: 0, bits: 128 } }
     let shift: u64 = if ip is .V4 { .. } { 96 } else { 0 }
@@ -55,7 +55,7 @@ priv struct Rules {
     deny: Vec<Net>,
 }
 
-priv fn compile(c: Config) -> Rules fails { hyper.BadConfig } {
+priv fn compile(c: Config) -> Rules needs { std.sys.Stdio } fails { hyper.BadConfig } {
     if c.allow is .None && c.deny.is_empty() { refuse("it has no `allow` and no `deny`")? }
     let deny: Vec<Net> = [network(r)? for r in c.deny]
     let .Some(list) = c.allow else { return Rules { allow: .None, deny } }
@@ -74,7 +74,7 @@ priv fn denied() -> hyper.FailureSpec {
     hyper.FailureSpec { status: 403, code: "ip_denied", message: "This address has no access." }
 }
 
-pub layer Plugin(move config: Config): hyper.App needs { hyper.App } fails { hyper.BadConfig } {
+pub layer Plugin(move config: Config): hyper.App needs { hyper.App, std.sys.Stdio } fails { hyper.BadConfig } {
     let rules: Rules = compile(config)?
 
     fn spec() -> hyper.Spec {

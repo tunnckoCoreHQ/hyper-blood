@@ -35,7 +35,7 @@ pub struct RemoteKeys {
 /// `kid` causes a new fetch, so a rotated key works at once.
 ///
 /// Give it a client without `http.Client.Redirects`: whoever answers this request can sign in as anyone.
-pub layer Keys.Remote(move config: RemoteKeys): Keys needs { http.Client, std.sys.Clock } fails { Error } {
+pub layer Keys.Remote(move config: RemoteKeys): Keys needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { Error } {
     let state: std.sync.Shared<std.sync.Mutex<hyper.internal.Fetched<KeySet>>> = remote_state(config)?
 
     fn verify(token: str) -> Jws fails { Error } { hyper.internal.remote_verify(config, state, token)? }
@@ -66,8 +66,8 @@ pub fn hyper.internal.remote_verify(c: RemoteKeys, state: std.sync.Shared<std.sy
 
 priv fn picked(set: KeySet, head: Header) -> Option<Key> { match set.pick(head.alg, head.kid) { .Some(k) => .Some(k.to_owned()), .None => .None } }
 
-priv fn remote_state(c: RemoteKeys) -> std.sync.Shared<std.sync.Mutex<hyper.internal.Fetched<KeySet>>> fails { Error } {
-    if !is_safe_url(c.url) { fail .BadKey { why: "the URL of the keys must use https" } }
+priv fn remote_state(c: RemoteKeys) -> std.sync.Shared<std.sync.Mutex<hyper.internal.Fetched<KeySet>>> needs { std.sys.Stdio } fails { Error } {
+    if !is_safe_url(c.url) { fail hyper.stopped(Error.BadKey { why: "${hyper.shown(c.url)} in `url` is not an https address" }) }
     hyper.internal.nothing_fetched<KeySet>()
 }
 

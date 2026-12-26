@@ -70,7 +70,7 @@ fn body(path: str, headers: str = "") -> str needs { hyper.App } { std.text.from
 fn how(path: str, headers: str = "") -> str needs { hyper.App } { hyper.call(.Get, path, headers).header("X-Cache") ?? "-" }
 
 test "a kept answer comes back until it is too old, and the query is part of the key" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, NewsLive, News.App, Plugin(Config {}), Fake() } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, NewsLive, News.App, Plugin(Config {}), Fake() } {
         let first = hyper.call(.Get, "/news")
         assert first.header("X-Cache") == .Some("miss") && first.header("Cache-Control") == .Some("private, max-age=60, stale-while-revalidate=300")
         std.sys.Clock.TestControl.advance(std.time.seconds(10))
@@ -85,7 +85,7 @@ test "a kept answer comes back until it is too old, and the query is part of the
 }
 
 test "no caller gets the answer of another" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, NewsLive, News.App, Plugin(Config {}), Fake() } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, NewsLive, News.App, Plugin(Config {}), Fake() } {
         assert body("/mine", "X-User: ada\r\n") == "ada 1" && body("/mine", "X-User: ada\r\n") == "ada 1" && body("/mine", "X-User: bob\r\n") == "bob 2"
         assert hyper.call(.Get, "/mine").status == 401 && hyper.call(.Get, "/mine", "X-User: ada\r\nX-Scopes: other\r\n").status == 403
         assert body("/news") == "news 3" && body("/news", "Authorization: Bearer a\r\n") == "news 4" && body("/news", "Authorization: Bearer b\r\n") == "news 5" && body("/news", "Cookie: s=1\r\n") == "news 6"
@@ -95,13 +95,13 @@ test "no caller gets the answer of another" {
 }
 
 test "an auth plugin on the inside keeps the cache empty" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, NewsLive, News.App, Fake(), Plugin(Config {}) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, NewsLive, News.App, Fake(), Plugin(Config {}) } {
         assert body("/news", "X-User: ada\r\n") == "news 1" && body("/news", "X-User: bob\r\n") == "news 2"
     }
 }
 
 test "what may not be shared or is not whole is never kept" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, NewsLive, News.App, Plugin(Config { max_bytes: 4000 }) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, NewsLive, News.App, Plugin(Config { max_bytes: 4000 }) } {
         for kind in ["cookie", "late-cookie", "private", "no-store", "any", "stream", "missing", "partial", "big"] {
             let _ = hyper.call(.Get, "/kinds/$kind")
             assert how("/kinds/$kind") != "hit"
@@ -112,7 +112,7 @@ test "what may not be shared or is not whole is never kept" {
 }
 
 test "Vary keeps the answers for two languages apart" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, NewsLive, News.App, Plugin(Config {}) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, NewsLive, News.App, Plugin(Config {}) } {
         assert body("/kinds/lang", "Accept-Language: de\r\n") == "de 1" && body("/kinds/lang", "Accept-Language: fr\r\n") == "fr 2"
         assert body("/kinds/lang", "Accept-Language: de\r\n") == "de 1" && body("/kinds/lang", "Accept-Language: fr\r\n") == "fr 2" && body("/kinds/lang") == "- 3"
         assert hyper.call(.Get, "/kinds/lang").header("Cache-Control") == .Some("public, max-age=5")
@@ -123,7 +123,7 @@ test "Vary keeps the answers for two languages apart" {
 }
 
 test "an old answer is there while one request makes a new one" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, NewsLive, News.App, Plugin(Config {}) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, NewsLive, News.App, Plugin(Config {}) } {
         assert body("/news") == "news 1"
         std.sys.Clock.TestControl.advance(std.time.seconds(61))
         // Another process makes the new answer.
@@ -136,7 +136,7 @@ test "an old answer is there while one request makes a new one" {
 }
 
 test "purge drops the answers with the tag" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, NewsLive, News.App, Plugin(Config {}) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, NewsLive, News.App, Plugin(Config {}) } {
         assert body("/news") == "news 1" && body("/news?page=2") == "news 2" && body("/kinds/x") == "- 3"
         assert hyper.call(.Post, "/news").status == 200
         assert body("/news") == "news 4" && body("/news?page=2") == "news 5" && body("/kinds/x") == "- 3" && body("/news") == "news 4"
@@ -144,7 +144,7 @@ test "purge drops the answers with the tag" {
 }
 
 test "a failed refresh leaves the old answer" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, NewsLive, News.App, Plugin(Config {}) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), RunsLive, NewsLive, News.App, Plugin(Config {}) } {
         assert body("/kinds/broken") == "- 1"
         Runs.break_now(true)
         std.sys.Clock.TestControl.advance(std.time.seconds(61))

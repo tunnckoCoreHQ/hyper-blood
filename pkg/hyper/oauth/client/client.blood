@@ -191,7 +191,7 @@ priv fn number(json: str, name: str) -> Option<i64> {
     if n >= 0.0 && n <= 1.0e12 { .Some(n.to_i64()) } else { .None }
 }
 
-priv fn bad(reason: str) -> hyper.BadConfig { hyper.BadConfig { plugin: "oauth.client", reason: reason.clone() } }
+priv fn bad(reason: str) -> hyper.BadConfig needs { std.sys.Stdio } { hyper.refused("oauth.client", reason) }
 
 /// The routes of one client.
 struct Paths { login: str, callback: str, logout: str, backchannel: str }
@@ -201,16 +201,16 @@ priv const RESERVED: [str; 13] = [
     "acr_values", "request", "dpop_jkt",
 ]
 
-priv fn settings_ok(c: Client) fails { hyper.BadConfig } {
+priv fn settings_ok(c: Client) needs { std.sys.Stdio } fails { hyper.BadConfig } {
     if c.name.is_empty() || !std.bytes.of_str(c.name).all({ b => (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' }) {
-        fail bad("a name has only the characters a to z, 0 to 9 and -")
+        fail bad("`${c.name}` in `name` is empty, or has a character that is not a to z, 0 to 9 or -")
     }
-    if !hyper.oauth.is_issuer(c.issuer) { fail bad("the issuer is an https address without a query") }
-    if c.client_id.is_empty() { fail bad("the client_id is missing") }
-    if !hyper.oauth.is_issuer(c.redirect_uri) { fail bad("the redirect_uri is an https address without a query") }
-    if c.id_token_alg.is_symmetric() { fail bad("an ID token is signed with a key pair, so the algorithm is not ${c.id_token_alg.name()}") }
-    if c.max_age is .Some(_) && !is_openid(c) { fail bad("max_age needs the scope openid") }
-    if !c.acr.is_empty() && !is_openid(c) { fail bad("acr needs the scope openid") }
+    if !hyper.oauth.is_issuer(c.issuer) { fail bad("${hyper.shown(c.issuer)} in `issuer` is not an https address without a query") }
+    if c.client_id.is_empty() { fail bad("`client_id` is empty") }
+    if !hyper.oauth.is_issuer(c.redirect_uri) { fail bad("${hyper.shown(c.redirect_uri)} in `redirect_uri` is not an https address without a query") }
+    if c.id_token_alg.is_symmetric() { fail bad("`id_token_alg` is ${c.id_token_alg.name()}, and an ID token is signed with a key pair") }
+    if c.max_age is .Some(_) && !is_openid(c) { fail bad("`max_age` needs the scope openid") }
+    if !c.acr.is_empty() && !is_openid(c) { fail bad("`acr` needs the scope openid") }
     if !is_openid(c) && !c.userinfo { fail bad("without the scope openid, only userinfo says who the person is") }
     for (k, _) in c.params {
         if RESERVED.any({ r => r == k }) { fail bad("the parameter $k has a field of its own") }
@@ -218,50 +218,50 @@ priv fn settings_ok(c: Client) fails { hyper.BadConfig } {
 }
 
 /// The paths of the app, and the addresses of the provider.
-priv fn addresses_ok(c: Client) fails { hyper.BadConfig } {
+priv fn addresses_ok(c: Client) needs { std.sys.Stdio } fails { hyper.BadConfig } {
     for p in [c.after_login.clone(), c.after_logout.clone(), c.error_page.clone()] {
-        if !p.is_empty() && hyper.oauth.local_path(p, "") != p { fail bad("$p is not a path of the app") }
+        if !p.is_empty() && hyper.oauth.local_path(p, "") != p { fail bad("${hyper.shown(p)} in `after_login`, `after_logout` or `error_page` is not a path of the app") }
     }
     for url in [c.userinfo_url.clone(), c.post_logout_redirect_uri.clone()] {
-        if !url.is_empty() && !hyper.oauth.is_safe_url(url) { fail bad("$url is not an https address") }
+        if !url.is_empty() && !hyper.oauth.is_safe_url(url) { fail bad("${hyper.shown(url)} in `userinfo_url` or `post_logout_redirect_uri` is not an https address") }
     }
     if c.metadata is .Some(m) {
-        if (try hyper.oauth.Metadata.parse(std.json.encode(m), c.issuer)) is .Err(e) { fail bad("the metadata is refused: $e") }
+        if (try hyper.oauth.Metadata.parse(std.json.encode(m), c.issuer)) is .Err(e) { fail bad("`metadata` is refused: $e") }
     }
 }
 
 /// Refuses what cannot work or is not safe, when the program starts.
-priv fn paths_of(c: Client) -> Paths fails { hyper.BadConfig } {
+priv fn paths_of(c: Client) -> Paths needs { std.sys.Stdio } fails { hyper.BadConfig } {
     settings_ok(c)?
     addresses_ok(c)?
     credentials_ok(c)?
 
     let base = "${c.prefix}/${c.name}"
-    if hyper.oauth.local_path(base, "") != base { fail bad("the prefix is a path that starts with /") }
+    if hyper.oauth.local_path(base, "") != base { fail bad("`${c.prefix}` in `prefix` is not a path that starts with `/`") }
     let host: u64 = (c.redirect_uri.find("://") ?? 0) + 3
-    let from: u64 = c.redirect_uri.find_from("/", host) ?? fail bad("the redirect_uri needs a path")
+    let from: u64 = c.redirect_uri.find_from("/", host) ?? fail bad("`redirect_uri` has no path, and needs one")
     let callback = "${c.redirect_uri[from..]}"
     let paths = Paths { login: "$base/login", callback, logout: "$base/logout", backchannel: "$base/backchannel" }
-    if paths.callback == paths.login || paths.callback == paths.logout || paths.callback == paths.backchannel { fail bad("the redirect_uri has the path of another route") }
+    if paths.callback == paths.login || paths.callback == paths.logout || paths.callback == paths.backchannel { fail bad("`redirect_uri` has the path of another route, `${paths.callback}`") }
     paths
 }
 
 priv fn is_openid(c: Client) -> bool { c.scopes.contains("openid") }
 
-priv fn credentials_ok(c: Client) fails { hyper.BadConfig } {
+priv fn credentials_ok(c: Client) needs { std.sys.Stdio } fails { hyper.BadConfig } {
     if !c.dpop_jwk.is_empty() {
-        let key = hyper.jose.Key.from_jwk(c.dpop_jwk) catch { e => fail bad("the dpop_jwk is refused: ${e.message()}") }
+        let key = hyper.jose.Key.from_jwk(c.dpop_jwk) catch { e => fail bad("`dpop_jwk` is refused: ${e.message()}") }
         let alg = key.alg().name()
-        if !hyper.oauth.DPOP_ALGS.any({ a => a == alg }) { fail bad("DPoP does not take $alg") }
+        if !hyper.oauth.DPOP_ALGS.any({ a => a == alg }) { fail bad("`dpop_jwk` is a key for $alg, and DPoP takes ${std.text.join([a.clone() for a in hyper.oauth.DPOP_ALGS], ", ")}") }
     }
     if signs(c) {
-        let key = hyper.jose.Key.from_jwk(c.key_jwk) catch { e => fail bad("the key_jwk is refused: ${e.message()}") }
-        if key.alg().is_symmetric() { fail bad("the key_jwk is a shared secret") }
+        let key = hyper.jose.Key.from_jwk(c.key_jwk) catch { e => fail bad("`key_jwk` is refused: ${e.message()}") }
+        if key.alg().is_symmetric() { fail bad("`key_jwk` is a shared secret, and must be a private key") }
         return
     }
     if c.auth is .None {
-        if !c.client_secret.is_empty() { fail bad("a client with the method none has no secret") }
+        if !c.client_secret.is_empty() { fail bad("`client_secret` is set, and a client with `auth: .None` has none") }
     } else if c.client_secret.is_empty() {
-        fail bad("the client_secret is missing")
+        fail bad("`client_secret` is empty")
     }
 }

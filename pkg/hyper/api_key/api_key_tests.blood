@@ -18,12 +18,12 @@ layer VaultLive: Vault {
 const CI: str = "sk_0123456789abcdef0123456789abcdef"
 const ROOT: str = "sk_fedcba9876543210fedcba9876543210"
 
-fn keys() -> Vec<Key> fails { hyper.BadConfig } { [Key.of("ci", CI, ["read"])?, Key.of("root", ROOT, ["admin", "read"])?] }
+fn keys() -> Vec<Key> needs { std.sys.Stdio } fails { hyper.BadConfig } { [Key.of("ci", CI, ["read"])?, Key.of("root", ROOT, ["admin", "read"])?] }
 fn text(r: http.Response) -> str { match r.body { .Text(t) => t.clone(), _ => "" } }
 
 test "a key in either header names its caller, and scopes hold" {
-    let known = keys()?
-    provide { VaultLive, Vault.App, Static(known), Auth(Config {}) } {
+    let known = provide { std.sys.Stdio.Null } { keys()? }
+    provide { std.sys.Stdio.Null, VaultLive, Vault.App, Static(known), Auth(Config {}) } {
         assert text(hyper.call(.Get, "/me", "X-API-Key: $CI\r\n")) == "ci api_key"
         assert text(hyper.call(.Get, "/me", "Authorization: bearer $ROOT\r\n")) == "root api_key"
         assert text(hyper.call(.Get, "/open")) == "nobody"
@@ -33,8 +33,8 @@ test "a key in either header names its caller, and scopes hold" {
 }
 
 test "a wrong or missing key is a 401 with a challenge" {
-    let known = keys()?
-    provide { VaultLive, Vault.App, Static(known), Auth(Config { realm: "a\", evil=\"1\r\nx: y" }) } {
+    let known = provide { std.sys.Stdio.Null } { keys()? }
+    provide { std.sys.Stdio.Null, VaultLive, Vault.App, Static(known), Auth(Config { realm: "a\", evil=\"1\r\nx: y" }) } {
         let none = hyper.call(.Get, "/me")
         assert none.status == 401 && none.header("WWW-Authenticate") == .Some("Bearer realm=\"a, evil=1x: y\"")
         let wrong = hyper.call(.Get, "/open", "X-API-Key: ${CI}x\r\n")
@@ -47,14 +47,14 @@ test "a wrong or missing key is a 401 with a challenge" {
 }
 
 test "the header, the prefix and bearer follow the config" {
-    let known = keys()?
-    provide { VaultLive, Vault.App, Static(known), Auth(Config { header: "X-Token", bearer: false, prefix: "sk_" }) } {
+    let known = provide { std.sys.Stdio.Null } { keys()? }
+    provide { std.sys.Stdio.Null, VaultLive, Vault.App, Static(known), Auth(Config { header: "X-Token", bearer: false, prefix: "sk_" }) } {
         assert hyper.call(.Get, "/me", "X-Token: $CI\r\n").status == 200
         assert hyper.call(.Get, "/me", "X-API-Key: $CI\r\n").status == 401
         assert hyper.call(.Get, "/me", "Authorization: Bearer $CI\r\n").status == 401
         assert hyper.call(.Get, "/open", "X-Token: pk_1\r\n").status == 401
     }
-    provide { VaultLive, Vault.App, Static(known), Auth(Config { prefix: "sk_" }) } {
+    provide { std.sys.Stdio.Null, VaultLive, Vault.App, Static(known), Auth(Config { prefix: "sk_" }) } {
         // Another plugin may know this token.
         assert text(hyper.call(.Get, "/open", "Authorization: Bearer eyJ.a.b\r\n")) == "nobody"
         assert hyper.call(.Get, "/open", "Authorization: Bearer sk_nope\r\n").status == 401
@@ -62,13 +62,15 @@ test "the header, the prefix and bearer follow the config" {
 }
 
 test "a short key, an empty key and a hash that is none are refused at boot" {
-    assert (try Key.of("ci", "")).is_err()
-    assert (try Key.of("ci", "                                        ")).is_err()
-    assert (try Key.of("ci", "short")).is_err()
-    for hash in ["", "abc", CI, "Z123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] {
-        let bad: Vec<Key> = [Key { id: "ci", hash: hash.clone() }]
-        let started = try { provide { Static(bad) } { true } } catch { hyper.BadConfig { .. } => false }
-        assert !started
+    provide { std.sys.Stdio.Null } {
+        assert (try Key.of("ci", "")).is_err()
+        assert (try Key.of("ci", "                                        ")).is_err()
+        assert (try Key.of("ci", "short")).is_err()
+        for hash in ["", "abc", CI, "Z123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] {
+            let bad: Vec<Key> = [Key { id: "ci", hash: hash.clone() }]
+            let started = try { provide { Static(bad) } { true } } catch { hyper.BadConfig { .. } => false }
+            assert !started
+        }
     }
 }
 
@@ -77,7 +79,7 @@ test "an issued key has its prefix, 256 bits, and a hash that finds it" {
         let (key, hash) = issue("sk_")?
         let (other, _) = issue("sk_")?
         assert key.starts_with("sk_") && key.len() == 46 && key != other && hash == hyper.auth.digest(key)
-        provide { VaultLive, Vault.App, Static([Key { id: "new", hash }]), Auth(Config {}) } {
+        provide { std.sys.Stdio.Null, VaultLive, Vault.App, Static([Key { id: "new", hash }]), Auth(Config {}) } {
             assert text(hyper.call(.Get, "/me", "X-API-Key: $key\r\n")) == "new api_key"
         }
     }

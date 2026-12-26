@@ -120,7 +120,7 @@ fn who(mut jar: hyper.testing.Visitor) -> str needs { hyper.App } { text_of(send
 fn days(n: i64) needs { std.sys.Clock.TestControl } { std.sys.Clock.Test.advance(std.time.seconds(n * 86400)) }
 
 test "a sign-in makes the caller, and a sign-out ends the session on the server" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}) } {
         let jar = hyper.testing.Visitor {}
         assert who(mut jar) == "nobody" && id_of(jar) == ""
         login(mut jar)
@@ -133,7 +133,7 @@ test "a sign-in makes the caller, and a sign-out ends the session on the server"
 }
 
 test "the cookie is __Host-, HttpOnly, Secure and Lax, and only the CSRF cookie is readable" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}) } {
         let jar = hyper.testing.Visitor {}
         let r = send(mut jar, .Post, "/login", "{\"name\":\"ada\"}")
         let lines = cookies(r)
@@ -146,7 +146,7 @@ test "the cookie is __Host-, HttpOnly, Secure and Lax, and only the CSRF cookie 
 }
 
 test "the store holds the hash of the id and never the id" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}) } {
         let jar = hyper.testing.Visitor {}
         login(mut jar)
         let held = hyper.store.Store.get("session:id:${hyper.auth.digest(id_of(jar))}")? ?? ""
@@ -160,7 +160,7 @@ test "the store holds the hash of the id and never the id" {
 }
 
 test "an id that the server did not make is never taken over" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}) } {
         let planted: str = std.text.repeat("A", 43)
         let jar = holder(planted)
         login(mut jar)
@@ -173,7 +173,7 @@ test "an id that the server did not make is never taken over" {
 }
 
 test "a sign-in and new scopes give a new id and a new token, and the old id is dead" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}) } {
         let jar = hyper.testing.Visitor {}
         assert send(mut jar, .Post, "/value/cart/3").status() == 204
         let visitor = jar.clone()
@@ -191,7 +191,7 @@ test "a sign-in and new scopes give a new id and a new token, and the old id is 
 }
 
 test "another subject does not get the values of the one before" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}) } {
         let jar = hyper.testing.Visitor {}
         login(mut jar)
         let _ = send(mut jar, .Post, "/value/cart/3")
@@ -202,7 +202,7 @@ test "another subject does not get the values of the one before" {
 }
 
 test "a session ends when it is idle, and also when it is used all the time" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}) } {
         let idle = hyper.testing.Visitor {}
         login(mut idle)
         days(6)
@@ -223,7 +223,7 @@ test "a session ends when it is idle, and also when it is used all the time" {
 }
 
 test "a subject sees its sessions, ends one, and ends all" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}) } {
         let (a, b, c, bob) = (hyper.testing.Visitor {}, hyper.testing.Visitor {}, hyper.testing.Visitor {}, hyper.testing.Visitor {})
         login(mut a)
         login(mut b)
@@ -245,7 +245,7 @@ test "a subject sees its sessions, ends one, and ends all" {
 }
 
 test "a session that is not in the list of its subject is over" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}) } {
         let jar = hyper.testing.Visitor {}
         login(mut jar)
         hyper.store.Store.set("session:of:${hyper.auth.digest("ada")}", "[]", 0)?
@@ -255,7 +255,7 @@ test "a session that is not in the list of its subject is over" {
 }
 
 test "the oldest session ends when a subject has too many" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config { max_per_subject: 2 }) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config { max_per_subject: 2 }) } {
         let (a, b, c) = (hyper.testing.Visitor {}, hyper.testing.Visitor {}, hyper.testing.Visitor {})
         login(mut a)
         login(mut b)
@@ -265,7 +265,7 @@ test "the oldest session ends when a subject has too many" {
 }
 
 test "two requests at once lose no update" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}) } {
         let jar = hyper.testing.Visitor {}
         login(mut jar)
         let _ = send(mut jar, .Post, "/value/cart/1")
@@ -280,7 +280,7 @@ test "two requests at once lose no update" {
 
 test "a slow request does not bring back a session that ended" {
     for kind in ["over", "over-scopes", "unlisted"] {
-        provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}) } {
+        provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}) } {
             let jar = hyper.testing.Visitor {}
             login(mut jar)
             let r = send(mut jar, .Post, "/race/$kind")
@@ -292,7 +292,7 @@ test "a slow request does not bring back a session that ended" {
 }
 
 test "a failed operation changes nothing, but a sign-out before it holds" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}) } {
         let jar = hyper.testing.Visitor {}
         login(mut jar)
         let r = send(mut jar, .Post, "/broken")
@@ -311,7 +311,7 @@ test "a failed operation changes nothing, but a sign-out before it holds" {
 }
 
 test "an answer with a cookie is never for a cache, and other answers have no cookie" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}) } {
         let jar = hyper.testing.Visitor {}
         let r = send(mut jar, .Post, "/public")
         assert cookies(r).len() == 2
@@ -327,7 +327,7 @@ test "an answer with a cookie is never for a cache, and other answers have no co
 }
 
 test "an unsafe request of a session needs the token of that session" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}) } {
         let jar = hyper.testing.Visitor { csrf: "" }
         login(mut jar)
         let none = send(mut jar, .Post, "/value/k/v")
@@ -345,7 +345,7 @@ test "an unsafe request of a session needs the token of that session" {
 }
 
 test "another site cannot use the session or sign the visitor in" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config { csrf: hyper.csrf.Config { trusted_origins: ["https://admin.example"] } }) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config { csrf: hyper.csrf.Config { trusted_origins: ["https://admin.example"] } }) } {
         let jar = hyper.testing.Visitor {}
         login(mut jar)
         let bad = [
@@ -368,9 +368,9 @@ test "another site cannot use the session or sign the visitor in" {
 }
 
 test "a request with a key needs no token, and one with Basic does" {
-    let key = hyper.api_key.Key.of("ci", "0123456789abcdef0123456789abcdef")?
-    let ada = hyper.basic.User.of("ada", "correct horse battery")?
-    provide {
+    let key = provide { std.sys.Stdio.Null } { hyper.api_key.Key.of("ci", "0123456789abcdef0123456789abcdef")? }
+    let ada = provide { std.sys.Stdio.Null } { hyper.basic.User.of("ada", "correct horse battery")? }
+    provide { std.sys.Stdio.Null,
         std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}),
         hyper.api_key.Static([key]), hyper.api_key.Auth(hyper.api_key.Config {}), hyper.basic.Static([ada]), hyper.basic.Auth(hyper.basic.Config {}),
     } {
@@ -385,7 +385,7 @@ test "a request with a key needs no token, and one with Basic does" {
 }
 
 test "a form sends the token as a field" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}) } {
         let jar = hyper.testing.Visitor {}
         login(mut jar)
         let head = "Cookie: __Host-session=${id_of(jar)}\r\nContent-Type: application/x-www-form-urlencoded\r\n"
@@ -398,7 +398,7 @@ test "a form sends the token as a field" {
 }
 
 test "without a store there is no session, and nobody gets in" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), hyper.testing.StoreSwitch, SiteLive, Site.App, Sessions(Config {}) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), hyper.testing.StoreSwitch, SiteLive, Site.App, Sessions(Config {}) } {
         hyper.testing.store_down()?
         let jar = holder(std.text.repeat("A", 43))
         let refused = send(mut jar, .Get, "/me")
@@ -411,11 +411,13 @@ test "without a store there is no session, and nobody gets in" {
 }
 
 test "a config that cannot work is refused at boot" {
-    for bad in [
-        Config { idle_ms: 0 }, Config { absolute_ms: 0 }, Config { absolute_ms: MAX_MS + 1 }, Config { max_per_subject: 0 }, Config { cookie: "a b" },
-        Config { csrf_cookie: "session" }, Config { insecure: true, same_site: http.SameSite.None },
-    ] { assert (try checked(bad)).is_err() }
-    assert (try checked(Config {})).is_ok()
+    provide { std.sys.Stdio.Null } {
+        for bad in [
+            Config { idle_ms: 0 }, Config { absolute_ms: 0 }, Config { absolute_ms: MAX_MS + 1 }, Config { max_per_subject: 0 }, Config { cookie: "a b" },
+            Config { csrf_cookie: "session" }, Config { insecure: true, same_site: http.SameSite.None },
+        ] { assert (try checked(bad)).is_err() }
+        assert (try checked(Config {})).is_ok()
+    }
 }
 
 test "fuzz: no text in the store or the cookie traps the server" (seed: u64) {
@@ -455,7 +457,7 @@ test "sessions live in SQLite, and after a restart" {
 }
 
 test "the spec says how to sign in and what is refused" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}) } {
         let s = hyper.App.spec()
         assert s.schemes == [hyper.Scheme { name: "session", proof: .ApiKey { at: .Cookie, name: "__Host-session" } }]
         for e in s.endpoints {
@@ -475,7 +477,7 @@ test "sessions live in Redis" {
 }
 
 test "a sign-in or new scopes count only when the operation goes well" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(4_000_000), SiteLive, Site.App, Sessions(Config {}) } {
         let stranger = hyper.testing.Visitor {}
         let r = send(mut stranger, .Post, "/refused/sign-in")
         assert r.status() == 401 && cookies(r).is_empty() && who(mut stranger) == "nobody"
@@ -501,7 +503,7 @@ test "a sign-in or new scopes count only when the operation goes well" {
 }
 
 test "a flood of visitors does not end the session of a person" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(100_000), SiteLive, Site.App, Sessions(Config {}) } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(100_000), SiteLive, Site.App, Sessions(Config {}) } {
         let (jar, early) = (hyper.testing.Visitor {}, hyper.testing.Visitor {})
         let _ = send(mut early, .Post, "/value/a/1")
         login(mut jar)

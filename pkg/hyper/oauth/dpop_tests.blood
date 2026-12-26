@@ -26,7 +26,7 @@ priv fn forged(s: hyper.jose.Signer, header: str) -> str needs { std.sys.Clock }
 }
 
 test "a proof works once, and only with a public key of its own" {
-    provide { std.sys.Random.Live, std.sys.Clock.Live, hyper.store.Memory(100_000) } {
+    provide { std.sys.Stdio.Null, std.sys.Random.Live, std.sys.Clock.Live, hyper.store.Memory(100_000) } {
         let jwk = hyper.jose.generate_jwk(.ES256)?
         let s = hyper.jose.Signer.from_jwk(jwk)?
         defer hyper.jose.Signer.wipe(move s)

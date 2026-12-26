@@ -317,12 +317,12 @@ priv fn write_new(r: Record, now: u64, config: Config) -> str needs { hyper.stor
 
 priv fn cookie_name(config: Config, name: str) -> str { if config.insecure { name.clone() } else { "__Host-$name" } }
 
-priv fn checked(config: Config) -> bool fails { hyper.BadConfig } {
-    if config.idle_ms == 0 || config.absolute_ms == 0 || config.absolute_ms > MAX_MS { fail hyper.BadConfig { plugin: "session", reason: "idle_ms and absolute_ms are more than 0, and absolute_ms is at most 400 days" } }
-    if config.max_per_subject == 0 { fail hyper.BadConfig { plugin: "session", reason: "max_per_subject is more than 0" } }
-    if config.cookie == config.csrf_cookie { fail hyper.BadConfig { plugin: "session", reason: "the two cookies need two names" } }
+priv fn checked(config: Config) -> bool needs { std.sys.Stdio } fails { hyper.BadConfig } {
+    if config.idle_ms == 0 || config.absolute_ms == 0 || config.absolute_ms > MAX_MS { fail hyper.refused("session", "`idle_ms` is ${config.idle_ms} and `absolute_ms` is ${config.absolute_ms}: both take more than 0, and `absolute_ms` at most $MAX_MS, which is 400 days") }
+    if config.max_per_subject == 0 { fail hyper.refused("session", "`max_per_subject` is 0, and takes 1 or more") }
+    if config.cookie == config.csrf_cookie { fail hyper.refused("session", "`cookie` and `csrf_cookie` are both `${config.cookie}`, and need two names") }
     for name in [config.cookie.clone(), config.csrf_cookie.clone()] {
-        if cookie_line(config, name, "x", 1, true) is .None { fail hyper.BadConfig { plugin: "session", reason: "the cookie $name has a bad name, or SameSite=None without Secure" } }
+        if cookie_line(config, name, "x", 1, true) is .None { fail hyper.refused("session", "the cookie `$name` has a character that a name cannot have, or `SameSite=None` without `Secure`") }
     }
     true
 }
@@ -481,7 +481,7 @@ priv fn private_by_default(c: hyper.Ctx, move answer: http.Response) -> http.Res
 /// before the plugins for tokens and keys, which know their caller first.
 ///
 /// When the store is down, a request with a session cookie gets `503`, and so does a sign-in.
-pub layer Sessions(config: Config): hyper.App needs { hyper.App, hyper.store.Store, std.sys.Clock, std.sys.Random } fails { hyper.BadConfig } {
+pub layer Sessions(config: Config): hyper.App needs { hyper.App, hyper.store.Store, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { hyper.BadConfig } {
     let ready: bool = checked(config)?
     let open: Map<u32, bool> = hyper.internal.csrf_off()?
 

@@ -68,6 +68,36 @@ A signal goes to any thread that does not hold it back. Without this, it ends th
 
 A plugin can ask for more time: `fn stopping() -> u64` of `hyper.App` runs once after the signal, and gives the milliseconds for which the server takes new requests. A second signal does not wait for that.
 
+## When the start fails
+
+The program says why on standard error, once, and ends with exit code 1. Your `main` catches nothing:
+
+```text
+error: compress: `gzip_level` is 77, and takes 1 to 9
+blood failure: hyper.BadConfig
+```
+
+The first line is from hyper, and the second one is from Blood, which prints only the name of an error that leaves `main`. More examples of the first line:
+
+```text
+error: cache: books_list: `soon` in `cache` is not a time such as `60s`
+error: 127.0.0.1:8080: Address already in use. Stop the other server, or take another port.
+error: two operations answer GET /books: change the path of one
+error: store: `/data/shop.db`: sqlite: i/o error
+```
+
+- **No secret is in it.** A key or a password is only named. A URL or a path that can hold one, such as `https://user:password@host`, is left out too.
+- **Do not print it again.** A `main` that catches the error, for another exit code, finds the reason already on standard error.
+- **Some errors stay bare**, and then you read only `blood failure:` with a name: the errors of your own code, of Blood, and of its packages, such as `otel.Error`. The functions of `hyper.jose` that read one key or one token, such as `Signer.from_jwk`, and `hyper.circuit.Config.check` say nothing either, because an operation can call them for each request.
+
+An error of ours that stays bare can say its reason with `hyper.stopped`, and an error of yours too when it has the trait `hyper.StartError`:
+
+```rust
+fn signer_of(jwk: str) -> hyper.jose.Signer needs { std.sys.Stdio } fails { hyper.jose.Error } {
+    hyper.jose.Signer.from_jwk(jwk) catch { e => fail hyper.stopped(e) }
+}
+```
+
 ## When an operation traps
 
 A trap ends the process: an index out of range, a sum that does not fit, a division by zero, a recursion that is too deep, or a memory that is full. Blood cannot catch it. So `hyper.supervise` runs the server in a child process and starts a new one:
@@ -92,14 +122,14 @@ hyper: child 0 ended after 80211 ms (a trap ended it, exit code 101). It starts 
 
 - **What is lost.** Every request that is open in that child, and what your layers and `hyper.store.Memory` kept in memory. With one child, new connections are refused until the port is open again.
 - **A child that dies at once** starts after a pause, which grows to 1 second.
-- **A start that fails** is not repeated: a port in use, a wrong certificate, or an error of your `main`. The program ends with the exit code of the child.
+- **A start that fails** is not repeated: a port in use, a wrong certificate, or an error of your `main`. The child [says why](#when-the-start-fails), and the program ends with its exit code.
 - **A signal** to the parent stops the children as described above. A second signal ends them at once, also when an operation still runs.
 - **No child stays behind**, also when the parent is killed.
 - **The rights stay the same.** The app needs nothing new in its `package.blood`.
 
 ### More than one child
 
-`hyper.supervise(options, 4)` and `shelf serve --children 4` run four children on one port. Then a trap costs only the requests of one of them, and no connection is refused.
+`hyper.supervise(options, 4)` and `shelf serve --children 4` run four children on one port. The first one starts alone, and the others follow when it answers. Then a trap costs only the requests of one of them, and no connection is refused.
 
 Each child has its own memory. A book that one child added to `BooksInMemory` is missing in the next one, so keep the data in a database or in a [store](store.md) that they share, such as `hyper_sqlite.Store`. The start refuses a plugin that needs a shared store and has `hyper.store.Memory`: the sessions, the rate limit, the idempotency keys, the webhooks and the sign-in plugins.
 

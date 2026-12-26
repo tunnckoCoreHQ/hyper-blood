@@ -51,6 +51,19 @@ The core is small, and every output and plugin reads it. The decision is in [[00
 - [[pkg/hyper/socket_wire.blood]] is one WebSocket without its socket and without a clock: bytes and times go in, messages and bytes come out. So the ping, the silence, the full queue and the close have tests that need no time and no network. The loop below only moves bytes.
 - [[pkg/hyper/socket.blood]] runs the WebSockets in a task beside the server, because a connection that `pkg/http` hands over leaves its loop. `SocketHub` is what an app calls, and `hyper.internal.SocketLane` is what the server and that task pass to each other. One layer is both, so an app provides one.
 
+### Why a start says its reason itself
+
+Blood prints only the name of an error that leaves `main`. So [[pkg/hyper/stopped.blood]] writes the reason to standard error where the error begins, and has the text of each error in one place.
+
+- An error type cannot do it. Blood asks no trait of it and prints a name that is fixed when it compiles. `std.dbg` needs no service, but a release build leaves it out and a fetched package may not call it.
+- So a layer that can refuse its config needs `std.sys.Stdio`. Blood lets no library provide that by itself. `std.sys.Host` has it, and the `caps` had it before.
+- A plugin says it and not `main`, because nothing of ours runs after a layer failed. Each error is written once, where it begins, and what passes it on is silent.
+- What an operation can call for each request writes nothing: `hyper.circuit.Config.check`, a store that is open, and the functions of JOSE for one key or token.
+- `hyper.shown` decides whether a text can hold a secret. The error of the package `redis` quotes the part of the URL that it could not read, and a password with a slash stands there. So the store does not pass that error on.
+- A supervisor starts its other children when the first one is up. Before that, each child wrote the same reason.
+
+[[bench/start/check.sh]] starts a real program for each kind of failure, because a test does not see what leaves `main`.
+
 ### The address of the socket
 
 The server of `pkg/http` does not tell an app who connected. The layer `PeerNet` of [[pkg/hyper_peers/peers.blood]] therefore wraps the network of the server and notes the socket of each read and write.

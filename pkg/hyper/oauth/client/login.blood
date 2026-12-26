@@ -439,7 +439,7 @@ priv fn answered(c: Client, paths: Paths, mut ctx: hyper.Ctx, at: Option<u32>) -
 /// - `POST /auth/<name>/backchannel` takes the logout tokens of the provider, with `backchannel_logout`.
 ///
 /// For more than one provider, write one `Login` for each.
-pub layer Login(move config: Client): hyper.App needs { hyper.App, Accounts, hyper.store.Store, http.Client, std.sys.Clock, std.sys.Random, std.Log } fails { hyper.BadConfig } {
+pub layer Login(move config: Client): hyper.App needs { hyper.App, Accounts, hyper.store.Store, http.Client, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.Log } fails { hyper.BadConfig } {
     let paths: Paths = paths_of(config)?
     let own: hyper.OwnPaths = own_paths(config, paths)
     let found: std.sync.Shared<std.sync.Mutex<hyper.internal.Fetched<hyper.oauth.Metadata>>> = hyper.internal.nothing_fetched<hyper.oauth.Metadata>()

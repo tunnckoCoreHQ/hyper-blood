@@ -76,12 +76,12 @@ pub layer SiteLive: Site needs { hyper.store.Store } {
     fn paid(event: Vec<u8>) -> str { "got ${event.len()} bytes" }
 }
 
-pub fn main() fails { std.sys.IoError, http.RouteConflict, hyper.store.Unavailable, hyper.BadConfig } {
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError, http.RouteConflict, hyper.store.Unavailable, hyper.BadConfig } {
     let key = hyper.api_key.Key.of("ci", "sk_example_0123456789abcdef0123456789")?
     let boss = hyper.basic.User.of("boss", "example password", ["staff"])?
     let payments = hyper.webhook.Source { name: "payments", scheme: .Standard, secrets: ["whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"] }
     provide {
-        std.sys.Host, std.os.Libc, hyper.store.Memory(64 * 1024 * 1024), SiteLive, Site.App,
+        std.os.Libc, hyper.store.Memory(64 * 1024 * 1024), SiteLive, Site.App,
         hyper.session.Sessions(hyper.session.Config {}),
         hyper.webhook.Webhooks([payments]),
         hyper.api_key.Static([key]), hyper.api_key.Auth(hyper.api_key.Config { prefix: "sk_" }),

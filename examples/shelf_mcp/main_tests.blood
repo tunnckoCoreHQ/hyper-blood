@@ -15,9 +15,9 @@ priv fn merge_as(auth: str, version: u64) -> hyper.testing.Reply needs { hyper.A
 }
 
 test "the agent changes a draft, and only the person merges it" {
-    let agent = hyper.api_key.Key.of("agent", AGENT, ["draft"])?
-    let ada = hyper.basic.User.of("ada", "correct horse", ["draft", "merge"])?
-    provide {
+    let agent = provide { std.sys.Stdio.Null } { hyper.api_key.Key.of("agent", AGENT, ["draft"])? }
+    let ada = provide { std.sys.Stdio.Null } { hyper.basic.User.of("ada", "correct horse", ["draft", "merge"])? }
+    provide { std.sys.Stdio.Null,
         std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1024 * 1024), BooksInStore, Books.App,
         hyper.api_key.Static([agent]), hyper.api_key.Auth(hyper.api_key.Config {}),
         hyper.basic.Static([ada]), hyper.basic.Auth(hyper.basic.Config {}),
@@ -56,7 +56,7 @@ test "merge is no tool, and every tool that changes something needs a caller" {
 }
 
 test "the API keeps its spec" (seed: u64) {
-    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1024 * 1024), BooksInStore, Books.App } {
+    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Fixed, hyper.store.Memory(1024 * 1024), BooksInStore, Books.App } {
         hyper.testing.fuzz(seed).expect_clean()
     }
 }

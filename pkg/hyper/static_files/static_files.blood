@@ -33,22 +33,22 @@ priv struct Open {
     seconds: i64,
 }
 
-priv fn refuse(reason: str) fails { hyper.BadConfig } {
-    fail hyper.BadConfig { plugin: "static_files", reason: reason.clone() }
+priv fn refuse(reason: str) needs { std.sys.Stdio } fails { hyper.BadConfig } {
+    fail hyper.refused("static_files", reason)
 }
 
-priv fn mount(c: Config) -> Mount needs { std.sys.Fs } fails { hyper.BadConfig } {
-    if c.root.is_empty() { refuse("`root` is empty")? }
+priv fn mount(c: Config) -> Mount needs { std.sys.Fs, std.sys.Stdio } fails { hyper.BadConfig } {
+    if c.root.is_empty() { refuse("`root` is empty, and needs a folder")? }
     if !hyper.internal.header_safe(c.cache_control) { refuse("`cache_control` holds a control character")? }
 
     let root: str = std.sys.Fs.resolve(c.root) ?? ""
     let is_dir: bool = match (try std.sys.Fs.stat(root)) { .Ok(s) => s.kind == .Dir, .Err(_) => false }
-    if !is_dir { refuse("`${c.root}` is not a folder")? }
+    if !is_dir { refuse("`${c.root}` in `root` is not a folder")? }
     if root == "/" { refuse("`root` is the whole file system")? }
 
     let prefix: str = c.prefix.clone()
     while prefix.ends_with("/") { prefix = prefix[0..prefix.len() - 1].clone() }
-    if !prefix.is_empty() && !prefix.starts_with("/") { refuse("`prefix` starts with `/`")? }
+    if !prefix.is_empty() && !prefix.starts_with("/") { refuse("`$prefix` in `prefix` does not start with `/`")? }
     Mount { root, prefix }
 }
 
@@ -241,7 +241,7 @@ priv fn find(c: hyper.Ctx, m: Mount, config: Config) -> Option<http.Response> ne
 }
 
 /// Answers what no route answers. A route always wins over a file with the same path.
-pub layer Plugin(move config: Config): hyper.App needs { hyper.App, std.sys.Fs } fails { hyper.BadConfig } {
+pub layer Plugin(move config: Config): hyper.App needs { hyper.App, std.sys.Fs, std.sys.Stdio } fails { hyper.BadConfig } {
     let folder: Mount = mount(config)?
 
     fn handle(mut c: hyper.Ctx) -> http.Response {

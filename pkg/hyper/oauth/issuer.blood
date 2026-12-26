@@ -73,7 +73,7 @@ pub fn hyper.internal.issuer_verify(
 ///     hyper.oauth.resource.Tokens.Jwt("https://id.example", "https://api.example", false),
 ///
 /// Give it a client without `http.Client.Redirects`, like [[hyper.jose.Keys.Remote]].
-pub layer IssuerKeys(move at: Issuer): hyper.jose.Keys needs { http.Client, std.sys.Clock } fails { hyper.BadConfig } {
+pub layer IssuerKeys(move at: Issuer): hyper.jose.Keys needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { hyper.BadConfig } {
     let found: std.sync.Shared<std.sync.Mutex<hyper.internal.Fetched<Metadata>>> = metadata_state(at)?
     let keys: std.sync.Shared<std.sync.Mutex<hyper.internal.Fetched<hyper.jose.KeySet>>> = hyper.internal.nothing_fetched<hyper.jose.KeySet>()
 
@@ -86,11 +86,11 @@ pub layer IssuerKeys(move at: Issuer): hyper.jose.Keys needs { http.Client, std.
     }
 }
 
-priv fn issuer_ok(i: Issuer) fails { hyper.BadConfig } {
-    if !is_issuer(i.issuer) { fail hyper.BadConfig { plugin: "oauth.issuer", reason: "the issuer is an https address without a query" } }
+priv fn issuer_ok(i: Issuer) needs { std.sys.Stdio } fails { hyper.BadConfig } {
+    if !is_issuer(i.issuer) { fail hyper.refused("oauth.issuer", "${hyper.shown(i.issuer)} in `issuer` is not an https address without a query") }
 }
 
-priv fn metadata_state(i: Issuer) -> std.sync.Shared<std.sync.Mutex<hyper.internal.Fetched<Metadata>>> fails { hyper.BadConfig } {
+priv fn metadata_state(i: Issuer) -> std.sync.Shared<std.sync.Mutex<hyper.internal.Fetched<Metadata>>> needs { std.sys.Stdio } fails { hyper.BadConfig } {
     issuer_ok(i)?
     hyper.internal.nothing_fetched<Metadata>()
 }
