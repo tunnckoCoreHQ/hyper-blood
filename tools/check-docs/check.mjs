@@ -15,7 +15,7 @@ import { join, resolve } from "node:path"
 
 const here = import.meta.dirname
 const root = resolve(here, "../..")
-// The folder stays, so the next run has the store of this one.
+// The folder stays, so the next run has the store of this one. `tools/free-store.sh` deletes it.
 const out = join(process.env.XDG_CACHE_HOME ?? join(homedir(), ".cache"), `hyper-blood/docs-${createHash("sha256").update(root).digest("hex").slice(0, 8)}`)
 const app = join(out, "app")
 const lib = join(out, "lib")
@@ -160,7 +160,7 @@ for (const [i, block] of blocks.entries()) {
 }
 
 const blood = (...args) => {
-  const r = spawnSync("blood", args, { cwd: app, encoding: "utf8", maxBuffer: 1 << 28, env: { ...process.env, BLOOD_PKG_ALLOW_LOCAL: "1" } })
+  const r = spawnSync("blood", args, { cwd: app, encoding: "utf8", maxBuffer: 1 << 28, env: { ...process.env, BLOOD_PKG_ALLOW_LOCAL: "1", BLOOD_DB: join(out, "store") } })
   if (r.error) fail(`blood: ${r.error.message}`)
   return { ok: r.status === 0, text: r.stdout + r.stderr }
 }

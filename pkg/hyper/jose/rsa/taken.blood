@@ -1,6 +1,6 @@
 /// The private RSA operation of Blood's `pkg/tls`, UNAUDITED, copied by `take.ts`. Do not edit it.
 ///
-/// From https://github.com/anomalyco/blood at the commit 0d07ddcf89721ce27cff19f8a346029fc0f28937.
+/// From https://github.com/anomalyco/blood at the commit f3fc22cb0beab5bef698feaf274a7d472deb61af.
 ///
 /// MIT License
 ///

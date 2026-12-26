@@ -1,3 +1,4 @@
+# Blood before 0.0.23 kept its store here, and old checkouts still have it.
 .blood/
 /target/
 /result

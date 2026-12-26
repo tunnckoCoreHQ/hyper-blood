@@ -4,7 +4,7 @@ description: How to add Hyper to a Blood project
 
 # Install
 
-You need [Blood](https://blood-lang.org) 0.0.22 and Clang 16 or newer.
+You need [Blood](https://blood-lang.org) 0.0.23 and Clang 16 or newer.
 
 ```sh
 blood new shelf

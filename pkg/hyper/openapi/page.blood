@@ -21,121 +21,121 @@ pub fn page_policy() -> str {
 }
 
 pub fn docs_page(spec: hyper.Spec, options: Options) -> str {
-    let b = http.HtmlBuf.new()
+    let b = html.Buffer.new()
     let title: str = if spec.title.is_empty() { "API" } else { spec.title.clone() }
-    b.raw("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>")
+    b.raw_trusted("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>")
     b.text(title)
-    b.raw("</title><style>")
-    b.raw(STYLE)
-    b.raw("</style></head><body><header><h1>")
+    b.raw_trusted("</title><style>")
+    b.raw_trusted(STYLE)
+    b.raw_trusted("</style></head><body><header><h1>")
     b.text("$title ${spec.version}")
-    b.raw("</h1>")
+    b.raw_trusted("</h1>")
     put_text(mut b, spec.description)
-    b.raw("<p>")
+    b.raw_trusted("<p>")
     b.open("a", [("href", options.json_path.clone())])
-    b.raw("OpenAPI document</a></p>")
+    b.raw_trusted("OpenAPI document</a></p>")
     for s in options.servers { put_text(mut b, "Server: ${s.url} ${s.description}") }
-    b.raw("</header><main>")
+    b.raw_trusted("</header><main>")
 
     for g in groups_of(spec) {
-        b.raw("<h2>")
+        b.raw_trusted("<h2>")
         b.text(g.name)
-        b.raw("</h2>")
+        b.raw_trusted("</h2>")
         for e in g.endpoints { put_operation(mut b, e) }
     }
     let defs = defs_of(spec)
-    if !defs.is_empty() { b.raw("<h2>Types</h2>") }
+    if !defs.is_empty() { b.raw_trusted("<h2>Types</h2>") }
     for d in defs { put_def(mut b, d) }
 
-    b.raw("</main></body></html>")
+    b.raw_trusted("</main></body></html>")
     b.finish().into_str()
 }
 
-priv fn put_text(mut b: http.HtmlBuf, text: str) {
+priv fn put_text(mut b: html.Buffer, text: str) {
     if text.is_empty() { return }
-    b.raw("<p>")
+    b.raw_trusted("<p>")
     b.text(text)
-    b.raw("</p>")
+    b.raw_trusted("</p>")
 }
 
-priv fn put_code(mut b: http.HtmlBuf, text: str) {
-    b.raw("<code>")
+priv fn put_code(mut b: html.Buffer, text: str) {
+    b.raw_trusted("<code>")
     b.text(text)
-    b.raw("</code>")
+    b.raw_trusted("</code>")
 }
 
-priv fn put_operation(mut b: http.HtmlBuf, e: hyper.Endpoint) {
+priv fn put_operation(mut b: html.Buffer, e: hyper.Endpoint) {
     b.open("section", [("id", e.id())])
-    b.raw(if e.deprecated { "<h3 class=\"gone\">" } else { "<h3>" })
+    b.raw_trusted(if e.deprecated { "<h3 class=\"gone\">" } else { "<h3>" })
     put_code(mut b, "${e.method.name()} ${e.path}")
-    b.raw("</h3>")
+    b.raw_trusted("</h3>")
     put_text(mut b, e.summary)
     put_text(mut b, e.description)
     if e.deprecated { put_text(mut b, "Deprecated.") }
     if !e.scopes.is_empty() { put_text(mut b, "Needs a caller with the scopes: ${std.text.join(e.scopes, ", ")}.") } else if e.auth { put_text(mut b, "Needs a known caller.") }
 
     if !e.params.is_empty() {
-        b.raw("<h4>Parameters</h4><dl>")
+        b.raw_trusted("<h4>Parameters</h4><dl>")
         for p in e.params {
             put_entry(mut b, p.wire, "${p.at.name()}, ${value_text(hyper.internal.unwrap_maybe(p.ty), p.required, p.rules, p.default_json)}", p.doc)
         }
-        b.raw("</dl>")
+        b.raw_trusted("</dl>")
     }
     if !e.body.media.is_empty() {
-        b.raw("<h4>Body</h4><dl>")
+        b.raw_trusted("<h4>Body</h4><dl>")
         put_entry(mut b, type_text(e.body.ty), e.body.media, "")
-        b.raw("</dl>")
+        b.raw_trusted("</dl>")
     }
 
-    b.raw("<h4>Responses</h4><dl>")
+    b.raw_trusted("<h4>Responses</h4><dl>")
     put_entry(mut b, "${e.status}", if !e.sends_body() { http.reason(e.status) } else { "${type_text(e.reply.ty)}, ${e.reply.media}" }, "")
     for f in e.all_failures() { put_entry(mut b, "${f.status} ${f.code}", f.message, f.fix) }
-    b.raw("</dl></section>")
+    b.raw_trusted("</dl></section>")
 }
 
-priv fn put_entry(mut b: http.HtmlBuf, name: str, what: str, doc: str) {
-    b.raw("<dt>")
+priv fn put_entry(mut b: html.Buffer, name: str, what: str, doc: str) {
+    b.raw_trusted("<dt>")
     put_code(mut b, name)
-    b.raw(" ")
+    b.raw_trusted(" ")
     b.text(what)
-    b.raw("</dt>")
+    b.raw_trusted("</dt>")
     if !doc.is_empty() {
-        b.raw("<dd>")
+        b.raw_trusted("<dd>")
         b.text(doc)
-        b.raw("</dd>")
+        b.raw_trusted("</dd>")
     }
 }
 
-priv fn put_def(mut b: http.HtmlBuf, d: hyper.Def) {
+priv fn put_def(mut b: html.Buffer, d: hyper.Def) {
     b.open("section", [("id", "type-${d.name}")])
-    b.raw("<h3>")
+    b.raw_trusted("<h3>")
     put_code(mut b, d.name)
-    b.raw("</h3>")
+    b.raw_trusted("</h3>")
     put_text(mut b, d.doc)
     match d.shape {
         .Object { fields, .. } => put_fields(mut b, fields),
         .Choice { variants } => {
-            b.raw("<dl>")
+            b.raw_trusted("<dl>")
             for v in variants { put_entry(mut b, v.name, "", v.doc) }
-            b.raw("</dl>")
+            b.raw_trusted("</dl>")
         },
         .Union { tag, variants } => {
             put_text(mut b, if tag.is_empty() { "One of these, as the only key of an object:" } else { "One of these, named by the key $tag:" })
             for v in variants {
-                b.raw("<h4>")
+                b.raw_trusted("<h4>")
                 put_code(mut b, v.name)
-                b.raw("</h4>")
+                b.raw_trusted("</h4>")
                 put_text(mut b, v.doc)
                 put_fields(mut b, v.fields)
             }
         },
         .Alias { ty } => put_text(mut b, type_text(ty)),
     }
-    b.raw("</section>")
+    b.raw_trusted("</section>")
 }
 
-priv fn put_fields(mut b: http.HtmlBuf, fields: Vec<hyper.Field>) {
-    b.raw("<dl>")
+priv fn put_fields(mut b: html.Buffer, fields: Vec<hyper.Field>) {
+    b.raw_trusted("<dl>")
     for f in fields { put_entry(mut b, f.name, value_text(f.ty, f.required, f.rules, f.default_json), f.doc) }
-    b.raw("</dl>")
+    b.raw_trusted("</dl>")
 }

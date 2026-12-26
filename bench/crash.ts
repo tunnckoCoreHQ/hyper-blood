@@ -20,7 +20,7 @@ const { values: flags } = parseArgs({
 })
 
 const root = resolve(import.meta.dir, "..")
-const binary = join(root, ".blood/bench/bench_crash")
+const binary = join(root, "target/bench/bench_crash")
 const seconds = Number(flags.seconds)
 const KEPT = 50
 const KEPT_RATE = 1000

@@ -7,7 +7,7 @@
 # The first run builds bandage. It needs `blood` and Clang: `nix develop -c bash tools/bandage.sh`.
 set -euo pipefail
 
-commit=2ebdeb69a04d80cc66ac1bede258b6f5dc120fa0
+commit=8e2e48f775c563e68579bd033430e0684ea60164
 dir="${XDG_CACHE_HOME:-$HOME/.cache}/hyper-blood/bandage-$commit"
 
 if [ ! -x "$dir/bandage" ]; then
@@ -16,8 +16,10 @@ if [ ! -x "$dir/bandage" ]; then
   git -C "$dir" init -q
   git -C "$dir" fetch -q --depth 1 https://github.com/anveld-dev/bandage.git "$commit"
   git -C "$dir" checkout -q FETCH_HEAD
-  # Blood takes the toolchain from the package.blood of bandage, so a move of this repo to another Blood does not change it.
-  (cd "$dir" && blood pkg fetch && blood build --release) >&2
+  # Bandage builds with the Blood that its own package.blood pins, so a move of this repo does not change it.
+  # The variable says that this pin is trusted. Without it, a new Blood refuses a pin that is too old.
+  (cd "$dir" && BLOOD_TOOLCHAIN=$(sed -n 's/^ *toolchain: "\(.*\)".*/\1/p' package.blood) && export BLOOD_TOOLCHAIN &&
+    blood pkg fetch && blood build --release) >&2
 fi
 
 exec "$dir/bandage" "$@"

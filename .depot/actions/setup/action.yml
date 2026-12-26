@@ -30,7 +30,7 @@ runs:
       if: inputs.lock == 'true'
       shell: bash
       run: bash .depot/run.sh bash tools/move-blood.sh lock
-    # A fresh checkout has no copy of the packages that package.lock pins.
+    # A fresh machine has no copy of the packages that package.lock pins.
     - name: Fetch the packages
       shell: bash
       run: bash .depot/run.sh blood pkg fetch

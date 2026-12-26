@@ -30,7 +30,7 @@ const { values: flags } = parseArgs({
 })
 
 const root = resolve(import.meta.dir, "..")
-const out = join(root, ".blood/bench")
+const out = join(root, "target/bench")
 const hyper = resolve(flags.hyper)
 const loadScript = join(hyper, "tools/bench-techempower.ts")
 const rounds = Number(flags.rounds)
