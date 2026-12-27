@@ -8,13 +8,17 @@
 #   nix develop -c tools/move-blood.sh lock
 #                                         writes package.lock and the copied RSA code again. It needs
 #                                         the Blood that `pin` named, so it is a step of its own.
+#   nix develop -c tools/move-blood.sh rewrite [version]
+#                                         runs `blood rewrite` for every release after that version, which
+#                                         is the one of the last commit without an argument. It renames what
+#                                         Blood renamed. Run it after `lock`.
 #
 # `next` and `pin` need `gh`, and run nothing from the release.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 blood=repos/anomalyco/blood
-pinned() { sed -n 's/^ *toolchain: "\(.*\)".*/\1/p' workspace.blood; }
+pinned() { sed -n 's/^ *toolchain: "\(.*\)".*/\1/p' "${1:-workspace.blood}"; }
 
 # The newest release that has the archive for Linux. A release gets its files after its tag.
 newest() {
@@ -47,6 +51,16 @@ case "${1:-}" in
     blood pkg lock
     blood pkg fetch
     node pkg/hyper/jose/rsa/take.ts
+    ;;
+  rewrite)
+    old=${2:-$(git show HEAD:workspace.blood | pinned /dev/stdin)}
+    if ! blood rewrite --help 2>&1 | grep -e '--to' > /dev/null; then
+      echo "This Blood has no command rewrite with --to, so nothing is rewritten."
+    # Blood refuses a changed checkout without the flag, and `pin` and `lock` changed it.
+    # A refused rewrite writes nothing, and the code can still work. The checks decide that.
+    elif ! blood rewrite --from "$old" --to "$(pinned)" --apply --allow-dirty; then
+      echo "::warning::Blood refused to rewrite the code from $old to $(pinned)."
+    fi
     ;;
   *)
     sed -n '2,/^set /{/^set /d;s/^# \{0,1\}//;p}' "$0" >&2

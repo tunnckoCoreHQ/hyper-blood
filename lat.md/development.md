@@ -34,11 +34,16 @@ The script [[tools/move-blood.sh]] makes a move, for a person and for CI. It wri
 
 Then `take.ts` of [[jose]] copies the RSA code again. It asks `blood pkg info` where the package is, because a release can move the cache.
 
-A person runs it in two steps, because the second one needs the new Blood:
+Last, `blood rewrite` renames in our code what the releases since the last pin renamed. One run covers every release between, so a skipped one needs no move of its own. It changes only Blood code: no manifest and no block of the docs.
+
+Many changes of Blood have no rule that writes them, only a note. The rewrite then leaves a line that does not compile, and a person finishes it.
+
+A person runs it in steps, because all but the first need the new Blood:
 
 ```sh
 tools/move-blood.sh pin
 nix develop -c tools/move-blood.sh lock
+nix develop -c tools/move-blood.sh rewrite
 ```
 
 It removes the sentence of the install page about an older version, because nobody tried that version with the new pin.
@@ -47,13 +52,25 @@ It removes the sentence of the install page about an older version, because nobo
 
 [[.depot/workflows/blood.yml]] looks for a new release every 12 hours. A move that passes every check of `ci` merges by itself, and makes no release of hyper-blood.
 
-The checks run code of the new release, so their job can only read. Another job opens the pull request from the branch `blood/update`. It makes the pin itself, and takes only `package.lock` and the copied RSA code from the checks. The next run writes that branch again, so nobody pushes to it.
+The checks run code of the new release, so their job can only read. Another job opens the pull request from the branch `blood/update`. It makes the pin itself, and takes only `package.lock`, the copied RSA code, and [[development#The version of Blood#What the workflow accepts from a rewrite|the rewrite]] from the checks. The next run writes that branch again, so nobody pushes to it.
 
 That job then approves the pull request as `olstenlarck` with [[development#Merging#The approval of the release PR|the secret of the release PR]]. It does so only for the commit that it made, and only when no other file changed. Without the secret, the pull request waits with auto-merge on, and the run warns.
 
 The job then waits for the merge, because nobody else looks at a pull request that a check or the queue refused.
 
 A move that fails opens one issue with the failed step and its first errors. Every run updates it, and a run that passes closes it. The workflow writes nothing to the tracker of Blood, because it cannot tell a bug from a wanted change.
+
+### What the workflow accepts from a rewrite
+
+The new release makes the rewrite, so the job with the secrets cannot make it again without running that release. It takes the diff as data and judges it with Git, in `take_rewrite` of [[.depot/blood.sh]].
+
+- **Only Blood code that exists.** Each file is a `.blood` file under `pkg/`, `examples/` or `bench/` that was there before and keeps its mode. So a rewrite cannot touch `.depot/`, `tools/` or `flake.nix`, which run where the secrets are or on a laptop. The docs are not on the list, because a rewrite never changes them.
+- **No manifest.** A `package.blood` or `workspace.blood` is refused as a whole, not only a new entry in `caps` or `grants`. Blood does not rewrite manifests, and a rule for each field would miss the next field that gives a right.
+- **At most 64 KB of diff.** A larger one is no small rename, and nobody would notice other code in it.
+
+Anything else fails the job, and the issue names the files. So a move that needs a new right goes to a person.
+
+This limits what a bad release can write, and does not prove that the code is right. The compiler of that release builds every app anyway. The rights of a package still bound its code, and the pull request runs every check again.
 
 ### The disk of a checkout
 

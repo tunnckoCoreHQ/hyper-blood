@@ -4,11 +4,14 @@ name: blood
 # lat.md/development.md.
 #
 #   find     the newest release. When the repo has it, only `report` still runs.
-#   verify   makes the move and runs what ci.yml runs. It is the only job that
-#            runs something from the new release, so it can only read.
+#   verify   makes the move, lets `blood rewrite` rename what the release
+#            renamed, and runs what ci.yml runs. It is the only job that runs
+#            something from the new release, so it can only read.
 #   land     opens the pull request, turns on auto-merge, approves it, and waits
 #            until it is merged. It makes the move again itself, and takes only
-#            the two files from `verify` that need the new Blood.
+#            what needs the new Blood from `verify`: the lock, the RSA code,
+#            and the rewrite. It refuses a rewrite that is not a small change
+#            to Blood code.
 #   report   one issue about a move that failed, closed when a later run passes.
 #
 # It never makes a release of hyper-blood.
@@ -47,6 +50,7 @@ jobs:
     outputs:
       lock: ${{ steps.files.outputs.lock }}
       rsa: ${{ steps.files.outputs.rsa }}
+      rewrite: ${{ steps.files.outputs.rewrite }}
       failure: ${{ steps.failure.outputs.failure }}
     steps:
       - uses: actions/checkout@v7
@@ -60,12 +64,12 @@ jobs:
       - uses: ./.depot/actions/setup
         with:
           lock: "true"
+      - name: Rewrite the code
+        run: bash .depot/run.sh bash tools/move-blood.sh rewrite
       - uses: ./.depot/actions/check
       - uses: ./.depot/actions/test
       - id: files
-        run: |
-          echo "lock=$(gzip -c package.lock | base64 -w 0)" >> "$GITHUB_OUTPUT"
-          echo "rsa=$(gzip -c pkg/hyper/jose/rsa/taken.blood | base64 -w 0)" >> "$GITHUB_OUTPUT"
+        run: bash .depot/run.sh bash .depot/blood.sh pack
       - id: failure
         if: failure()
         run: bash .depot/run.sh failure
@@ -89,6 +93,7 @@ jobs:
           VERSION: ${{ needs.find.outputs.version }}
           LOCK: ${{ needs.verify.outputs.lock }}
           RSA: ${{ needs.verify.outputs.rsa }}
+          REWRITE: ${{ needs.verify.outputs.rewrite }}
         run: bash .depot/run.sh bash .depot/blood.sh open
       - name: Approve the pull request
         id: approve
