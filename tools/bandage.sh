@@ -16,10 +16,10 @@ if [ ! -x "$dir/bandage" ]; then
   git -C "$dir" init -q
   git -C "$dir" fetch -q --depth 1 https://github.com/anveld-dev/bandage.git "$commit"
   git -C "$dir" checkout -q FETCH_HEAD
-  # Bandage builds with the Blood that its own package.blood pins, so a move of this repo does not change it.
-  # The variable says that this pin is trusted. Without it, a new Blood refuses a pin that is too old.
-  (cd "$dir" && BLOOD_TOOLCHAIN=$(sed -n 's/^ *toolchain: "\(.*\)".*/\1/p' package.blood) && export BLOOD_TOOLCHAIN &&
-    blood pkg fetch && blood build --release) >&2
+  # Bandage builds with the Blood of this repo, because Blood builds only with a toolchain that is installed, and
+  # its packages have to come from the same release. So it does not matter which one its package.blood pins.
+  (cd "$dir" && export BLOOD_TOOLCHAIN=local &&
+    blood pkg update && blood pkg fetch && blood build --release) >&2
 fi
 
 exec "$dir/bandage" "$@"

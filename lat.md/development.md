@@ -103,7 +103,7 @@ One more workflow only gives advice. [[.depot/workflows/bandage.yml]] notes on t
 
 It is not a required check, and a finding does not fail it. The tool, [bandage](https://github.com/anveld-dev/bandage), is new, so a false alarm must not block a merge.
 
-[[tools/bandage.sh]] pins the commit, builds it once with the Blood that bandage pins, and also runs it on a laptop. `bandage.toml` lists what it ignores, each with its reason. A new package that apps use joins `public_packages` there. Else every public item that nothing here calls gets a note.
+[[tools/bandage.sh]] pins the commit, builds it once with the Blood of this repo, and also runs it on a laptop. `bandage.toml` lists what it ignores, each with its reason. A new package that apps use joins `public_packages` there. Else every public item that nothing here calls gets a note.
 
 The whole repo has no warning, so each one is new. A function over the complexity limit is split where it does two things. One that is better whole keeps its reason beside it, in a comment `bandage-ignore-next-line`.
 
