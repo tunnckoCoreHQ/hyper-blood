@@ -58,7 +58,7 @@ open() {
   echo "https://github.com/$GITHUB_REPOSITORY/pull/$number at $commit"
   printf 'pr=%s\ncommit=%s\n' "$number" "$commit" >> "$GITHUB_OUTPUT"
 
-  gh pr merge "$number" --repo "$GITHUB_REPOSITORY" --squash --auto
+  gh pr merge "$number" --repo "$GITHUB_REPOSITORY" --squash
 }
 
 # The approval names the commit, so it never covers a later push. GitHub shows a push on the pull
