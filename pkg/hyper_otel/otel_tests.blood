@@ -26,9 +26,9 @@ test "a request is one span with the pattern of its route" {
         let spans = Spans.take(0)
         assert spans.len() == 3
         assert spans[0].name == "GET /items/{id}" && spans[1].name == "GET /items/{id}" && spans[2].name == "GET"
-        assert spans[0].context.trace_id.to_hex() == TRACE && spans[0].kind == .Server && spans[0].parent_span_id.to_hex() == "b7ad6b7169203331"
-        assert text(r) == "00-$TRACE-${spans[0].context.span_id.to_hex()}-01"
-        assert spans[1].context.trace_id.to_hex() != TRACE && spans[1].status.code == .Error && spans[0].status.code == .Unset
+        assert spans[0].context.span.trace_id.to_hex() == TRACE && spans[0].kind == .Server && spans[0].parent_span_id == std.log.SpanId.from_hex("b7ad6b7169203331")
+        assert text(r) == "00-$TRACE-${spans[0].context.span.span_id.to_hex()}-01"
+        assert spans[1].context.span.trace_id.to_hex() != TRACE && spans[1].status.code == .Error && spans[0].status.code == .Unset
         assert attr(spans[0], "http.route").contains("/items/{id}") && attr(spans[0], "http.response.status_code").contains("200")
         for s in spans { assert !std.text.show(s).contains("hunter2") }
     }
@@ -48,8 +48,8 @@ test "a broken or unwanted traceparent starts a new trace" {
 
 test "the caller and the ratio decide what is recorded" {
     provide { std.sys.Stdio.Null, std.sys.Clock.Fixed, std.sys.Random.Live, Spans.Live("shop"), ShopLive, Shop.App, Plugin(Config { ratio: 0.0 }) } {
-        let flags = otel.parse_traceparent(text(hyper.call(.Get, "/items/7")))?
-        assert !flags.is_sampled()
+        let made = std.log.SpanContext.parse_traceparent(text(hyper.call(.Get, "/items/7")))
+        assert made is .Some(span) && !span.is_sampled()
         let _ = hyper.call(.Get, "/items/7", "traceparent: 00-$TRACE-b7ad6b7169203331-00\r\n")
         assert Spans.take(0).is_empty()
         let _ = hyper.call(.Get, "/items/7", "traceparent: 00-$TRACE-b7ad6b7169203331-01\r\n")

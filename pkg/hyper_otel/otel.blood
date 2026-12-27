@@ -55,10 +55,10 @@ priv fn open_tracer(c: Config) -> std.sync.Shared<std.sync.Mutex<otel.Tracer>> n
     std.sync.Shared.new_mutex<otel.Tracer>(tracer)
 }
 
-priv fn caller_of(c: hyper.Ctx) -> otel.SpanContext {
+priv fn caller_of(c: hyper.Ctx) -> Option<otel.TraceContext> {
     let parent = c.header("traceparent") ?? ""
-    if parent.is_empty() { return otel.SpanContext.invalid() }
-    otel.extract_trace_context_from_str(parent, c.header("tracestate") ?? "") ?? otel.SpanContext.invalid()
+    if parent.is_empty() { return .None }
+    otel.extract_trace_context_from_str(parent, c.header("tracestate") ?? "")
 }
 
 pub layer Plugin(config: Config): hyper.App needs { hyper.App, Spans, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { hyper.BadConfig } {
@@ -68,12 +68,12 @@ pub layer Plugin(config: Config): hyper.App needs { hyper.App, Spans, std.sys.Cl
         let method = http.method_name(c.method())
         // The pattern and never the path: a path in the name makes one name for each id.
         let route: str = match c.req.route_pattern() { .Some(p) => p.to_owned(), .None => "" }
-        let parent = if config.accept_traceparent { caller_of(c) } else { otel.SpanContext.invalid() }
+        let parent: Option<otel.TraceContext> = if config.accept_traceparent { caller_of(c) } else { .None }
 
         let started: u64 = now_ns()
         let span = std.sync.Shared.with_mutex(tracer, { mut t => t.start_span(if route.is_empty() { method.clone() } else { "$method $route" }, .Server, parent, started) })
-        c.set(hyper.TRACEPARENT, otel.format_traceparent(span.context))
-        c.set(hyper.TRACE_ID, span.context.trace_id.to_hex())
+        c.set(hyper.TRACEPARENT, span.context.span.to_traceparent())
+        c.set(hyper.TRACE_ID, span.context.span.trace_id.to_hex())
 
         let answer = hyper.App.handle(mut c)
 
