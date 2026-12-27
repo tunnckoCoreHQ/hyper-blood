@@ -55,7 +55,7 @@ priv fn open_tracer(c: Config) -> std.sync.Shared<std.sync.Mutex<otel.Tracer>> n
     std.sync.Shared.new_mutex<otel.Tracer>(tracer)
 }
 
-priv fn caller_of(c: hyper.Ctx) -> Option<otel.SpanContext> {
+priv fn caller_of(c: hyper.Ctx) -> Option<otel.TraceContext> {
     let parent = c.header("traceparent") ?? ""
     if parent.is_empty() { return .None }
     otel.extract_trace_context_from_str(parent, c.header("tracestate") ?? "")
