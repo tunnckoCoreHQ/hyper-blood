@@ -22,7 +22,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: blood
+  group: blood-try-ok
   cancel-in-progress: false
 
 permissions:

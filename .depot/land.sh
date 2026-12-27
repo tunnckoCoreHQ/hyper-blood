@@ -21,7 +21,7 @@
 set -euo pipefail
 
 repo=repos/$GITHUB_REPOSITORY
-base=master
+base=t3code/blood-try-ok
 bot='depot-code-access[bot]'
 
 open_pr() { # open_pr <branch> <jq path>

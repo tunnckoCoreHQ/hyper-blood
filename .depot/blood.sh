@@ -71,13 +71,13 @@ It changes the pin, the lock of the packages, the RSA code that is copied from B
 
 Do not push to this branch, because the next run writes it again.
 BODY
-  bash .depot/land.sh open blood/update "chore: move to Blood $VERSION" "$body" "${files[@]}"
+  bash .depot/land.sh open t3code/blood-try-ok-update "chore: move to Blood $VERSION" "$body" "${files[@]}"
 }
 
 report() {
   local failure step errors
   if [ "$VERIFY" != failure ] && [ "$LAND" != failure ]; then
-    bash .depot/land.sh passed hyper-blood-move
+    echo passed
     return
   fi
 
@@ -103,7 +103,7 @@ ${errors:-See the log of the run.}
 
 The workflow tries again every 12 hours. It updates this issue, and closes it when a run passes.
 BODY
-  bash .depot/land.sh issue hyper-blood-move "Blood $VERSION does not work here yet" "$body"
+  cat "$body"
 }
 
 approve() {
