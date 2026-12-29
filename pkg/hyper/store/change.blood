@@ -14,7 +14,7 @@ const CHANGE_TRIES: u64 = 10_000
 ///
 /// When another request wrote first, `step` runs again on what that one wrote. So it only changes its value, and what it does beside that comes after `change`.
 /// Nothing is written when `step` fails or changes nothing. Every write gives the entry `ttl_ms` again. An entry that is not a `V` is [[Unavailable]] and stays as it is.
-pub fn change<V: std.Json, T>(key: str, ttl_ms: u64, step: (mut Option<V>) -> T fails E) -> T needs { Store } fails { E, Unavailable } {
+pub fn change<V: std.Json + std.Storable, T>(key: str, ttl_ms: u64, step: (mut Option<V>) -> T fails E) -> T needs { Store } fails { E, Unavailable } {
     for _ in 0..CHANGE_TRIES {
         let was = Store.get(key)?
         let value: Option<V> = match was {

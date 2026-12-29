@@ -4,7 +4,7 @@ description: How to add Hyper to a Blood project
 
 # Install
 
-You need [Blood](https://blood-lang.org) 0.0.25 and Clang 16 or newer.
+You need [Blood](https://blood-lang.org) 0.0.26 and Clang 16 or newer.
 
 ```sh
 blood new shelf
@@ -24,9 +24,9 @@ Package {
             source: .Git { url: "https://github.com/tunnckoCoreHQ/hyper-blood.git", tag: "v0.6.0", path: "pkg/hyper" }
             caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
         }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
     grants: [
-        Grant { via: ["hyper", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Grant { via: ["hyper", "http", "schedule"], caps: [.Clock] }
         Grant { via: ["hyper", "tls"], caps: [.Fs] }
         Grant { via: ["hyper", "http", "tls.io"], caps: [.Fs, .Net] }
@@ -44,7 +44,7 @@ blood pkg lock
 
 Blood checks the whole package, so every app allows all that `hyper` can do. `.Env` is for [the configuration](config.md) and [the command line](cli.md), `.Stdio` for the command line and for [the reason of a failed start](server.md#when-the-start-fails), `.Process` for the signals that stop the server, and `.Scheduler` for the [workers](server.md#slow-operations). The package has no C code.
 
-The grants are for Blood's `http` and what it brings. Your code can use `http` without a `Dep` of its own.
+The grants are for Blood's `http` and what it brings. The second `Dep` is for your own code: Blood refuses a name such as `http.Response` without it.
 
 ## The first run
 
