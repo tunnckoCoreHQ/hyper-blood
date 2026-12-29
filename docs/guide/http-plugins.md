@@ -214,7 +214,7 @@ They are in a package of their own, `hyper_otel`, so an app without traces does 
 deps: [
     Dep {
         name: "hyper_otel"
-        source: .Git { url: "https://github.com/tunnckoCoreHQ/hyper-blood.git", tag: "v0.6.0", path: "pkg/hyper_otel" }
+        source: .Git { url: "https://github.com/tunnckoCoreHQ/hyper-blood.git", tag: "v0.7.0", path: "pkg/hyper_otel" }
         caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     }
     Dep { name: "otel", source: .Blood, caps: [.Clock, .Env, .Random] }
