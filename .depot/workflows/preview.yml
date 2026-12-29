@@ -7,7 +7,10 @@ name: preview
 #
 # The job is not a part of ci.yml, because a job that does not apply shows as a
 # skipped check. The paths below keep the deploy off a pull request
-# that changes nothing on the site, such as a release PR.
+# that changes nothing on the site.
+#
+# The release PR changes the version in the docs, so the paths let it through,
+# and the `if` of the job skips it.
 #
 # `needs` cannot name a job of another workflow. So the first step waits for the
 # checks in CHECKS, and the preview comes after them.
@@ -46,6 +49,13 @@ permissions:
 
 jobs:
   preview:
+    # Everything but the release PR of auto-release.yml. Anybody can name a branch
+    # `release/master`, so the author and the repo count too. Its close has no
+    # preview to delete.
+    if: >-
+      github.event.pull_request.user.login != 'depot-code-access[bot]' ||
+      github.event.pull_request.head.repo.full_name != github.repository ||
+      github.event.pull_request.head.ref != 'release/master'
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 45
     steps:
