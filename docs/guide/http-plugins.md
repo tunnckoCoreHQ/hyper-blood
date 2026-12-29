@@ -34,7 +34,7 @@ provide {
     hyper_otel.Spans.Live("shelf")
     hyper_otel.Plugin(hyper_otel.Config {})
     hyper_peers.SocketPeers
-} { hyper_otel.sending(otel.OtlpHttpConfig.from_env()?) { hyper.serve(8080)? }? }
+} { hyper_otel.sending(otel.http.Config.from_env()?) { hyper.serve(8080)? }? }
 ```
 
 Take out what you do not need, and keep the order of the rest:
@@ -217,13 +217,14 @@ deps: [
         source: .Git { url: "https://github.com/tunnckoCoreHQ/hyper-blood.git", tag: "v0.6.0", path: "pkg/hyper_otel" }
         caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     }
-    Dep { name: "otel", source: .Blood, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
+    Dep { name: "otel", source: .Blood, caps: [.Clock, .Env, .Random] }
+    Dep { name: "otel.http", source: .Blood, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
 ]
 ```
 
 `hyper` and `hyper_otel` have to be at the same commit. When you add `hyper_otel` later, run `blood pkg update` first.
 
-`hyper_otel.Plugin` makes one span for each request, with the name `GET /books/{id}`. `hyper_otel.sending(config) { .. }` sends the spans to an OTLP collector from a second thread. `otel.OtlpHttpConfig.from_env()` reads the `OTEL_EXPORTER_OTLP_*` variables, and the default is `http://localhost:4318`.
+`hyper_otel.Plugin` makes one span for each request, with the name `GET /books/{id}`. `hyper_otel.sending(config) { .. }` sends the spans to an OTLP collector from a second thread. `otel.http.Config.from_env()` reads the `OTEL_EXPORTER_OTLP_*` variables, and the default is `http://127.0.0.1:4318`.
 
 - It continues the trace in `traceparent`. Set `accept_traceparent: false` for a public API, because any caller could choose the id.
 - `ratio` is the part of the new traces that is recorded.

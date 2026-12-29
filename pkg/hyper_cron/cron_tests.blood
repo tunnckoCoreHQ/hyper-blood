@@ -67,18 +67,18 @@ test "without the store no job runs" {
 
 /// The file of New York as it is after its last fixed change: only the rule at the end.
 fn new_york() -> Vec<u8> {
-    let w = std.bytes.Writer.new()
+    let w = Vec.new<u8>()
     for chars in ["E\0", "EST\0"] {
         w.push_bytes("TZif2")
-        for _ in 0..15 { w.push_u8(0) }
+        for _ in 0..15 { w.push(0) }
         for n in [0u32, 0, 0, 0, 1, chars.len().to_u32()] { w.push_u32_be(n) }
         w.push_u32_be(0xffff_b9b0)
-        w.push_u8(0)
-        w.push_u8(0)
+        w.push(0)
+        w.push(0)
         w.push_bytes(chars)
     }
     w.push_bytes("\nEST5EDT,M3.2.0,M11.1.0\n")
-    w.into_vec()
+    w
 }
 
 test "a time zone follows its clock, also on the days when the clock changes" {
