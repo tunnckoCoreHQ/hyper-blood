@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The parts of auto-release.yml, which releases `master` every 6 hours.
+# The parts of auto-release.yml, which releases `master` every 12 hours.
 #
 #   plan        Prints the outputs `old` and `version` when a commit since the last release changed
 #               something that a user gets. Only those commits decide the version: a `feat` or a
@@ -106,7 +106,7 @@ The workflow \`auto-release\` could not release \`master\`.
 ${errors:-See the log of the run.}
 \`\`\`\`
 
-Fix the cause. The workflow tries again every 6 hours. It updates this issue, and closes it when a run passes.
+Fix the cause. The workflow tries again every 12 hours. It updates this issue, and closes it when a run passes.
 BODY
   bash .depot/land.sh issue hyper-blood-release "The automatic release failed" "$body"
 }

@@ -18,7 +18,8 @@ name: blood
 
 on:
   schedule:
-    - cron: "23 5,17 * * *"
+    # 02:00 and 14:00 in Sofia. Depot CI reads this in UTC and ignores a time zone, so in summer it is one hour later.
+    - cron: "0 0,12 * * *"
   workflow_dispatch:
 
 concurrency:

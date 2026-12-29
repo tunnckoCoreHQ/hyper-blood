@@ -50,7 +50,7 @@ It removes the sentence of the install page about an older version, because nobo
 
 ### The workflow that keeps up
 
-[[.depot/workflows/blood.yml]] looks for a new release every 12 hours. A move that passes every check of `ci` merges by itself, and makes no release of hyper-blood.
+[[.depot/workflows/blood.yml]] looks for a new release every 12 hours, at 02:00 and 14:00 in Sofia, and one hour later in summer. A move that passes every check of `ci` merges by itself, and makes no release of hyper-blood.
 
 The checks run code of the new release, so their job can only read. Another job opens the pull request from the branch `blood/update`. It makes the pin itself, and takes only `package.lock`, the copied RSA code, and [[development#The version of Blood#What the workflow accepts from a rewrite|the rewrite]] from the checks. The next run writes that branch again, so nobody pushes to it.
 
@@ -102,7 +102,7 @@ Six workflows run on Depot CI. Each lists only its own jobs, and a check is name
 | [[.depot/workflows/ci.yml]] | A pull request and the queue | The checks |
 | [[.depot/workflows/preview.yml]] | A pull request | Deploys the preview, updates it on each push, and deletes it on close |
 | [[.depot/workflows/release.yml]] | A push to `master` | Ships the nightly or prod |
-| [[.depot/workflows/auto-release.yml]] | Every 6 hours, and by hand | Releases `master` when a user gets something new |
+| [[.depot/workflows/auto-release.yml]] | Every 12 hours, and by hand | Releases `master` when a user gets something new |
 | [[.depot/workflows/blood.yml]] | Every 12 hours, and by hand | Moves the repo to a new release of Blood |
 | [[.depot/workflows/hold.yml]] | A pull request and the queue | Holds a pull request with the label "do not merge" |
 
