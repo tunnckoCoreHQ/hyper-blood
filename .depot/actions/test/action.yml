@@ -20,3 +20,6 @@ runs:
     - name: Check what a failed start says
       shell: bash
       run: bash .depot/run.sh bash bench/start/check.sh
+    - name: Look for keys in memory
+      shell: bash
+      run: bash .depot/run.sh bash bench/memory/check.sh

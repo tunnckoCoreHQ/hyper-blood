@@ -1,0 +1,53 @@
+/// Loads a private JWK from the standard input, signs and verifies a token with it, and stops after each step, so
+/// that `bench/memory/search.mjs` can look for what the step left in memory.
+// @lat: [[jose#The wipes#The search of the memory]]
+namespace bench_memory
+
+extern service Memory {
+    fn read(mut out: [u8]) = "memory_read";
+    fn wipe(mut bytes: [u8]) = "memory_wipe";
+    fn leak(bytes: [u8]) = "memory_leak";
+    fn stop(after: [u8], token: [u8]) = "memory_stop";
+}
+
+/// The search pads the JWK with spaces to this length.
+priv const JWK_LEN: u64 = 8192
+
+/// The caller of `from_jwk` owns the text of the JWK, so it wipes that.
+priv fn load(jwk: [u8]) -> hyper.jose.Signer fails { hyper.jose.Error } {
+    let text = std.bytes.to_str(jwk) catch { _ => fail .Malformed }
+    defer std.text.zeroize(mut text)
+    hyper.jose.Signer.from_jwk(text)?
+}
+
+priv fn use_key(mut jwk: Vec<u8>) needs { Memory } fails { hyper.jose.Error } {
+    Memory.read(mut jwk.view_of_mut())
+    let signer = load(jwk.view_of())?
+    defer hyper.jose.Signer.wipe(move signer)
+    Memory.wipe(mut jwk.view_of_mut())
+    Memory.stop("from_jwk", "")
+
+    let token = hyper.jose.sign(signer, "{\"sub\":\"ada\"}")?
+    Memory.stop("sign", token)
+
+    let key = signer.verifier()
+    let verified = try hyper.jose.verify(key, token)
+    key.wipe()
+    let _ = verified?
+    Memory.stop("verify", token)
+}
+
+pub fn main() -> u8 {
+    provide { Memory } {
+        let jwk: Vec<u8> = Vec.filled(JWK_LEN, 0u8)
+        let used = try use_key(mut jwk)
+        if used.is_err() { return 1 }
+        Memory.stop("Signer.wipe", "")
+
+        // Without this, a search that sees nothing would pass.
+        Memory.read(mut jwk.view_of_mut())
+        Memory.leak(jwk.view_of())
+        Memory.stop("a planted leak", "")
+        0
+    }
+}
