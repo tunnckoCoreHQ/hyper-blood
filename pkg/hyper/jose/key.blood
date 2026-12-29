@@ -149,9 +149,15 @@ priv fn ecdsa_raw(der: [u8], half: u64) -> Vec<u8> fails { tls.BadDer } {
 /// The members of a JWK that say which key it is.
 priv struct Parsed { ms: Vec<Member>, kty: Kty, kid: str, alg: Option<Alg> }
 
+/// The members of a private JWK hold the key in base64url.
+priv fn wipe_members(mut ms: Vec<Member>) {
+    for m in mut ms { std.text.zeroize(mut m.raw) }
+}
+
 priv fn read_jwk(json: [u8], purpose: str) -> Parsed fails { Error } {
     if json.len() > MAX_JWK_BYTES { fail .TooLarge }
     let ms = members(json, 64)?
+    errdefer wipe_members(mut ms)
     let crv = text_or_empty(ms, "crv")?
     let kty: Kty = match text_or_empty(ms, "kty")? {
         "oct" => .Oct,
@@ -188,7 +194,9 @@ priv fn jwk_alg(p: Parsed, fallback: Option<Alg>) -> Alg fails { Error } {
 priv fn jwk_bytes(p: Parsed, name: str) -> Vec<u8> fails { Error } {
     let text = text_or_empty(p.ms, name)?
     if text.is_empty() { fail bad_key("the member $name is missing") }
-    unb64(text)?
+    let made = try unb64(text)
+    std.text.zeroize(mut text)
+    made?
 }
 
 priv fn jwk_public(p: Parsed, alg: Alg) -> Key fails { Error } {
@@ -209,6 +217,7 @@ priv fn jwk_public(p: Parsed, alg: Alg) -> Key fails { Error } {
 /// RSA or a shared key without one needs `alg`, and an `alg` that disagrees is refused.
 pub fn Key.from_jwk(json: str, alg: Option<Alg> = .None) -> Key fails { Error } {
     let p = read_jwk(json, "verify")?
+    defer wipe_members(mut p.ms)
     jwk_public(p, jwk_alg(p, alg)?)?
 }
 

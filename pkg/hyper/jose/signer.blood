@@ -43,6 +43,7 @@ pub fn Signer.secret(alg: Alg, secret: [u8], kid: str = "") -> Signer fails { Er
 /// The private JWK of a key. An RSA key also needs its CRT members `p`, `q`, `dp`, `dq` and `qi`.
 pub fn Signer.from_jwk(json: str, alg: Option<Alg> = .None) -> Signer fails { Error } {
     let p = read_jwk(json, "sign")?
+    defer wipe_members(mut p.ms)
     let chosen = jwk_alg(p, alg)?
     let public = jwk_public(p, chosen)?
     if p.kty is .Oct {
@@ -158,7 +159,7 @@ pub fn generate_jwk(alg: Alg) -> str needs { std.sys.Random } fails { Error, std
         },
         .P256 => {
             let d: [u8; 32] = [0; 32]
-            while !tls.p256_scalar_valid(d) { let _ = std.slice.copy_bytes(mut d[0..32], random_bytes(32)?.view_of()) }
+            while !tls.p256_scalar_valid(d) { fill_random(mut d)? }
             let point: [u8; 65] = [0; 65]
             tls.p256_public_into(d, mut point)
             let bytes = std.slice.to_vec(d[0..32])
@@ -167,7 +168,7 @@ pub fn generate_jwk(alg: Alg) -> str needs { std.sys.Random } fails { Error, std
         },
         .P384 => {
             let d: [u8; 48] = [0; 48]
-            while !tls.p384_scalar_valid(d) { let _ = std.slice.copy_bytes(mut d[0..48], random_bytes(48)?.view_of()) }
+            while !tls.p384_scalar_valid(d) { fill_random(mut d)? }
             let point: [u8; 97] = [0; 97]
             tls.p384_public_into(d, mut point)
             let bytes = std.slice.to_vec(d[0..48])
@@ -178,11 +179,23 @@ pub fn generate_jwk(alg: Alg) -> str needs { std.sys.Random } fails { Error, std
     }
 }
 
+priv fn fill_random(mut out: [u8]) needs { std.sys.Random } fails { std.os.Errno } {
+    let made = random_bytes(out.len())?
+    let _ = std.slice.copy_bytes(mut out, made.view_of())
+    std.crypto.Wipe.wipe_in_place(mut made)
+}
 priv fn random_bytes(n: u64) -> Vec<u8> needs { std.sys.Random } fails { std.os.Errno } { std.sys.Random.bytes(n)? }
 
 priv fn private_jwk(public: Key, mut d: Vec<u8>) -> str {
     let core = key_core(public)
-    let out = "${core[0..core.len() - 1]},\"d\":\"${b64(d.view_of())}\",\"use\":\"sig\",\"alg\":\"${public.alg().name()}\",\"kid\":\"${public.thumbprint()}\"}"
+    let secret = b64(d.view_of())
+    // Room for all of it, because a string that grows leaves its old copy behind.
+    let out = str.with_capacity(1024)
+    out.push(core[0..core.len() - 1])
+    out.push(",\"d\":\"")
+    out.push(secret)
+    out.push("\",\"use\":\"sig\",\"alg\":\"${public.alg().name()}\",\"kid\":\"${public.thumbprint()}\"}")
     std.crypto.Wipe.wipe_in_place(mut d)
+    std.text.zeroize(mut secret)
     out
 }

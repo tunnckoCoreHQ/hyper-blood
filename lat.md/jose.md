@@ -16,6 +16,32 @@ An RSA signer also keeps the checked form of its key. Loading one proves both pr
 
 A layer holds its keys as [[pkg/hyper/jose/signers.blood]], in a mutex, because a signer is not made for two threads at once. The mutex is a part of the type and cannot hide inside of `Signers`: Blood takes no linear struct as the state of a shared layer, only the mutex itself.
 
+## The wipes
+
+A signer wipes its key, and the functions that load, make or use a key wipe their own copies. A reader needs another bug that shows the memory of the server, so this is a second line of defense.
+
+- **The text of a JWK.** [[pkg/hyper/jose/signer.blood]] wipes the members that it reads out of a private JWK. The text that the caller passes in belongs to the caller, and so does the one that `generate_jwk` returns.
+- **The stack after RS256.** The compiler keeps parts of the primes in places without a name, which no wipe of a variable reaches. So [[pkg/hyper/jose/rsa/rsa.blood]] overwrites 64 KiB of the stack after each use of the key. The time of a signature does not change by more than the noise.
+- **A function that only wipes.** LLVM before version 21 can [drop its call](https://github.com/anomalyco/blood/issues/7226) in a release build, and the Clang of Ubuntu 24.04 is version 18. Such a function ends with `let _ = 0u8.black_box()`. The ones in the copied RSA code have no such line, because the compiler puts them into their callers, where they stay.
+
+The secrets of sessions and API keys are not wiped. They come with each request, and the server holds them in many places.
+
+### The search of the memory
+
+The script [[bench/memory/check.sh]] builds a release and searches its memory after it loads a key, signs, verifies, and wipes the signer. It is a part of `ci / test`, so a key that our code leaves blocks a merge.
+
+- **It looks for the key and for the values between the steps** that give it away, each 8 bytes on their own, because often only a part of a value stays. They are computed in [[bench/memory/search.mjs]], which is another process, so they are never in the memory that it searches.
+- **What the signer holds has to be there,** in exactly as many copies as we expect. A planted leak has to be found too, on the stack and on the heap. Else a search that sees nothing would pass.
+- **No real key is near.** Each run makes new keys, the program starts with an empty environment, and only the name and the place of a leak are printed.
+
+It runs on Linux with x86-64, does not see registers, and tests one build with one version of LLVM.
+
+### What Blood leaves
+
+Blood signs with `ES256`, `EdDSA` and `PS256`, and leaves parts of the key on the stack, with every version of LLVM from 18 to 23. The script prints this as a note and does not fail.
+
+After `ES256` the whole key and the whole nonce stay there until another call overwrites them. We do not wipe behind those packages, because the fix belongs in them. When a note is gone, remove `blood` from that algorithm in the script.
+
 ## RS256 comes from a copy
 
 The RSA private operation of `pkg/tls` is private to that package, and its public functions sign with PSS only. OpenID Connect requires `RS256`, so the folder `pkg/hyper/jose/rsa` has a copy.

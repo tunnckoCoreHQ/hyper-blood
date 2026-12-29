@@ -21,6 +21,7 @@ blood check
 blood lint
 blood test
 node tools/check-docs/check.mjs   # compiles the examples of the docs
+bash bench/memory/check.sh        # a change to code that handles a key
 ```
 
 After a change to Blood code, `nix develop -c bash tools/bandage.sh audit` lists the dead code, the unused dependencies and the repeated code that the branch added. It is advice, not a check.

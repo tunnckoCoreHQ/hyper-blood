@@ -1,0 +1,10 @@
+/// The program whose memory `bench/memory/check.sh` searches for keys.
+Package {
+    name: "bench_memory"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [Dep { name: "hyper", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }]
+    ffi: Ffi {
+        symbols: ["memory_*"]
+        linux: Link { c_sources: ["memory.c"], c_flags: ["-O2"] }
+    }
+}
