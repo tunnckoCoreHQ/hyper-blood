@@ -141,9 +141,9 @@ const local = (text) => text.replaceAll("https://github.com/tunnckoCoreHQ/hyper-
 writeFileSync(
   join(app, "package.blood"),
   local(manifest.code.join("\n"))
-    // What the pages say to add: the packages beside hyper (install.md), traces and a log (http-plugins.md).
+    // What the pages say to add: the packages beside hyper (install.md), traces and a log (http-plugins.md), and `regex` (api.md).
     .replace("    grants: [\n", () => `    grants: [\n${besideGrants}\n`)
-    .replace("    deps: [\n", () => `    ffi: Ffi {}\n    deps: [\n${local(besideDeps)}\n${local(otel.code.slice(1, -1).join("\n"))}\n        Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }\n`),
+    .replace("    deps: [\n", () => `    ffi: Ffi {}\n    deps: [\n${local(besideDeps)}\n${local(otel.code.slice(1, -1).join("\n"))}\n        Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }\n        Dep { name: "regex", source: .Blood }\n`),
 )
 cpSync(join(root, "examples/shelf/main.blood"), join(app, "main.blood"))
 rmSync(join(app, "package.lock"), { force: true })

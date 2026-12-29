@@ -70,7 +70,7 @@ pub struct Item {
 }
 ```
 
-`pattern` compiles its expression on each check. On a busy route, use a function with a matcher in a `const`, which Blood compiles at build time:
+`pattern` compiles its expression on each check. On a busy route, use a function with a matcher in a `const`, which Blood compiles at build time. Your code then names `regex`, so add `Dep { name: "regex", source: .Blood }` to the `deps` of your `package.blood`:
 
 ```rust
 const SKU: Option<regex.Matcher> = sku()
