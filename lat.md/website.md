@@ -14,18 +14,20 @@ The project is the folder `site`, with its own `package.json` and lockfile.
 
 ## Deploys
 
-The domain itself changes only with a release. A merge to `master` goes to `nightly.hyper-blood.wgw.lol`, and a pull request that changes what the site shows gets a preview of its own.
+The domain itself changes only with a release. A merge to `master` goes to `nightly.hyper-blood.wgw.lol`, and a pull request that changes what the site shows gets a preview of its own. Only the release PR gets none.
 
 | Event | What runs |
 | --- | --- |
-| A pull request that changes what the site shows opens or gets a push | [[.depot/workflows/preview.yml]] waits for the checks, deploys `pr-<number>.hyper-blood.wgw.lol`, and writes the address in one comment. |
-| Any pull request closes or merges | The same job deletes the preview and marks the comment. Without a preview it does nothing. |
+| A pull request that changes what the site shows opens or gets a push, except the release PR | [[.depot/workflows/preview.yml]] waits for the checks, deploys `pr-<number>.hyper-blood.wgw.lol`, and writes the address in one comment. |
+| Any other pull request than the release PR closes or merges | The same job deletes the preview and marks the comment. Without a preview it does nothing. |
 | A normal merge to `master` | The job `nightly site` of [[.depot/workflows/release.yml]] deploys the preview `nightly`, which nothing deletes. |
 | The merge of the release PR | The job `prod site` of the same workflow puts the new version on `hyper-blood.wgw.lol`. |
 
 The job of the preview waits in its first step, because `needs` cannot name a job of another workflow. It is not a job of `ci`, because a skipped job shows on every other pull request.
 
-The delete runs on every close. The path filter looks at the final diff of the pull request, which can lose the change to the site that made the preview.
+The [[release#The automatic release#The release PR|release PR]] changes only the version, so nobody looks at a preview of it. The job is skipped for it, also on the close, and a skipped check is not a failed one. The condition asks for the bot as the author, this repo, and the branch `release/master`, because anybody can give a branch that name.
+
+The delete runs on every other close. The path filter looks at the final diff of the pull request, which can lose the change to the site that made the preview.
 
 The delete checks out the default branch, because the branch of a closed pull request can be gone. A push and a close stop the run before them, so an older run cannot deploy the preview again after the delete.
 
