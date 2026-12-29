@@ -12,7 +12,9 @@ The notes of a release start with what hyper-blood is and the warning about prod
 
 ## The automatic release
 
-[[.depot/workflows/auto-release.yml]] releases `master` every 6 hours, at 00:17, 06:17, 12:17, and 18:17 UTC. Two of these come 54 minutes after a run of [[.depot/workflows/blood.yml]], so a move to a new Blood is normally merged by then.
+[[.depot/workflows/auto-release.yml]] releases `master` every 12 hours, at 03:00 and 15:00 in Sofia. That is one hour after each run of [[.depot/workflows/blood.yml]], so a move to a new Blood is normally merged by then, and there is time for a fix when it fails.
+
+Depot CI reads a schedule in UTC and ignores a time zone. The times are the ones of the winter, and in summer both workflows start one hour later.
 
 Nobody forces a release in between unless the user asks for one. Then this command starts it:
 
