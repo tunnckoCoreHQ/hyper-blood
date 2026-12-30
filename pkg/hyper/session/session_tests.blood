@@ -472,7 +472,7 @@ test "sessions live in Redis" {
     provide { std.sys.Host } {
         let url = std.sys.Env.var("HYPER_REDIS_URL") ?? ""
         if url.is_empty() { return }
-        provide { hyper_redis.Store(url), SiteLive, Site.App, Sessions(Config {}) } { sign_in_twice()? }
+        provide { tls.Disabled, hyper_redis.Store(url), SiteLive, Site.App, Sessions(Config {}) } { sign_in_twice()? }
     }
 }
 

@@ -8,14 +8,18 @@
 set -euo pipefail
 
 commit=8e2e48f775c563e68579bd033430e0684ea60164
-dir="${XDG_CACHE_HOME:-$HOME/.cache}/hyper-blood/bandage-$commit"
+# The version of Blood is in the name, because a new one has to build it again.
+version=$(sed -n 's/^ *toolchain: "\(.*\)".*/\1/p' "$(dirname "$0")/../workspace.blood")
+dir="${XDG_CACHE_HOME:-$HOME/.cache}/hyper-blood/bandage-$commit-$version"
 
 if [ ! -x "$dir/bandage" ]; then
   mkdir -p "$dir"
   # The hash of the commit covers every file, so the pin needs no checksum beside it.
   git -C "$dir" init -q
   git -C "$dir" fetch -q --depth 1 https://github.com/anveld-dev/bandage.git "$commit"
-  git -C "$dir" checkout -q FETCH_HEAD
+  git -C "$dir" checkout -qf FETCH_HEAD
+  # Blood wants a source in each grant since 0.0.27, and this commit has none.
+  sed -i 's/Grant { via:/Grant { source: .Blood, via:/' "$dir/package.blood"
   # Bandage builds with the Blood of this repo, because Blood builds only with a toolchain that is installed, and
   # its packages have to come from the same release. So it does not matter which one its package.blood pins.
   (cd "$dir" && export BLOOD_TOOLCHAIN=local &&

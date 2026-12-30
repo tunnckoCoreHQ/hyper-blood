@@ -132,6 +132,14 @@ Each of these looked like a way to a faster library, and the numbers said no. Th
 - **The size: no.** The client generators are a fifth of the code of `examples/shelf`, and the command `clients` needs them. With `--opt s` the benchmark program is 15% smaller, and answers a request 6 to 10% slower in memory.
 - **The memory: no.** One idle server takes 4 to 5 MB, and one under load 6 to 8 MB.
 
+### Who brings the TLS
+
+Blood makes TLS a service, `tls.Tls`, that a program provides. An app provides it only when its own `provide` names a client that calls out.
+
+- The HTTPS port, the proxy, the traces and the command line provide `tls.Unaudited` inside the library. Else every app with `hyper.run` would write a line for a certificate that it does not have.
+- A layer takes back only the handles that it gave out. So [[pkg/hyper/server.blood]] provides one for the whole server, and never one for each connection.
+- [[pkg/hyper_redis/redis.blood]] keeps its connections between calls, so it cannot provide the layer by itself, and the app does.
+
 ## GraphQL is not an output
 
 [[examples/graphql/main.blood]] mounts graphql-blood on one route of an app, and both read the same service. No package of this repo depends on it, so only an app that wants GraphQL fetches it.

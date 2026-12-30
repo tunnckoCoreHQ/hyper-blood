@@ -23,7 +23,7 @@ priv fn title(spec: hyper.Spec) -> str {
 /// Runs the operation that `m` chose, over the network.
 priv fn online(m: cli.Matches, commands: Vec<Command>, spec: hyper.Spec, name: str, url: str) -> u8 needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots } {
     // The user names the server, so a plain or a private address is their choice.
-    provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), http.Call.FromClient } {
+    provide { tls.Unaudited, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), http.Call.FromClient } {
         chosen_one(m, commands, spec, name, url)
     }
 }

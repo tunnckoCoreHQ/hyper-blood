@@ -18,7 +18,7 @@ const REDIS_METER: str = "local limit, window = tonumber(ARGV[1]), tonumber(ARGV
 linear struct RedisIdle { client: redis.Client, since: u64 }
 linear struct RedisPool { idle: Vec<RedisIdle>, config: redis.Config }
 
-priv fn redis_open(url: str) -> std.sync.Shared<std.sync.Mutex<RedisPool>> needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { hyper.store.Unavailable } {
+priv fn redis_open(url: str) -> std.sync.Shared<std.sync.Mutex<RedisPool>> needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, tls.Tls } fails { hyper.store.Unavailable } {
     // The error of the package quotes the part of the URL that it could not read, and a password can stand there.
     let config = try { redis.Config.from_url(url)? } catch { _ => fail hyper.stopped(hyper.store.Unavailable { why: "redis: `url` is not valid: write it as `redis://user:password@host:6379/0`, and a `/`, `?`, `#` or `@` in the password as `%2F`, `%3F`, `%23` or `%40`" }) }
     if config.read_timeout_ms == 0 { config.read_timeout_ms = REDIS_WAIT_MS }
@@ -30,7 +30,7 @@ priv fn redis_open(url: str) -> std.sync.Shared<std.sync.Mutex<RedisPool>> needs
     std.sync.Shared.new_mutex<RedisPool>(RedisPool { idle: move idle, config })
 }
 
-priv fn redis_close(move pool: std.sync.Shared<std.sync.Mutex<RedisPool>>) needs { std.sys.Net, std.sys.Poll } {
+priv fn redis_close(move pool: std.sync.Shared<std.sync.Mutex<RedisPool>>) needs { std.sys.Net, std.sys.Poll, tls.Tls } {
     std.sync.Shared.release_mutex_with(move pool, { move p =>
         let RedisPool { idle, config: _ } = move p
         idle.drain_with { move i =>
@@ -41,7 +41,7 @@ priv fn redis_close(move pool: std.sync.Shared<std.sync.Mutex<RedisPool>>) needs
 }
 
 /// A connection that works: one that waits, or a new one.
-priv fn redis_take(pool: std.sync.Shared<std.sync.Mutex<RedisPool>>) -> redis.Client needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { redis.Error } {
+priv fn redis_take(pool: std.sync.Shared<std.sync.Mutex<RedisPool>>) -> redis.Client needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls } fails { redis.Error } {
     loop {
         let waiting = std.sync.Shared.with_mutex(pool, { mut p => (try p.idle.pop_linear()).ok() })
         match move waiting {
@@ -58,7 +58,7 @@ priv fn redis_take(pool: std.sync.Shared<std.sync.Mutex<RedisPool>>) -> redis.Cl
     redis.Client.connect(config)?
 }
 
-priv fn redis_give(pool: std.sync.Shared<std.sync.Mutex<RedisPool>>, move client: redis.Client) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+priv fn redis_give(pool: std.sync.Shared<std.sync.Mutex<RedisPool>>, move client: redis.Client) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
     let now = std.sys.Clock.now()
     let room = !client.is_closed() && std.sync.Shared.with_mutex(pool, { mut p => p.idle.len_linear() < REDIS_IDLE })
     if !room {
@@ -69,7 +69,7 @@ priv fn redis_give(pool: std.sync.Shared<std.sync.Mutex<RedisPool>>, move client
 }
 
 /// Runs one command. It never runs a command twice, because a lost answer does not say whether it ran.
-priv fn redis_call(pool: std.sync.Shared<std.sync.Mutex<RedisPool>>, args: Vec<str>) -> redis.Value needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { hyper.store.Unavailable } {
+priv fn redis_call(pool: std.sync.Shared<std.sync.Mutex<RedisPool>>, args: Vec<str>) -> redis.Value needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls } fails { hyper.store.Unavailable } {
     let client = try { redis_take(pool)? } catch { e => fail hyper.store.Unavailable { why: "redis: $e" } }
     let answer = try client.cmd_strs(args.view_of())
     redis_give(pool, move client)
@@ -92,7 +92,7 @@ priv fn redis_set_args(key: str, value: str, ttl_ms: u64) -> Vec<str> {
 ///
 /// It opens a connection for each call that runs at the same time and keeps up to 16 of them. A call waits 2 seconds at most, unless the URL says otherwise.
 /// The keys go to the server as they are, so give the app a database number of its own.
-pub layer Store(url: str): hyper.store.Store needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { hyper.store.Unavailable } {
+pub layer Store(url: str): hyper.store.Store needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, tls.Tls } fails { hyper.store.Unavailable } {
     let pool: std.sync.Shared<std.sync.Mutex<RedisPool>> = redis_open(url)?
     defer redis_close(move pool)
 
