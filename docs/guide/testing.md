@@ -66,7 +66,7 @@ A `hyper.testing.Visitor` is one browser or program that sends many requests. It
 
 ```rust
 test "ada signs in and stays signed in" {
-    provide { std.sys.Host, hyper.store.Memory(1024 * 1024), SiteLive, Site.App, hyper.session.Sessions(hyper.session.Config {}) } {
+    provide { std.sys.Host, hyper.Unaudited, hyper.store.Memory(1024 * 1024), SiteLive, Site.App, hyper.session.Sessions(hyper.session.Config {}) } {
         let ada = hyper.testing.Visitor {}
         ada.send(hyper.testing.post("/login").form("name", "ada").form("password", "correct horse")).expect_status(303)
         ada.send(hyper.testing.get("/me")).expect_text("ada")

@@ -33,7 +33,7 @@ On `SIGINT` or `SIGTERM` it takes no new request, gives the open ones 5 seconds 
 | `port` | `8080` | The port |
 | `public` | `false` | Listens on every IPv4 address of the machine. A container needs it. |
 | `unix` | `""` | The path of a Unix socket, used in place of the port. The file must not exist yet. |
-| `cert`, `key` | `""` | The PEM files of the certificate chain and its key. With both, the server speaks HTTPS. |
+| `cert`, `key` | `""` | The PEM files of the certificate chain and its key, for [HTTPS](#https) |
 | `hsts_seconds` | `0` | Tells browsers for how long to use only HTTPS here. It needs `cert`. |
 | `workers` | `8` | How many threads run the operations, at most what the machine allows |
 | `queue` | `1000` | How many requests may wait for a worker. One more gets `503`. |
@@ -93,7 +93,7 @@ error: store: `/data/shop.db`: sqlite: i/o error
 An error of ours that stays bare can say its reason with `hyper.stopped`, and an error of yours too when it has the trait `hyper.StartError`:
 
 ```rust
-fn signer_of(jwk: str) -> hyper.jose.Signer needs { std.sys.Stdio } fails { hyper.jose.Error } {
+fn signer_of(jwk: str) -> hyper.jose.Signer needs { crypto.Crypto, std.sys.Stdio } fails { hyper.jose.Error } {
     hyper.jose.Signer.from_jwk(jwk) catch { e => fail hyper.stopped(e) }
 }
 ```
@@ -215,7 +215,17 @@ The page [Benchmarks](benchmarks.md) has the numbers for small operations. For o
 
 ## HTTPS
 
-With `cert` and `key` the server speaks TLS 1.3 with HTTP/1.1. The TLS and the cryptography of Blood are unaudited, so put a proxy such as Caddy in front of an app that matters.
+`hyper.run_tls`, `hyper.run_live_tls` and `hyper.run_sockets_tls` are the same three with TLS 1.3 and HTTP/1.1. They need `cert` and `key`, and [a layer for TLS](cryptography.md) in `provide`:
+
+```rust
+pub fn main() fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Host, std.tasks.PoolTasks, hyper_awslc.Live, BooksInMemory, Books.App } {
+        hyper.run_tls(hyper.Serve { port: 443, public: true, cert: "cert.pem", key: "key.pem" })?
+    }
+}
+```
+
+`hyper.run` refuses a certificate, so an app never serves plain HTTP by mistake. The code of Blood around AWS-LC is unaudited, so put a proxy such as Caddy in front of an app that matters.
 
 A wrong file stops the app before it listens, and the error names the file.
 

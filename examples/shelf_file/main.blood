@@ -65,7 +65,7 @@ priv fn load(id: u64) -> Option<Book> needs { hyper.store.Store } fails { hyper.
 
 pub fn main() -> u8 needs { std.sys.Host } fails { hyper.store.Unavailable } {
     provide {
-        hyper_sqlite.Store("shelf.db"), BooksInStore, Books.App,
+        hyper_awslc.Live, hyper_sqlite.Store("shelf.db"), BooksInStore, Books.App,
         hyper.openapi.Serve(hyper.openapi.Options {}),
         hyper.llms.Serve(hyper.llms.Options {}),
         hyper.mcp.Mcp(hyper.mcp.Options {}),

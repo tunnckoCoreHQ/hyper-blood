@@ -1,0 +1,9 @@
+/// The cryptography and the TLS that Blood brings itself, as one name for `provide`.
+namespace hyper
+
+/// Blood's own cryptography and TLS. **Nobody has audited them.** They need no C code and no download, so they are for tests, and for a target without an archive of AWS-LC, such as musl.
+///
+///     test "a caller signs in" { provide { hyper.Unaudited, hyper.store.Memory(1 << 20), Site.App } { .. } }
+///
+/// A program takes `hyper_awslc.Live` in its place.
+pub layer Unaudited = { crypto.Unaudited, tls.Unaudited }

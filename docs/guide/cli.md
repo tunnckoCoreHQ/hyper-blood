@@ -8,9 +8,11 @@ An app needs one line in `main` to get its commands:
 
 ```rust
 pub fn main() -> u8 needs { std.sys.Host } {
-    provide { BooksInMemory, Books.App } { hyper.cli.run("shelf") }
+    provide { hyper_awslc.Live, BooksInMemory, Books.App } { hyper.cli.run("shelf") }
 }
 ```
+
+The commands of an API can call a server over HTTPS, so the program needs [a layer for TLS](cryptography.md).
 
 | Command | What it does |
 | --- | --- |
@@ -32,7 +34,7 @@ An API cannot have the name of a command of the app. With a service `Client`, th
 
 ```rust
 pub fn main() -> u8 needs { std.sys.Host } {
-    hyper.cli.client(Books.spec(), "shelf", "https://shelf.example.com")
+    provide { hyper_awslc.Live } { hyper.cli.client(Books.spec(), "shelf", "https://shelf.example.com") }
 }
 ```
 

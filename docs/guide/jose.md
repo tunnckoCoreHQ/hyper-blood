@@ -6,7 +6,9 @@ description: JWT, JWS, JWK and JWKS with hyper.jose
 
 The namespace `hyper.jose` signs and verifies compact JWS tokens and checks the claims of a JWT. It also reads and writes keys as JWK and JWKS.
 
-> **Warning.** The cryptography of Blood is unaudited, and so is this package. Do not protect real accounts with it.
+> **Warning.** Do not protect real accounts with this. Nobody has audited this package, nor the code of Blood under it. The page [Cryptography](cryptography.md#what-runs-where) says what AWS-LC runs and what it does not.
+
+The functions that sign, verify or load a private key need `crypto.Crypto`, so `main` provides [a layer for it](cryptography.md), such as `hyper_awslc.Live`.
 
 ## Sign
 
@@ -30,7 +32,7 @@ A `Signer` is linear. A program that does not wipe it does not compile. Keep one
 Two threads cannot use one signer at the same time. A server runs operations on [several threads](server.md#slow-operations), so a layer holds its keys in a mutex. `hyper.jose.Signers` loads them, signs with them and wipes them:
 
 ```rust
-layer Tokens.Live(jwks: Vec<str>): Tokens needs { std.sys.Stdio } fails { hyper.jose.Error } {
+layer Tokens.Live(jwks: Vec<str>): Tokens needs { crypto.Crypto, std.sys.Stdio } fails { hyper.jose.Error } {
     let keys: std.sync.Shared<std.sync.Mutex<hyper.jose.Signers>> = hyper.jose.Signers.load(jwks)?
     defer hyper.jose.Signers.wipe(move keys)
     fn issue(claims: str) -> str fails { hyper.jose.Error } { hyper.jose.Signers.sign(keys, claims, "at+jwt")? }
@@ -90,13 +92,15 @@ To publish your keys, add `signer.verifier()` to a set and answer with `set.to_j
 
 ## Algorithms
 
-| Algorithm | Verify | Sign |
-| --- | --- | --- |
-| `HS256`, `HS384`, `HS512` | Yes | Yes |
-| `EdDSA` with Ed25519 | Yes | Yes |
-| `ES256`, `ES384` | Yes | Yes |
-| `PS256`, `PS384`, `PS512` | Yes | Yes |
-| `RS256`, `RS384`, `RS512` | Yes | Yes |
+| Algorithm | Verify | Sign | On AWS-LC |
+| --- | --- | --- | --- |
+| `HS256`, `HS384`, `HS512` | Yes | Yes | Yes |
+| `EdDSA` with Ed25519 | Yes | Yes | Yes |
+| `ES256`, `ES384` | Yes | Yes | No |
+| `PS256`, `PS384`, `PS512` | Yes | Yes | No |
+| `RS256`, `RS384`, `RS512` | Yes | Yes | No |
+
+The ones with `No` run on Blood's own code in every app, because its service for cryptography has no RSA and no ECDSA.
 
 ## Limits
 

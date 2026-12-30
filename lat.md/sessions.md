@@ -52,3 +52,10 @@ A page without scripts sends the CSRF token as a field of its form. The operatio
 
 So `Sessions` claims the field with `Ctx.claim_field`, and the form reader leaves it out. A plugin of an app that reads a field, such as a captcha, does the same. A query has no such rule: its names can belong to a plugin or to another parameter, so an unknown one is never refused there.
 
+## Password hashes
+
+The file [[pkg/hyper/password/password.blood]] makes hashes with Argon2id, for an app that keeps users. Before, the docs sent people to a function of `std`, which goes past the layer that `main` chose.
+
+- The costs are the least that OWASP names. More of them would help an attacker who sends many sign-ins more than it hurts one who has the hashes.
+- A stored hash can ask only for limited costs, so a broken row does not take the memory of the server.
+- `hyper.basic.User.of` keeps SHA-256. Its password is in the configuration and its hash only in memory, and Basic authentication checks it with every request.

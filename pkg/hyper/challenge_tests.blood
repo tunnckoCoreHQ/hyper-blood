@@ -69,7 +69,7 @@ test "two plugins with one scheme give one challenge" {
 }
 
 test "a proof of possession stands behind Bearer, and its error at its own scheme" {
-    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), SafeLive, Safe.App, FakeTokens, hyper.oauth.resource.Guard(guard()), hyper.oauth.resource.Dpop("https://api.example") } {
+    provide { hyper.Unaudited, std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), SafeLive, Safe.App, FakeTokens, hyper.oauth.resource.Guard(guard()), hyper.oauth.resource.Dpop("https://api.example") } {
         assert asked("/any").starts_with("401 Bearer $META, DPoP algs=\"")
         let bad = asked("/any", "Authorization: DPoP good\r\n")
         assert bad.starts_with("401 Bearer $META, DPoP error=\"invalid_dpop_proof\"")

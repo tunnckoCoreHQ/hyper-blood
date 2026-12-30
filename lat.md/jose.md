@@ -1,12 +1,18 @@
 # JOSE
 
-The folder `pkg/hyper/jose` signs and verifies tokens for every part that needs one: the JWT plugin, OAuth and OpenID. It adds the JSON formats, and leaves the cryptography to Blood.
+The folder `pkg/hyper/jose` signs and verifies tokens for every part that needs one: the JWT plugin, OAuth and OpenID. It adds the JSON formats, and leaves the cryptography to the layer of the app and to Blood.
 
 ## Keys choose the algorithm
 
 A key is bound to one algorithm when it is made, in [[pkg/hyper/jose/key.blood]]. The header of a token can only agree with it or be refused.
 
 This closes the attack where a public RSA key becomes the secret of an `HS256` token. An RSA JWK often names no `alg`, so a key set binds it to `RS256` and does not take the word of the token.
+
+## Which code signs
+
+`HS*` and `EdDSA` go through `crypto.Crypto`, so `main` chooses AWS-LC or Blood for them. That service has no RSA and no ECDSA, so `RS*`, `PS*` and `ES*` call the code of Blood in every app.
+
+AWS-LC takes an Ed25519 key of small order, for which one signature fits many messages, and Blood refuses it. So [[pkg/hyper/jose/key.blood]] refuses such a key before a layer sees it, and both give the same answers.
 
 ## A signer is linear
 
@@ -34,13 +40,15 @@ The script [[bench/memory/check.sh]] builds a release and searches its memory af
 - **What the signer holds has to be there,** in exactly as many copies as we expect. A planted leak has to be found too, on the stack and on the heap. Else a search that sees nothing would pass.
 - **No real key is near.** Each run makes new keys, the program starts with an empty environment, and only the name and the place of a leak are printed.
 
+It runs each algorithm with both layers of [[0006-main-names-the-cryptography]], from one program.
+
 It runs on Linux with x86-64, does not see registers, and tests one build with one version of LLVM.
 
 ### What Blood leaves
 
-Blood signs with `ES256`, `EdDSA` and `PS256`, and leaves parts of the key on the stack, with every version of LLVM from 18 to 23. The script prints this as a note and does not fail.
+Blood signs with `ES256`, `PS256` and, without AWS-LC, `EdDSA`. It leaves parts of the key on the stack, with every version of LLVM from 18 to 23. `EdDSA` with AWS-LC leaves nothing. The script prints this as a note and does not fail.
 
-After `ES256` the whole key and the whole nonce stay there until another call overwrites them. We do not wipe behind those packages, because the fix belongs in them. When a note is gone, remove `blood` from that algorithm in the script.
+After `ES256` the whole key and the whole nonce stay there until another call overwrites them. We do not wipe behind those packages, because the fix belongs in them. When a note is gone, remove the layer from `leaves` of that algorithm in the script.
 
 ## RS256 comes from a copy
 
@@ -77,5 +85,7 @@ It refuses a wrong token also on a public route, because the client believes tha
 ## Vectors
 
 The folder `pkg/hyper/jose/testdata` holds the examples of the RFCs, the JWS and JWK sets of Project Wycheproof, and tokens of `jose` for JavaScript.
+
+The tests of [[pkg/hyper_awslc/awslc_tests.blood]] run the vectors with AWS-LC too. They also check that a token or a password hash of one layer is good for the other.
 
 The script `cross.ts` makes the JavaScript tokens. It also checks the tokens of Blood with `jose`, which CI does not run. The test names each Wycheproof vector whose answer differs here, with the reason.

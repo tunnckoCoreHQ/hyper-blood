@@ -102,7 +102,7 @@ priv fn now_ns() -> u64 needs { std.sys.Clock } {
 /// Runs `body`, which serves the app, and sends the spans beside it on another thread. When `body`
 /// ends, the spans that wait are sent before this returns. A signal to stop ends the server in `body` first.
 @inline
-pub fn sending(to: otel.http.Config, body: () -> () from { body } fails E) needs { Spans, std.Log, std.tasks.Tasks, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.TlsRoots, http.HostLookup } fails { std.sys.IoError, E } {
+pub fn sending(to: otel.http.Config, body: () -> () from { body } fails E) needs { tls.Tls, Spans, std.Log, std.tasks.Tasks, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.TlsRoots, http.HostLookup } fails { std.sys.IoError, E } {
     // As `hyper.stoppable` does. Blood calls no block that can fail inside another block.
     let held = std.sys.Signals.open([.Int, .Term])?
     defer held.close() ?? ()
@@ -114,8 +114,8 @@ pub fn sending(to: otel.http.Config, body: () -> () from { body } fails E) needs
     }
 }
 
-priv fn send_all(to: otel.http.Config) needs { Spans, std.Log, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
-    provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+priv fn send_all(to: otel.http.Config) needs { tls.Tls, Spans, std.Log, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let exporter = otel.http.Exporter.new(to.clone())
         while true {
             let last: bool = Spans.stopped()

@@ -78,7 +78,7 @@ function needed(text) {
   return [...names].filter(([name]) => have.has(name)).map(([, item]) => item)
 }
 
-const BASE = "std.sys.Host, std.os.Libc, std.Log.Null, tls.Unaudited, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig {}), hyper.jose.Keys.Fixed(hyper.jose.KeySet.new())"
+const BASE = "std.sys.Host, std.os.Libc, std.Log.Null, hyper_awslc.Live, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig {}), hyper.jose.Keys.Fixed(hyper.jose.KeySet.new())"
 
 // The file of a block, and the line of the file that has the first line of the block.
 function program(block, i) {
@@ -143,7 +143,7 @@ writeFileSync(
   local(manifest.code.join("\n"))
     // What the pages say to add: the packages beside hyper (install.md), traces and a log (http-plugins.md), and `regex` (api.md).
     .replace("    grants: [\n", () => `    grants: [\n${besideGrants}\n`)
-    .replace("    deps: [\n", () => `    ffi: Ffi {}\n    deps: [\n${local(besideDeps)}\n${local(otel.code.slice(1, -1).join("\n"))}\n        Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }\n        Dep { name: "regex", source: .Blood }\n`),
+    .replace("    deps: [\n", () => `    deps: [\n${local(besideDeps)}\n${local(otel.code.slice(1, -1).join("\n"))}\n        Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }\n        Dep { name: "regex", source: .Blood }\n`),
 )
 cpSync(join(root, "examples/shelf/main.blood"), join(app, "main.blood"))
 rmSync(join(app, "package.lock"), { force: true })

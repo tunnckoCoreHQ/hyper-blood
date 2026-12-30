@@ -18,30 +18,32 @@ priv fn data(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std
     std.sys.Fs.read_text("pkg/hyper/jose/testdata/$name")?
 }
 
-test "the signatures of RFC 7515, 7520 and 8037" {
-    provide { std.sys.SystemFs } {
-        let file: RfcFile = std.json.decode(data("rfc.json")?)?
-        assert file.jws.len() == 7
-        for c in file.jws {
-            let alg = Alg.parse(c.alg)
-            let k = Key.from_jwk(c.jwk, alg)?
-            let r = try verify(k, c.jws)
-            assert r.is_ok()
-            if c.alg == "HS256" || c.alg == "EdDSA" || c.alg == "RS256" {
-                // These are the same in every implementation, so signing gives the RFC's bytes.
-                let s = Signer.from_jwk(c.jwk, alg)?
-                defer Signer.wipe(move s)
-                let cut = c.jws.split(".")
-                let sig = s.sign_bytes("${cut[0]}.${cut[1]}")?
-                assert b64(sig.view_of()) == cut[2]
-            }
+/// The tests of `hyper_awslc` call it too.
+pub fn hyper.internal.rfc_signatures() needs { crypto.Crypto, std.sys.Fs, std.test.Asserts } fails { Error, std.json.Bad, std.sys.IoError, std.Malformed } {
+    let file: RfcFile = std.json.decode(data("rfc.json")?)?
+    assert file.jws.len() == 7
+    for c in file.jws {
+        let alg = Alg.parse(c.alg)
+        let k = Key.from_jwk(c.jwk, alg)?
+        let r = try verify(k, c.jws)
+        assert r.is_ok()
+        if c.alg == "HS256" || c.alg == "EdDSA" || c.alg == "RS256" {
+            // These are the same in every implementation, so signing gives the RFC's bytes.
+            let s = Signer.from_jwk(c.jwk, alg)?
+            defer Signer.wipe(move s)
+            let cut = c.jws.split(".")
+            let sig = s.sign_bytes("${cut[0]}.${cut[1]}")?
+            assert b64(sig.view_of()) == cut[2]
         }
-        // Appendix E of RFC 7515: `crit` with a name that nobody knows.
-        let crit = "eyJhbGciOiJub25lIiwNCiAiY3JpdCI6WyJodHRwOi8vZXhhbXBsZS5jb20vVU5ERUZJTkVEIl0sDQogImh0dHA6Ly9leGFtcGxlLmNvbS9VTkRFRklORUQiOnRydWUNCn0.RkFJTA.AA"
-        assert (try peek(crit)) is .Err(.CriticalHeader)
-        // Appendix A.5: `none`.
-        assert (try peek("eyJhbGciOiJub25lIn0.e30.AA")) is .Err(.UnsupportedAlg)
     }
+    // Appendix E of RFC 7515: `crit` with a name that nobody knows.
+    let crit = "eyJhbGciOiJub25lIiwNCiAiY3JpdCI6WyJodHRwOi8vZXhhbXBsZS5jb20vVU5ERUZJTkVEIl0sDQogImh0dHA6Ly9leGFtcGxlLmNvbS9VTkRFRklORUQiOnRydWUNCn0.RkFJTA.AA"
+    assert (try peek(crit)) is .Err(.CriticalHeader)
+    // Appendix A.5: `none`.
+    assert (try peek("eyJhbGciOiJub25lIn0.e30.AA")) is .Err(.UnsupportedAlg)
+}
+test "the signatures of RFC 7515, 7520 and 8037" {
+    provide { hyper.Unaudited, std.sys.SystemFs } { hyper.internal.rfc_signatures()? }
 }
 
 test "the key sets of RFC 7517 and the thumbprints of RFC 7638 and 8037" {
@@ -82,7 +84,7 @@ priv fn differs(id: str) -> bool {
     false
 }
 
-priv fn group_accepts(g: WycheGroup, token: str) -> bool {
+priv fn group_accepts(g: WycheGroup, token: str) -> bool needs { crypto.Crypto } {
     let set = KeySet.new()
     for jwk in g.keys {
         let r = try Key.from_jwk(jwk)
@@ -97,39 +99,43 @@ priv fn group_accepts(g: WycheGroup, token: str) -> bool {
     (try set.verify(token)).is_ok()
 }
 
-test "the JWS and JWK sets of Project Wycheproof" {
-    provide { std.sys.SystemFs } {
-        let groups: Vec<WycheGroup> = std.json.decode(data("wycheproof.json")?)?
-        let count: u64 = 0
-        let wrong: Vec<str> = []
-        for g in groups {
-            for t in g.tests {
-                count += 1
-                let want = t.ok != differs(t.id)
-                if group_accepts(g, t.jws) != want { wrong.push(t.id.clone()) }
-            }
+/// The tests of `hyper_awslc` call it too.
+pub fn hyper.internal.wycheproof() needs { crypto.Crypto, std.sys.Fs, std.test.Asserts } fails { Error, std.json.Bad, std.sys.IoError, std.Malformed } {
+    let groups: Vec<WycheGroup> = std.json.decode(data("wycheproof.json")?)?
+    let count: u64 = 0
+    let wrong: Vec<str> = []
+    for g in groups {
+        for t in g.tests {
+            count += 1
+            let want = t.ok != differs(t.id)
+            if group_accepts(g, t.jws) != want { wrong.push(t.id.clone()) }
         }
-        assert count == 427
-        assert wrong == []
     }
+    assert count == 427
+    assert wrong == []
+}
+test "the JWS and JWK sets of Project Wycheproof" {
+    provide { hyper.Unaudited, std.sys.SystemFs } { hyper.internal.wycheproof()? }
 }
 
-test "tokens of jose for JavaScript are accepted" {
-    provide { std.sys.SystemFs } {
-        let cases: Vec<JsCase> = std.json.decode(data("jose.json")?)?
-        assert cases.len() == 12
-        for c in cases {
-            let k = Key.from_jwk(c.jwk)?
-            let claims = verify_jwt(k, c.jws, Expect { issuer: .Some("https://js.example"), audience: .Some("api") }, 1_800_000_000)?
-            assert claims.sub == "ada"
-            assert claims.scopes() == ["a", "b"]
-            assert (try verify(k, "${c.jws[0..c.jws.len() - 6]}AAAAAA")) is .Err(_)
-        }
+/// The tests of `hyper_awslc` call it too.
+pub fn hyper.internal.javascript_tokens() needs { crypto.Crypto, std.sys.Fs, std.test.Asserts } fails { Error, std.json.Bad, std.sys.IoError, std.Malformed } {
+    let cases: Vec<JsCase> = std.json.decode(data("jose.json")?)?
+    assert cases.len() == 12
+    for c in cases {
+        let k = Key.from_jwk(c.jwk)?
+        let claims = verify_jwt(k, c.jws, Expect { issuer: .Some("https://js.example"), audience: .Some("api") }, 1_800_000_000)?
+        assert claims.sub == "ada"
+        assert claims.scopes() == ["a", "b"]
+        assert (try verify(k, "${c.jws[0..c.jws.len() - 6]}AAAAAA")) is .Err(_)
     }
+}
+test "tokens of jose for JavaScript are accepted" {
+    provide { hyper.Unaudited, std.sys.SystemFs } { hyper.internal.javascript_tokens()? }
 }
 
 test "tokens for jose for JavaScript" {
-    provide { std.sys.SystemFs } {
+    provide { hyper.Unaudited, std.sys.SystemFs } {
         let cases: Vec<JsCase> = std.json.decode(data("jose.json")?)?
         for c in cases {
             let s = Signer.from_jwk(c.jwk)?
@@ -142,7 +148,7 @@ test "tokens for jose for JavaScript" {
 }
 
 /// A signer that must not come to life.
-priv fn refused_signer(jwk: str, alg: Option<Alg> = .None) fails { Error } {
+priv fn refused_signer(jwk: str, alg: Option<Alg> = .None) needs { crypto.Crypto } fails { Error } {
     Signer.wipe(Signer.from_jwk(jwk, alg)?)
 }
 
@@ -154,7 +160,7 @@ priv fn damaged(jwk: str, member: str) -> str fails { std.NotFound } {
 }
 
 test "an RSA key with one wrong part never signs" {
-    provide { std.sys.SystemFs } {
+    provide { hyper.Unaudited, std.sys.SystemFs } {
         let cases: Vec<JsCase> = std.json.decode(data("jose.json")?)?
         for c in cases {
             if c.alg != "RS256" { continue }

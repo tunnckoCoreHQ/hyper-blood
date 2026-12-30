@@ -1,7 +1,7 @@
 /// A command line for an API over HTTP, from its spec alone.
 ///
 ///     pub fn main() -> u8 needs { std.sys.Host } {
-///         hyper.cli.client(Books.spec(), "shelf", "https://shelf.example.com")
+///         provide { hyper_awslc.Live } { hyper.cli.client(Books.spec(), "shelf", "https://shelf.example.com") }
 ///     }
 ///
 /// `shelf books list --read true`, `shelf books add --title Dune`, `shelf --completions zsh`.
@@ -9,7 +9,7 @@ namespace hyper.cli
 
 /// Runs the command line of the process against the API and returns its exit code. `name` is the
 /// name of the program, and `url` is where the API is when neither `--url` nor `<NAME>_URL` says so.
-pub fn client(spec: hyper.Spec, name: str, url: str = "") -> u8 needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots } {
+pub fn client(spec: hyper.Spec, name: str, url: str = "") -> u8 needs { tls.Tls, std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots } {
     let tree = cli.with_version(cli.root(name.clone(), title(spec)), spec.version)
     let commands = grow(mut tree, spec, name, url)
     let m = try { cli.matches(move tree, std.os.args())? } catch { u => return cli.report(u) }
@@ -21,9 +21,9 @@ priv fn title(spec: hyper.Spec) -> str {
 }
 
 /// Runs the operation that `m` chose, over the network.
-priv fn online(m: cli.Matches, commands: Vec<Command>, spec: hyper.Spec, name: str, url: str) -> u8 needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots } {
+priv fn online(m: cli.Matches, commands: Vec<Command>, spec: hyper.Spec, name: str, url: str) -> u8 needs { tls.Tls, std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots } {
     // The user names the server, so a plain or a private address is their choice.
-    provide { tls.Unaudited, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), http.Call.FromClient } {
+    provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), http.Call.FromClient } {
         chosen_one(m, commands, spec, name, url)
     }
 }

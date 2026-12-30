@@ -12,4 +12,4 @@ ignore = [
 ]
 
 # Apps outside this repo call these packages, so a public item without a caller here is not dead.
-public_packages = ["hyper", "hyper_cron", "hyper_otel", "hyper_peers", "hyper_redis", "hyper_sqlite"]
+public_packages = ["hyper", "hyper_awslc", "hyper_cron", "hyper_otel", "hyper_peers", "hyper_redis", "hyper_sqlite"]

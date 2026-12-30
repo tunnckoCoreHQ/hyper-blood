@@ -61,7 +61,7 @@ priv fn read_metadata(i: Issuer) -> Metadata needs { http.Client } fails { Issue
 /// The token, when a key of the issuer signed it.
 pub fn hyper.internal.issuer_verify(
     i: Issuer, found: std.sync.Shared<std.sync.Mutex<hyper.internal.Fetched<Metadata>>>, keys: std.sync.Shared<std.sync.Mutex<hyper.internal.Fetched<hyper.jose.KeySet>>>, token: str,
-) -> hyper.jose.Jws needs { http.Client, std.sys.Clock } fails { IssuerError, hyper.jose.Error } {
+) -> hyper.jose.Jws needs { crypto.Crypto, http.Client, std.sys.Clock } fails { IssuerError, hyper.jose.Error } {
     let url = hyper.internal.issuer_metadata(i, found)?.jwks_uri
     if url.is_empty() { fail IssuerError.Refused { why: "the provider has no jwks_uri" } }
     hyper.internal.remote_verify(hyper.jose.RemoteKeys { url, timeout_ms: i.timeout_ms, rsa: i.rsa }, keys, token)?
@@ -73,7 +73,7 @@ pub fn hyper.internal.issuer_verify(
 ///     hyper.oauth.resource.Tokens.Jwt("https://id.example", "https://api.example", false),
 ///
 /// Give it a client without `http.Client.Redirects`, like [[hyper.jose.Keys.Remote]].
-pub layer IssuerKeys(move at: Issuer): hyper.jose.Keys needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { hyper.BadConfig } {
+pub layer IssuerKeys(move at: Issuer): hyper.jose.Keys needs { crypto.Crypto, http.Client, std.sys.Clock, std.sys.Stdio } fails { hyper.BadConfig } {
     let found: std.sync.Shared<std.sync.Mutex<hyper.internal.Fetched<Metadata>>> = metadata_state(at)?
     let keys: std.sync.Shared<std.sync.Mutex<hyper.internal.Fetched<hyper.jose.KeySet>>> = hyper.internal.nothing_fetched<hyper.jose.KeySet>()
 

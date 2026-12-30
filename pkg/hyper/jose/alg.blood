@@ -1,6 +1,8 @@
-/// `hyper.jose`: signed JSON (JWS, JWK, JWKS, JWT) over the unaudited primitives of `std.crypto`
-/// and `pkg/tls`. A key is bound to one algorithm when it's made, so the header of a token can
-/// never choose how a key is used.
+/// `hyper.jose`: signed JSON (JWS, JWK, JWKS, JWT). A key is bound to one algorithm when it's made, so the
+/// header of a token can never choose how a key is used.
+///
+/// `HS*` and `EdDSA` run on the layer of `crypto.Crypto` that the app provides. `RS*`, `PS*` and `ES*` run on the
+/// code of Blood in `pkg/tls` with every layer, and nobody has audited that.
 namespace hyper.jose
 
 /// A signature algorithm of RFC 7518 and RFC 8037. `none` has no value here.

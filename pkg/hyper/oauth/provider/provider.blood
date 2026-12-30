@@ -155,7 +155,7 @@ priv fn own_paths(s: Site) -> hyper.OwnPaths {
 }
 
 /// The endpoints beside the ones of the app.
-pub layer Provider(move config: Config): hyper.App needs { hyper.App, Parts, std.sys.Stdio } fails { hyper.BadConfig } {
+pub layer Provider(move config: Config): hyper.App needs { crypto.Crypto, hyper.App, Parts, std.sys.Stdio } fails { hyper.BadConfig } {
     let site: Site = open_site(config)?
     let paths: hyper.OwnPaths = own_paths(site)
 
@@ -176,7 +176,7 @@ pub layer Provider(move config: Config): hyper.App needs { hyper.App, Parts, std
     ..
 }
 
-priv fn answer(s: Site, mut c: hyper.Ctx, at: u32) -> http.Response needs { Parts } {
+priv fn answer(s: Site, mut c: hyper.Ctx, at: u32) -> http.Response needs { crypto.Crypto, Parts } {
     if at == JWKS { return public_json(Keys.jwks()) }
     if at == DISCOVERY { return public_json(discovery(s, Keys.algs())) }
     if at == AUTHORIZE || at == RESUME || at == CONSENT || at == SIGN_OUT || at == CONFIRM || at == DEVICE_PAGE || at == ENTER_CODE { return front(s, mut c, at) }
@@ -201,7 +201,7 @@ priv fn answer(s: Site, mut c: hyper.Ctx, at: u32) -> http.Response needs { Part
 
 /// An endpoint that a person sees. What it refuses is a page, and never a redirect to an address
 /// that nobody checked.
-priv fn front(s: Site, mut c: hyper.Ctx, at: u32) -> http.Response needs { Parts } {
+priv fn front(s: Site, mut c: hyper.Ctx, at: u32) -> http.Response needs { crypto.Crypto, Parts } {
     let r: http.Response = try {
         match at {
             AUTHORIZE => authorize(s, mut c)?,

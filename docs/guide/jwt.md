@@ -6,7 +6,7 @@ description: Find the caller from a bearer token, with a shared secret or the ke
 
 The plugin `hyper.jwt.Bearer` reads the token in `Authorization: Bearer`, verifies it, and sets the caller. Your operations then get a `hyper.Principal`.
 
-> **Warning.** The cryptography of Blood is unaudited, and so is this package. Do not protect real accounts with it.
+> **Warning.** Do not protect real accounts with this. Nobody has audited this package, nor the code of Blood under it. The page [Cryptography](cryptography.md#what-runs-where) says what AWS-LC runs and what it does not.
 
 ## With the keys of an issuer
 
@@ -15,7 +15,7 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict, hyper.jose.Error } {
     let want = hyper.jose.Expect { issuer: .Some("https://id.example"), audience: .Some("shelf") }
     provide {
         std.sys.Host
-        tls.Unaudited
+        hyper_awslc.Live
         http.DnsLookup
         http.ClientFetch(http.ClientFetchConfig {})
         hyper.jose.Keys.Remote(hyper.jose.RemoteKeys { url: "https://id.example/jwks" })
@@ -28,7 +28,7 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict, hyper.jose.Error } {
 
 The page [Sign and verify tokens](jose.md) has every field of `Expect`.
 
-`tls.Unaudited` is [the TLS of Blood](install.md#a-layer-for-outgoing-calls) for that call. The keys are fetched when the first token needs them. The fields of `RemoteKeys` are:
+`hyper_awslc.Live` is [the cryptography and the TLS](cryptography.md) for the check and for that call. The keys are fetched when the first token needs them. The fields of `RemoteKeys` are:
 
 | Field | Default | Meaning |
 | --- | --- | --- |

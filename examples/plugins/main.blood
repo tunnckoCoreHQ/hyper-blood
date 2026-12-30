@@ -57,6 +57,7 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict, hyper.BadConfig, otel
         std.sys.Host
         std.os.Libc
         std.tasks.PoolTasks
+        hyper_awslc.Live
         http.DnsLookup
         std.Log.Null
         log.Stderr(log.Stderr.Config { format: .Json })

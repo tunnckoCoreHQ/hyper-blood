@@ -20,7 +20,7 @@ pub fn User.of(name: str, password: str, scopes: Vec<str> = []) -> User needs { 
     User { name: name.clone(), hash: hyper.auth.digest(password), scopes: scopes.clone() }
 }
 
-/// Who may enter. Write a layer for users in a database, and compare with `std.crypto.argon2id` there.
+/// Who may enter. Write a layer for users in a database, and compare with [[hyper.password.matches]] there.
 pub shareable service Users {
     /// The scopes of the user, or `.None` when the name or the password is wrong.
     fn check(name: str, password: str) -> Option<Vec<str>> fails { hyper.store.Unavailable }

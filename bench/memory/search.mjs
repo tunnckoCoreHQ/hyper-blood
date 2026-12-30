@@ -99,13 +99,14 @@ function shared(jwk) {
 
 const pair = (type, options, alg) => () => ({ ...generateKeyPairSync(type, options).privateKey.export({ format: "jwk" }), alg })
 
-// Blood signs with the algorithms that have `blood`, and leaves parts of a key on the stack.
+// The layers of `main.blood`. `leaves` names the ones with which a package of Blood signs and leaves parts of a key on the stack.
+const layers = ["awslc", "unaudited"]
 const algorithms = {
   HS256: { make: () => ({ kty: "oct", k: randomBytes(40).toString("base64url"), alg: "HS256" }), values: shared },
   RS256: { make: pair("rsa", { modulusLength: 2048 }, "RS256"), values: rsa },
-  PS256: { make: pair("rsa", { modulusLength: 2048 }, "PS256"), values: (jwk) => ({ ...rsa(jwk), signed: () => ({}) }), blood: true },
-  ES256: { make: pair("ec", { namedCurve: "P-256" }, "ES256"), values: p256, blood: true },
-  EdDSA: { make: pair("ed25519", {}, "EdDSA"), values: ed25519, blood: true },
+  PS256: { make: pair("rsa", { modulusLength: 2048 }, "PS256"), values: (jwk) => ({ ...rsa(jwk), signed: () => ({}) }), leaves: layers },
+  ES256: { make: pair("ec", { namedCurve: "P-256" }, "ES256"), values: p256, leaves: layers },
+  EdDSA: { make: pair("ed25519", {}, "EdDSA"), values: ed25519, leaves: ["unaudited"] },
 }
 
 // Eight equal bytes are no secret.
@@ -159,15 +160,16 @@ function search(pid, stack, values) {
 
 const isStopped = (pid) => readFileSync(`/proc/${pid}/stat`, "latin1").split(") ").at(-1).startsWith("T")
 
-async function run(program, name) {
-  const { make, values, blood } = algorithms[name]
+async function run(program, layer, name) {
+  const { make, values, leaves = [] } = algorithms[name]
+  const blood = leaves.includes(layer)
   const jwk = make(), { held, copies, signed } = values(jwk)
   const text = {}
   for (const member of ["k", "d", "p", "q", "dp", "dq", "qi"]) if (jwk[member]) text[`base64url of ${member}`] = Buffer.from(jwk[member])
   const failures = [], left = new Set()
   let steps = 0
 
-  const child = spawn(program, [], { env: {}, stdio: ["pipe", "pipe", "inherit"] })
+  const child = spawn(program, [layer], { env: {}, stdio: ["pipe", "pipe", "inherit"] })
   const ended = new Promise((resolve) => child.on("close", resolve))
   child.stdin.end(JSON.stringify(jwk).padEnd(JWK_LEN).repeat(2))
   for await (const message of child.stdout) {
@@ -194,11 +196,11 @@ async function run(program, name) {
     }
   }
   if ((await ended) !== 0 || steps !== 5) failures.push("the program failed")
-  return { name, failures, left: [...left] }
+  return { name: `${name} with ${layer}`, failures, left: [...left] }
 }
 
 const program = process.argv[2]
-for (const { name, failures, left } of await Promise.all(Object.keys(algorithms).map((name) => run(program, name)))) {
+for (const { name, failures, left } of await Promise.all(layers.flatMap((layer) => Object.keys(algorithms).map((name) => run(program, layer, name))))) {
   if (left.length > 0) console.log(`note  ${name}: a package of Blood left parts of these on the stack: ${left.join(", ")}`)
   for (const failure of failures) console.log(`FAIL  ${name}: ${failure}`)
   if (failures.length === 0) console.log(`ok    ${name}`)

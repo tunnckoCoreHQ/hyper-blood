@@ -19,7 +19,7 @@ pub struct Jws { pub header: Header, pub payload: Vec<u8> }
 
 /// Signs `payload`, most often the JSON of the claims, into a compact token. `typ` keeps the token
 /// types of one issuer apart: `at+jwt` for an access token.
-pub fn sign(s: Signer, payload: [u8], typ: str = "JWT") -> str fails { Error } {
+pub fn sign(s: Signer, payload: [u8], typ: str = "JWT") -> str needs { crypto.Crypto } fails { Error } {
     let header = "{\"alg\":\"${s.alg().name()}\""
     if !typ.is_empty() { header.push(",\"typ\":${std.json.encode(typ)}") }
     if !s.kid().is_empty() { header.push(",\"kid\":${std.json.encode(s.kid())}") }
@@ -62,19 +62,19 @@ priv fn read_header(json: [u8]) -> Header fails { Error } {
 pub fn peek(token: str) -> Header fails { Error } { split(token)?.header }
 
 /// Checks the signature of a compact token with one key.
-pub fn verify(k: Key, token: str) -> Jws fails { Error } {
+pub fn verify(k: Key, token: str) -> Jws needs { crypto.Crypto } fails { Error } {
     let p = split(token)?
     verify_parts(k, token, move p)?
 }
 
 /// Checks the signature with the key of the set that fits the token.
-pub fn KeySet.verify(s: KeySet, token: str) -> Jws fails { Error } {
+pub fn KeySet.verify(s: KeySet, token: str) -> Jws needs { crypto.Crypto } fails { Error } {
     let p = split(token)?
     let .Some(k) = s.pick(p.header.alg, p.header.kid) else { fail .UnknownKey }
     verify_parts(k, token, move p)?
 }
 
-priv fn verify_parts(k: Key, token: [u8], move p: Parts) -> Jws fails { Error } {
+priv fn verify_parts(k: Key, token: [u8], move p: Parts) -> Jws needs { crypto.Crypto } fails { Error } {
     if p.header.alg != k.alg() { fail .WrongAlg }
     let sig = unb64(token[p.signed + 1..token.len()])?
     if !k.verify_bytes(token[0..p.signed], sig.view_of()) { fail .BadSignature }

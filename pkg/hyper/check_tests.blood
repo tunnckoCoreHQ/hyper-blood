@@ -52,7 +52,7 @@ test "several children refuse a plugin whose store is in the memory of one" {
 
 test "an order that cannot work is refused, and every reason comes at once" {
     let google = hyper.oauth.client.google("id", "secret", "https://app.example/auth/google/callback")
-    provide { std.sys.Host, std.Log.Null, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), QuietLive, Quiet.App, hyper.oauth.client.Accounts.Direct } {
+    provide { hyper.Unaudited, std.sys.Host, std.Log.Null, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), QuietLive, Quiet.App, hyper.oauth.client.Accounts.Direct } {
         provide { hyper.oauth.client.Login(google.clone()), hyper.session.Sessions(.{}) } { assert wrong() == "" }
         let why = "hyper.oauth.client.Login needs hyper.session.Sessions: put it after hyper.oauth.client.Login in `provide`"
         provide { hyper.session.Sessions(.{}), hyper.oauth.client.Login(google.clone()) } {
@@ -66,7 +66,7 @@ test "an order that cannot work is refused, and every reason comes at once" {
 
 test "a proof of a key stands outside of the guard that reads the token" {
     let api = hyper.oauth.resource.Config { resource: "https://api.example", authorization_servers: ["https://id.example"] }
-    provide { std.sys.Host, hyper.store.Memory(1_000_000), hyper.jose.Keys.Fixed(hyper.jose.KeySet.new()), hyper.oauth.resource.Tokens.Jwt("https://id.example", "https://api.example", false), QuietLive, Quiet.App } {
+    provide { hyper.Unaudited, std.sys.Host, hyper.store.Memory(1_000_000), hyper.jose.Keys.Fixed(hyper.jose.KeySet.new()), hyper.oauth.resource.Tokens.Jwt("https://id.example", "https://api.example", false), QuietLive, Quiet.App } {
         provide { hyper.oauth.resource.Guard(api.clone()), hyper.oauth.resource.Dpop("https://api.example") } { assert wrong() == "" }
         provide { hyper.oauth.resource.Dpop("https://api.example"), hyper.oauth.resource.Guard(api.clone()) } { assert wrong().starts_with("hyper.oauth.resource.Dpop has no effect before") }
     }

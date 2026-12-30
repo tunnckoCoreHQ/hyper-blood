@@ -6,19 +6,19 @@ description: Sign people in with Google, GitHub, Microsoft, Apple or any OpenID 
 
 The plugin `hyper.oauth.client` signs people in at a provider of OpenID Connect or OAuth 2.1, and starts a session.
 
-> **Warning.** The cryptography of Blood is unaudited, and so is this package. Do not protect real accounts with it.
+> **Warning.** Do not protect real accounts with this. Nobody has audited this package, nor the code of Blood under it. The page [Cryptography](cryptography.md#what-runs-where) says what AWS-LC runs and what it does not.
 
 ```rust
 let google = hyper.oauth.client.google(client_id, client_secret, "https://app.example.com/auth/google/callback")
 provide {
-    tls.Unaudited, http.Client.Host, std.Log.Null, hyper.store.Memory(64 * 1024 * 1024), BooksInMemory, Books.App,
+    hyper_awslc.Live, http.Client.Host, std.Log.Null, hyper.store.Memory(64 * 1024 * 1024), BooksInMemory, Books.App,
     hyper.oauth.client.Accounts.Direct,
     hyper.oauth.client.Login(google),
     hyper.session.Sessions(hyper.session.Config {}),
 } { hyper.serve(8080)? }
 ```
 
-`tls.Unaudited` is [the TLS of Blood](install.md#a-layer-for-outgoing-calls) for the calls to the provider. `Login` comes after the API and before `Sessions`. For more than one provider, write one `Login` for each.
+`hyper_awslc.Live` is [the cryptography and the TLS](cryptography.md) for the calls to the provider. `Login` comes after the API and before `Sessions`. For more than one provider, write one `Login` for each.
 
 | Route | What it does |
 | --- | --- |
@@ -134,6 +134,7 @@ The reason goes to `std.Log`, without tokens, codes or secrets.
 
 ## Limits
 
+- Most providers sign their ID tokens with `RS256`. That check runs on Blood's own code, which nobody has audited, also with `hyper_awslc.Live`.
 - `http.Client.Host` reaches only public addresses over HTTPS. For a provider on your machine, see `examples/oauth`. Its `run.sh` also starts a provider.
 - An ID token with a shared secret (`HS256`), encrypted tokens, and a signed answer of UserInfo are not supported.
 - `keep_tokens` writes the tokens into the store as they are. Protect the store as you protect passwords.

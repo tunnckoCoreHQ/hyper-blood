@@ -62,7 +62,7 @@ test "a failure is a 502 or a 504 without details" {
 }
 
 test "a caller cannot name a private address" {
-    provide { std.sys.Host, std.Log.Null, http.DnsLookup } {
+    provide { hyper.Unaudited, std.sys.Host, std.Log.Null, http.DnsLookup } {
         for url in ["https://127.0.0.1/", "https://10.0.0.7/", "https://169.254.169.254/latest", "https://[::1]/", "https://[::ffff:127.0.0.1]/", "https://2130706433/", "https://0x7f000001/", "https://localhost/", "http://example.com/", "file:///etc/passwd", "https://a@127.0.0.1/", ""] {
             assert forward(ctx("GET /", "")?, url, 500).status == 502
         }

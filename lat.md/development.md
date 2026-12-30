@@ -93,6 +93,8 @@ NixOS cannot run the released binary, and a patched one refuses the released sta
 
 It takes about a minute for each version, and Nix keeps the result for every checkout. CI uses the released binary as it is.
 
+Blood lets the C code of a package include only headers of the package, of the system, and of the folders beside the compiler. Nix has them in three other places, so the flake wraps Clang with links to them. Without that, `hyper_awslc` does not build.
+
 ## Workflows
 
 Six workflows run on Depot CI. Each lists only its own jobs, and a check is named `<workflow> / <job>`.

@@ -11,6 +11,7 @@ provide {
     std.sys.Host
     std.os.Libc
     std.tasks.PoolTasks
+    hyper_awslc.Live
     http.DnsLookup
     std.Log.Null
     log.Stderr(log.Stderr.Config { format: .Json })
@@ -173,7 +174,7 @@ The address is [`hyper.client_ip`](api.md#the-address-of-the-caller). Without `h
 
 ## Proxy
 
-`hyper.proxy` passes the requests below a prefix to another server, before your routes:
+`hyper.proxy` passes the requests below a prefix to another server, before your routes. It needs [a layer for TLS](cryptography.md), also for a target with `http`:
 
 ```rust
 hyper.proxy.Plugin(hyper.proxy.Config { target: "http://10.0.0.7:9000/v2", prefix: "/files", strip_prefix: true })
