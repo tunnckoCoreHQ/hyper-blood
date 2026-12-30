@@ -1,6 +1,7 @@
 # hyper-blood [![license](https://badgen.net/github/license/tunnckoCoreHQ/hyper-blood)](LICENSE)
 
 [![depot ci](https://badgen.net/github/checks/tunnckoCoreHQ/hyper-blood/master?label=depot%20ci&icon=https://depot.dev/favicon-dark/favicon.svg)](https://github.com/tunnckoCoreHQ/hyper-blood/commits/master)
+[![BloodPkg](https://bloodpkg.org/badge/tunnckocorehq/hyper-blood.svg)](https://bloodpkg.org/pkg/tunnckocorehq/hyper-blood/)
 
 **A web framework for [Blood](https://blood-lang.org).** Write your API once. Get the rest: the server, OpenAPI, MCP tools, a CLI and typed clients. It follows [Hyper](https://hyperjs.ai) for Bun.
 
