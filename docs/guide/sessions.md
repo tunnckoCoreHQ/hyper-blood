@@ -6,11 +6,11 @@ description: Sign a person in with a cookie, protect it against other sites, and
 
 A session keeps a person signed in with a cookie. The cookie holds a random id, and the [store](store.md) holds everything else under the hash of that id.
 
-The cryptography of Blood is unaudited, so do not use this in production.
+Do not use this in production. Nobody has audited this package, nor the code of Blood under it. The page [Cryptography](cryptography.md#what-runs-where) says what AWS-LC runs and what it does not.
 
 ```rust
 provide {
-    std.sys.Host, hyper.store.Memory(64 * 1024 * 1024), SiteLive, Site.App,
+    std.sys.Host, hyper_awslc.Live, hyper.store.Memory(64 * 1024 * 1024), SiteLive, Site.App,
     hyper.session.Sessions(hyper.session.Config {}),
 } { hyper.serve(8080)? }
 ```

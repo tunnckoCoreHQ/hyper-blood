@@ -18,18 +18,28 @@ Package {
     name: "shelf"
     version: "0.1.0"
     entry: "shelf.main"
+    ffi: Ffi {}
     deps: [
         Dep {
             name: "hyper"
             source: .Git { url: "https://github.com/tunnckoCoreHQ/hyper-blood.git", tag: "v0.7.0", path: "pkg/hyper" }
             caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
         }
+        Dep {
+            name: "hyper_awslc"
+            source: .Git { url: "https://github.com/tunnckoCoreHQ/hyper-blood.git", tag: "v0.7.0", path: "pkg/hyper_awslc" }
+            caps: [.Fs, .Random]
+            allow_ffi: true
+        }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "crypto", source: .Blood }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
     ]
     grants: [
         Grant { source: .Blood, via: ["hyper", "http", "schedule"], caps: [.Clock] }
         Grant { source: .Blood, via: ["hyper", "http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { source: .Blood, via: ["hyper_awslc", "crypto.awslc"], allow_ffi: true }
+        Grant { source: .Blood, via: ["hyper_awslc", "tls.awslc"], caps: [.Fs, .Random], allow_ffi: true }
     ]
 }
 ```
@@ -42,9 +52,11 @@ blood pkg lock
 
 `blood pkg add github:tunnckoCoreHQ/hyper-blood --path pkg/hyper --tag v0.7.0` prints the same lines for a project that you already have. It changes no file, because each access needs your approval. Put the line after `manifest:` into `deps`, and the lines after `grants:` into `grants`.
 
-Blood checks the whole package, so every app allows all that `hyper` can do. `.Env` is for [the configuration](config.md) and [the command line](cli.md), `.Stdio` for the command line and for [the reason of a failed start](server.md#when-the-start-fails), `.Process` for the signals that stop the server, and `.Scheduler` for the [workers](server.md#slow-operations). The package has no C code.
+Blood checks the whole package, so every app allows all that `hyper` can do. `.Env` is for [the configuration](config.md) and [the command line](cli.md), `.Stdio` for the command line and for [the reason of a failed start](server.md#when-the-start-fails), `.Process` for the signals that stop the server, and `.Scheduler` for the [workers](server.md#slow-operations). The package `hyper` has no C code.
 
-The grants are for what Blood's `http` brings. The `Dep` lines for `http` and `tls` are for your own code: Blood refuses a name such as `http.Response` or `tls.Unaudited` without them.
+The first two grants are for what Blood's `http` brings. The `Dep` lines for `http`, `crypto` and `tls` are for your own code: Blood refuses a name such as `http.Response` without them.
+
+`hyper_awslc` brings [AWS-LC for the cryptography and TLS](cryptography.md), which is C code. The first build downloads it, and there is none for musl. To go without it, leave out the line `ffi: Ffi {}`, its `Dep` and its two grants, and write `hyper.Unaudited` where these pages write `hyper_awslc.Live`.
 
 ## The first run
 
@@ -56,26 +68,13 @@ blood run shelf.main -- serve
 curl http://127.0.0.1:8080/books
 ```
 
-## A layer for outgoing calls
-
-An app that calls other servers provides a layer for TLS beside its HTTP client. These need one: a sign-in at [a provider](oauth-sign-in.md), [the keys of an issuer](jwt.md), the store in [Redis](store.md#redis), and every `http.Client` of your own.
-
-```rust
-provide { tls.Unaudited, http.Client.Host, BooksInMemory, Books.App } { hyper.serve(8080)? }
-```
-
-- `http.Client.Host` has everything of `std.sys.Host` and the client.
-- `tls.Unaudited` is the TLS of Blood. As its name says, nobody has audited it.
-- `tls.Disabled` refuses every TLS connection. It is for an app that only speaks plain text, such as to a Redis server on the same machine.
-
-An app without outgoing calls provides neither. [HTTPS of the server](server.md#https), [the proxy](http-plugins.md#proxy), [traces](http-plugins.md#traces-and-metrics) and [the command line](cli.md) bring the TLS of Blood themselves.
-
 ## The packages beside it
 
 What needs more rights is in a package of its own, so an app approves only what it uses:
 
 | Package | What it has | What it needs |
 | --- | --- | --- |
+| `hyper_awslc` | [Cryptography and TLS from AWS-LC](cryptography.md) | C code of AWS, and a download |
 | `hyper_peers` | [The address of the caller](api.md#the-address-of-the-caller) from the socket | The C library |
 | `hyper_sqlite` | [The store in a SQLite file](store.md#sqlite) | Blood's `bsqlite` |
 | `hyper_redis` | [The store in Redis](store.md#redis) | Blood's `redis` |
@@ -115,7 +114,7 @@ grants: [
 ]
 ```
 
-- An app with `hyper_peers` also has the line `ffi: Ffi {}` beside its `name`, because its `main` provides `std.os.Libc`.
+- An app with `hyper_peers` or `hyper_awslc` has the line `ffi: Ffi {}`, because its `main` provides C code.
 - All of them have to name the same tag as `hyper`.
 - The list in `caps` is the one of `hyper`. Blood wants it there, because each of these packages passes it on to `hyper`.
 

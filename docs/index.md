@@ -8,13 +8,14 @@ sidebar:
 
 **A web framework for Blood.** Write your API once. Get the rest: the server, an OpenAPI document with schemas, MCP tools, a CLI for the API, and typed clients.
 
-Blood is a pre-alpha language and its cryptography is unaudited, so do not use this in production.
+Do not use this in production. Blood is a pre-alpha language. Much of [the cryptography](guide/cryptography.md) can run on AWS-LC, but RSA, ECDSA and the code between are Blood's own, and nobody has audited them.
 
 ## Start
 
 - [Install](guide/install.md): how to add it to a project
 - [Define an API](guide/api.md): operations, parameters, schemas, failures and plugins
 - [Run a server](guide/server.md): the address, the limits, a clean stop, and what every answer carries
+- [Cryptography and TLS](guide/cryptography.md): which code signs and speaks TLS, and how `main` chooses it
 - [Configuration](guide/config.md): a typed configuration, checked once when the app starts
 - [Test an API](guide/testing.md): requests in memory, assertions, a check against the spec and a fuzzer
 - [Benchmarks](guide/benchmarks.md): the speed, the latency and the memory against Hyper on Bun

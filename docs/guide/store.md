@@ -159,7 +159,7 @@ An entry that is larger than the whole store is refused.
 
 ## Redis
 
-`hyper_redis.Store("redis://:password@host:6379/0")` is in [a package of its own](install.md#the-packages-beside-it). It keeps the entries in Redis, for any number of machines. It needs [a layer for TLS](install.md#a-layer-for-outgoing-calls) before it: `tls.Disabled` for `redis://`, or `tls.Unaudited` for `rediss://`. Blood's TLS is unaudited.
+`hyper_redis.Store("redis://:password@host:6379/0")` is in [a package of its own](install.md#the-packages-beside-it). It keeps the entries in Redis, for any number of machines. It needs [a layer for TLS](cryptography.md) before it, `hyper_awslc.Live`. An app that speaks plain `redis://` only, and uses no other cryptography, can take `tls.Disabled`.
 
 - A call waits 2 seconds at most. Set `connect_timeout_ms`, `read_timeout_ms` and `write_timeout_ms` in the URL for another time.
 - A call that gets no answer fails and is not sent again, because it may have run. The next call opens a new connection.

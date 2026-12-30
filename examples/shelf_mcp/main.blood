@@ -185,7 +185,7 @@ pub fn main() -> u8 needs { std.sys.Host } fails { hyper.BadConfig, hyper.store.
     let agents: Vec<hyper.api_key.Key> = if token.is_empty() { [] } else { [hyper.api_key.Key.of("agent", token, ["draft"])?] }
     let people: Vec<hyper.basic.User> = if password.is_empty() { [] } else { [hyper.basic.User.of("ada", password, ["draft", "merge"])?] }
     provide {
-        std.os.Libc, hyper_sqlite.Store(std.sys.Env.var("SHELF_DB") ?? "shelf.db"), BooksInStore, Books.App,
+        std.os.Libc, hyper_awslc.Live, hyper_sqlite.Store(std.sys.Env.var("SHELF_DB") ?? "shelf.db"), BooksInStore, Books.App,
         hyper.openapi.Serve(hyper.openapi.Options {}),
         hyper.api_key.Static(agents), hyper.api_key.Auth(hyper.api_key.Config {}),
         hyper.basic.Static(people), hyper.basic.Auth(hyper.basic.Config { realm: "Books" }),

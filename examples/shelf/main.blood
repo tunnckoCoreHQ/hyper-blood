@@ -59,7 +59,7 @@ pub layer BooksInMemory: Books {
 
 pub fn main() -> u8 needs { std.sys.Host } {
     provide {
-        BooksInMemory, Books.App,
+        hyper_awslc.Live, BooksInMemory, Books.App,
         hyper.openapi.Serve(hyper.openapi.Options {}),
         hyper.llms.Serve(hyper.llms.Options {}),
         hyper.mcp.Mcp(hyper.mcp.Options {}),

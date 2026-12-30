@@ -6,7 +6,7 @@ description: Callers with an API key or with Basic authentication
 
 Each of these plugins finds the caller of a request. A request without a credential goes on with no caller, so a public operation stays public and `auth: true` answers `401`. A credential that is present and wrong gets `401` everywhere.
 
-The cryptography of Blood is unaudited, so do not use this in production.
+Do not use this in production. Nobody has audited this package, nor the code of Blood under it. The page [Cryptography](cryptography.md#what-runs-where) says what AWS-LC runs and what it does not.
 
 For people in a browser, use [sessions](sessions.md).
 
@@ -57,4 +57,18 @@ pub fn main() needs { std.sys.Host } fails { std.sys.IoError, http.RouteConflict
 - The address is [`hyper.client_ip`](api.md#the-address-of-the-caller), so add `hyper_peers.SocketPeers`, and behind a proxy `hyper.TrustedProxies` too. Without `SocketPeers`, only the name counts, and a stranger can lock it. Behind a proxy without `TrustedProxies`, every caller has the address of the proxy and shares its limits.
 - An unsafe request from another site gets `403`, because a browser sends the password on its own. `trusted_origins` lets an origin in.
 - When the store is down, a request with a password gets `503`.
-- For users in a database, write a layer of `hyper.basic.Users`, and compare with `std.crypto.argon2id` there.
+- For users in a database, write a layer of `hyper.basic.Users`, and compare as the next section says.
+
+## Passwords in a database
+
+`hyper.password` makes and checks hashes with Argon2id, and needs [a layer for the cryptography](cryptography.md):
+
+```rust
+let stored = hyper.password.hash(password)?
+let same = hyper.password.matches(password, stored)
+```
+
+- The hash is text in the usual form, `$argon2id$v=19$m=19456,t=2,p=1$...`, which other languages read too.
+- For a name that does not exist, call `matches(password, "")`. It is `false` after the same time, so nobody learns which names exist.
+- One call takes about 20 milliseconds and 19 MiB of memory. Call it on [a worker](server.md#slow-operations), and limit the tries, because each one costs that much.
+- `User.of` of the section above does not need it. Its password comes from your configuration when the app starts, and its hash is never stored.

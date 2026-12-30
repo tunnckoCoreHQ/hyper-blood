@@ -41,7 +41,7 @@ test "a plugin says its reason once, and a plugin around it says nothing" {
 const HIDDEN: str = "hunter2-hunter2"
 
 /// A URL with a password in it, in the setting that `way` names.
-fn starts(way: str) -> bool needs { hyper.App, http.Client, hyper.store.Store, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { hyper.jose.Error } {
+fn starts(way: str) -> bool needs { crypto.Crypto, hyper.App, http.Client, hyper.store.Store, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { hyper.jose.Error } {
     let url = "http://boss:$HIDDEN@id.example"
     let token = "https://id.example?token=$HIDDEN"
     let client = hyper.oauth.client.Client { name: "id", issuer: "https://id.example", client_id: "app", client_secret: HIDDEN, redirect_uri: "https://app.example/back" }
@@ -62,7 +62,7 @@ fn starts(way: str) -> bool needs { hyper.App, http.Client, hyper.store.Store, s
 
 test "no reason holds a secret" {
     let config = http.ClientReactorConfig.default()
-    provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited, http.DnsLookup, http.Client.Reactor(config), hyper.store.Memory(1_000_000), QuietLive, Quiet.App } {
+    provide { hyper.Unaudited, std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Reactor(config), hyper.store.Memory(1_000_000), QuietLive, Quiet.App } {
         for way in ["cors", "issuer", "jwks", "client", "redirect", "key", "webhook", "api_key", "basic"] {
             provide { std.sys.Stdio.Capture } {
                 assert !starts(way)?

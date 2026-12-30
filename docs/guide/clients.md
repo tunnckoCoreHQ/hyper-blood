@@ -120,7 +120,7 @@ match try api.books_get(7) {
 }
 ```
 
-The requests go through the `http.Client` that your program provides, so a test provides `http.Client.Stub`. That layer refuses `http://` and private addresses until you allow them. Your workspace has to grant what `http` needs, and `blood pkg lock` names each grant.
+The requests go through the `http.Client` that your program provides, so a test provides `http.Client.Stub`. That layer refuses `http://` and private addresses until you allow them. A client that calls out also needs a layer for TLS, such as [`hyper_awslc.Live`](cryptography.md), or `tls.Disabled` for `http://` alone. Your workspace has to grant what `http` needs, and `blood pkg lock` names each grant.
 
 ## Ruby
 

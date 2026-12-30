@@ -12,7 +12,7 @@ pub shareable service Keys {
     fn jwks() -> str
 }
 
-priv fn load_signers(jwks: Vec<str>) -> std.sync.Shared<std.sync.Mutex<hyper.jose.Signers>> needs { std.sys.Stdio } fails { hyper.BadConfig } {
+priv fn load_signers(jwks: Vec<str>) -> std.sync.Shared<std.sync.Mutex<hyper.jose.Signers>> needs { crypto.Crypto, std.sys.Stdio } fails { hyper.BadConfig } {
     hyper.internal.load_signers(jwks) catch { e => fail bad_config("`signing` is refused: ${e.message()}") }
 }
 
@@ -40,7 +40,7 @@ priv fn key_set(signing: Vec<hyper.jose.Key>, published: str) -> hyper.jose.KeyS
 ///
 /// To change a key without a failure at the clients: put the new one in `published`, then swap the
 /// two, and drop the old one when its last token has expired.
-pub layer Keys.Live(signing: Vec<str>, published: str): Keys needs { std.sys.Clock, std.sys.Stdio } fails { hyper.BadConfig } {
+pub layer Keys.Live(signing: Vec<str>, published: str): Keys needs { crypto.Crypto, std.sys.Clock, std.sys.Stdio } fails { hyper.BadConfig } {
     let signers: std.sync.Shared<std.sync.Mutex<hyper.jose.Signers>> = load_signers(signing)?
     defer hyper.jose.Signers.wipe(move signers)
     let public: Vec<hyper.jose.Key> = hyper.jose.Signers.verifiers(signers)

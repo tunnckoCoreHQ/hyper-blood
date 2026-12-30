@@ -34,7 +34,7 @@ priv fn claims(from: str = "", to: str = "") -> str needs { std.sys.Clock } {
 }
 
 test "a JWT names the caller, and everything that is not an access token for this API is refused" {
-    provide { std.sys.Random.Live, std.sys.Clock.Live } {
+    provide { hyper.Unaudited, std.sys.Random.Live, std.sys.Clock.Live } {
         let s = hyper.jose.Signer.from_jwk(hyper.jose.generate_jwk(.ES256)?)?
         defer hyper.jose.Signer.wipe(move s)
         let keys = hyper.jose.KeySet.new()
@@ -62,7 +62,7 @@ test "a JWT names the caller, and everything that is not an access token for thi
 }
 
 test "a client without a token learns where to sign in" {
-    provide { std.sys.Stdio.Null, std.sys.Clock.Live, FilesLive, Files.App, hyper.jose.Keys.Fixed(hyper.jose.KeySet.new()), Tokens.Jwt(ISS, API, false), Guard(config()) } {
+    provide { hyper.Unaudited, std.sys.Stdio.Null, std.sys.Clock.Live, FilesLive, Files.App, hyper.jose.Keys.Fixed(hyper.jose.KeySet.new()), Tokens.Jwt(ISS, API, false), Guard(config()) } {
         let r = get("/me")
         assert r.status == 401
         assert challenge_of(r) == "Bearer resource_metadata=\"https://api.example/.well-known/oauth-protected-resource/v1\""
@@ -119,7 +119,7 @@ test "a bad configuration does not start" {
 }
 
 test "a token of a key opens the API only with the proof of that key" {
-    provide { std.sys.Stdio.Null, std.sys.Random.Live, std.sys.Clock.Live, hyper.store.Memory(100_000) } {
+    provide { hyper.Unaudited, std.sys.Stdio.Null, std.sys.Random.Live, std.sys.Clock.Live, hyper.store.Memory(100_000) } {
         let (s, k, thief) = (key()?, key()?, key()?)
         defer hyper.jose.Signer.wipe(move s)
         defer hyper.jose.Signer.wipe(move k)
@@ -149,7 +149,7 @@ test "a token of a key opens the API only with the proof of that key" {
 }
 
 test "the proofs of a stranger push no used proof out of the store" {
-    provide { std.sys.Stdio.Null, std.sys.Random.Live, std.sys.Clock.Live, hyper.store.Memory(30_000) } {
+    provide { hyper.Unaudited, std.sys.Stdio.Null, std.sys.Random.Live, std.sys.Clock.Live, hyper.store.Memory(30_000) } {
         let (s, k, stranger) = (key()?, key()?, key()?)
         defer hyper.jose.Signer.wipe(move s)
         defer hyper.jose.Signer.wipe(move k)
@@ -171,5 +171,5 @@ test "the proofs of a stranger push no used proof out of the store" {
     }
 }
 
-priv fn key() -> hyper.jose.Signer needs { std.sys.Random } fails { hyper.jose.Error, std.os.Errno } { hyper.jose.Signer.from_jwk(hyper.jose.generate_jwk(.ES256)?)? }
+priv fn key() -> hyper.jose.Signer needs { crypto.Crypto, std.sys.Random } fails { hyper.jose.Error, std.os.Errno } { hyper.jose.Signer.from_jwk(hyper.jose.generate_jwk(.ES256)?)? }
 priv fn proved(token: str, proof: str) -> http.Response needs { hyper.App } { hyper.call(.Get, "/me", "Authorization: DPoP $token\r\nDPoP: $proof\r\n") }

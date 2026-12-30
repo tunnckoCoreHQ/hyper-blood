@@ -1,0 +1,50 @@
+/// The two layers of cryptography agree: what one makes the other checks, and both refuse the same.
+namespace hyper_awslc
+
+const ISSUED: str = "{\"sub\":\"ada\"}"
+
+/// A key of the algorithm. The parts of `EdDSA` are the ones of RFC 8037.
+fn jwk_for(alg: str) -> str {
+    if alg == "EdDSA" { return r#"{"kty":"OKP","crv":"Ed25519","d":"nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A","x":"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"}"# }
+    "{\"kty\":\"oct\",\"alg\":\"$alg\",\"k\":\"${std.enc.base64_str(std.text.repeat("k", 64), .UrlNoPad)}\"}"
+}
+
+fn issue_token(alg: str) -> str needs { crypto.Crypto } fails { hyper.jose.Error } {
+    let s = hyper.jose.Signer.from_jwk(jwk_for(alg))?
+    defer hyper.jose.Signer.wipe(move s)
+    hyper.jose.sign(s, ISSUED)?
+}
+
+fn takes_token(alg: str, token: str) -> bool needs { crypto.Crypto } fails { hyper.jose.Error } { (try hyper.jose.verify(hyper.jose.Key.from_jwk(jwk_for(alg))?, token)).is_ok() }
+
+test "a token of one layer is good for the other, and a changed one is not" {
+    for alg in ["HS256", "HS384", "HS512", "EdDSA"] {
+        let (blood, aws) = (provide { hyper.Unaudited } { issue_token(alg)? }, provide { Live } { issue_token(alg)? })
+        assert blood == aws
+        let changed = blood.replace(".eyJ", ".eyK")
+        provide { hyper.Unaudited } { assert takes_token(alg, aws)? && !takes_token(alg, changed)? }
+        provide { Live } { assert takes_token(alg, blood)? && !takes_token(alg, changed)? }
+    }
+}
+
+test "a password hash of one layer is good for the other" {
+    let (blood, aws) = (provide { hyper.Unaudited, std.sys.Random.Live } { hyper.password.hash("correct horse")? }, provide { Live, std.sys.Random.Live } { hyper.password.hash("correct horse")? })
+    assert blood.starts_with("$$argon2id$$v=19$$m=19456,t=2,p=1$$") && blood != aws
+    provide { hyper.Unaudited } { assert hyper.password.matches("correct horse", aws) && !hyper.password.matches("correct hors", aws) }
+    provide { Live } { assert hyper.password.matches("correct horse", blood) && !hyper.password.matches("correct hors", blood) }
+}
+
+test "the signature of a webhook and the token of a session are the same" {
+    let stripe = hyper.webhook.Source { name: "s", scheme: .Stripe, secrets: ["a secret of the service"] }
+    let long = hyper.webhook.Source { name: "l", scheme: .Hmac { header: "X", prefix: "", sha512: true, base64: false }, secrets: ["a secret of the service"] }
+    let blood = provide { hyper.Unaudited } { (hyper.webhook.sign(stripe, "", 5, "body")?, hyper.webhook.sign(long, "", 5, "")?, hyper.csrf.token("id")?) }
+    assert blood == provide { Live } { (hyper.webhook.sign(stripe, "", 5, "body")?, hyper.webhook.sign(long, "", 5, "")?, hyper.csrf.token("id")?) }
+}
+
+test "the vectors of the RFCs, of Project Wycheproof and of jose for JavaScript" {
+    provide { Live, std.sys.SystemFs } {
+        hyper.internal.rfc_signatures()?
+        hyper.internal.wycheproof()?
+        hyper.internal.javascript_tokens()?
+    }
+}

@@ -1,7 +1,7 @@
 /// The one entry of an app binary: it serves the app, describes it, checks it and calls it.
 ///
 ///     pub fn main() -> u8 needs { std.sys.Host } {
-///         provide { BooksInMemory, Books.App } { hyper.cli.run("shelf") }
+///         provide { hyper_awslc.Live, BooksInMemory, Books.App } { hyper.cli.run("shelf") }
 ///     }
 namespace hyper.cli
 
@@ -11,7 +11,7 @@ priv struct Route { method: str, path: str, operation: str, auth: bool, scopes: 
 
 /// Runs the command line of the process and returns its exit code. `port` is for `serve` when
 /// neither `--port` nor `PORT` says one, and the commands of an API go to the same port of this machine.
-pub fn run(name: str, port: u16 = 8080) -> u8 needs { hyper.App, std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.TlsRoots } {
+pub fn run(name: str, port: u16 = 8080) -> u8 needs { tls.Tls, hyper.App, std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.TlsRoots } {
     let spec = hyper.App.spec()
     if clash(spec) is .Some(message) {
         std.sys.Stdio.eprintln("error: $message")

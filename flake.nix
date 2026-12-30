@@ -40,12 +40,22 @@
             $out/bin/blood build --std-store $out/bin/std-store
         '';
       };
+      # The C code of a package may include only headers in the folders beside the compiler: `include`,
+      # `lib/clang` and `lib64/clang`. Nix has the headers of glibc, Clang and Linux in other places.
+      cc = pkgs.runCommand "clang-for-blood" { } ''
+        mkdir -p $out/bin $out/lib $out/lib64
+        printf '#!%s\nexec %s "$@"\n' ${pkgs.runtimeShell} ${pkgs.clang}/bin/clang > $out/bin/clang
+        chmod +x $out/bin/clang
+        ln -s ${pkgs.glibc.dev}/include $out/include
+        ln -s ${pkgs.lib.getLib pkgs.clang.cc}/lib/clang $out/lib/clang
+        ln -s ${pkgs.glibc.linuxHeaders}/include $out/lib64/clang
+      '';
     in
     {
       packages.x86_64-linux.default = blood;
       devShells.x86_64-linux.default = pkgs.mkShell {
         # Blood would pick the bare Clang, which does not find libgcc on NixOS.
-        BLOOD_CC = "${pkgs.clang}/bin/clang";
+        BLOOD_CC = "${cc}/bin/clang";
         packages = [ blood pkgs.clang pkgs.lld pkgs.git pkgs.curl ];
       };
     };

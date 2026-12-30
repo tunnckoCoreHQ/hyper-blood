@@ -127,5 +127,5 @@ pub layer GraphQL: hyper.App needs { hyper.App, Books } {
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
-    provide { BooksInMemory, Books.App, GraphQL } { hyper.cli.run("bookshop") }
+    provide { hyper_awslc.Live, BooksInMemory, Books.App, GraphQL } { hyper.cli.run("bookshop") }
 }

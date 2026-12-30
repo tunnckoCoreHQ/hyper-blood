@@ -277,7 +277,7 @@ A test can ask for the same, so you know it before you deploy:
 
 ```rust
 test "the app can start" {
-    provide { std.sys.Host, hyper.store.Memory(1024 * 1024), BooksInMemory, Books.App, hyper.session.Sessions(hyper.session.Config {}) } {
+    provide { std.sys.Host, hyper.Unaudited, hyper.store.Memory(1024 * 1024), BooksInMemory, Books.App, hyper.session.Sessions(hyper.session.Config {}) } {
         assert hyper.check_app(hyper.Serve { public: true }).is_empty()
     }
 }

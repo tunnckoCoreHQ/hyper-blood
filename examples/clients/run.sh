@@ -87,16 +87,15 @@ case $language in
     mkdir -p shop check && mv shop.blood shop/ && cp "$here/checks/check.blood.txt" check/main.blood
     http='Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }'
     echo "Package { name: \"shop\", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], deps: [$http] }" > shop/package.blood
-    echo "Package { name: \"check\", entry: \"check.main\", deps: [$http, Dep { name: \"shop\", source: .Path { path: \"../shop\" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }] }" > check/package.blood
+    echo "Package { name: \"check\", entry: \"check.main\", deps: [$http, Dep { name: \"tls\", source: .Blood, caps: [.Fs] }, Dep { name: \"shop\", source: .Path { path: \"../shop\" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }] }" > check/package.blood
     toolchain=$(sed -n 's/^ *toolchain: "\(.*\)".*/\1/p' "$root/workspace.blood")
     cat > workspace.blood <<WORKSPACE
 Workspace {
     members: ["shop", "check"]
     toolchain: "$toolchain"
     grants: [
-        Grant { via: ["http", "schedule"], caps: [.Clock] }
-        Grant { via: ["http", "tls"], caps: [.Fs] }
-        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { source: .Blood, via: ["http", "schedule"], caps: [.Clock] }
+        Grant { source: .Blood, via: ["http", "tls.io"], caps: [.Fs, .Net] }
     ]
 }
 WORKSPACE

@@ -73,12 +73,13 @@ priv fn clients() -> Vec<hyper.oauth.provider.Client> {
 
 pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict, hyper.BadConfig, hyper.store.Unavailable, hyper.jose.Error, std.os.Errno } {
     let keys = provide { std.sys.Host } { std.sys.Env.var("ID_KEYS") ?? "" }
-    if keys.is_empty() { keys = provide { std.sys.Host } { hyper.jose.generate_jwk(.ES256)? } }
+    if keys.is_empty() { keys = provide { std.sys.Host, hyper_awslc.Live } { hyper.jose.generate_jwk(.ES256)? } }
     let signing: Vec<str> = [k.clone() for k in keys.lines() if !k.is_empty()]
     let config = hyper.oauth.provider.Config { issuer: ISSUER, scopes: ["openid", "email", "offline_access", "notes", "notes:read"], resources: ["$ISSUER/api", APP.clone()] }
     provide {
         std.sys.Host
         std.os.Libc
+        hyper_awslc.Live
         std.Log.Null
         hyper.store.Memory(64 * 1024 * 1024)
         NotesLive

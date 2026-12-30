@@ -46,7 +46,7 @@ priv const HOME: str = "http://localhost:8080"
 priv fn env(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? "" }
 
 pub fn main() fails { std.sys.IoError, http.RouteConflict, hyper.store.Unavailable, hyper.BadConfig, hyper.jose.Error } {
-    provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited, http.DnsLookup, std.Log.Null, log.Stderr(log.Stderr.Config {}) } {
+    provide { std.sys.Host, std.tasks.PoolTasks, hyper_awslc.Live, http.DnsLookup, std.Log.Null, log.Stderr(log.Stderr.Config {}) } {
         let issuer = env("OIDC_ISSUER")
         let id = hyper.oauth.client.Client {
             name: "id", issuer: issuer.clone(), client_id: env("OIDC_CLIENT_ID"), client_secret: env("OIDC_CLIENT_SECRET"),

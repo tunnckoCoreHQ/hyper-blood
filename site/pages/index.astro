@@ -260,7 +260,7 @@ blood pkg lock`;
       <a class={`${action} border border-border hover:border-muted-foreground`} href={repo}>GitHub</a>
     </div>
     <p class="mt-8 max-w-[62ch] border-s-2 border-(--failure) ps-4 leading-relaxed text-pretty">
-      <strong class="font-semibold text-(--failure)">Not for production.</strong> Blood is a pre-alpha language, and its cryptography and TLS are unaudited. The sign-in parts build on them. A runtime trap in a handler ends its process and every request that is open there, and the supervisor then starts the server again.
+      <strong class="font-semibold text-(--failure)">Not for production.</strong> Blood is a pre-alpha language. HMAC, Ed25519 and TLS can run on AWS-LC, but RSA and ECDSA tokens, and the code of Blood around that library, are unaudited. The sign-in parts build on them. A runtime trap in a handler ends its process and every request that is open there, and the supervisor then starts the server again.
     </p>
   </section>
 
@@ -354,7 +354,7 @@ blood pkg lock`;
         Each way to sign in is a plugin. An operation says <code class="font-mono text-[0.9em] text-foreground">auth: true</code> or names its scopes, and OpenAPI, the CLI and the clients know how to sign in.
       </p>
       <p class="mt-6 max-w-[62ch] border-s-2 border-(--failure) ps-4 leading-relaxed text-pretty">
-        <strong class="font-semibold text-(--failure)">The cryptography is unaudited.</strong> Do not protect real accounts with it.
+        <strong class="font-semibold text-(--failure)">Do not protect real accounts with it.</strong> Nobody has audited these plugins. <a class={link} href="/docs/guide/cryptography">What runs on AWS-LC, and what does not</a>.
       </p>
       <div class="mt-10 grid gap-x-12 gap-y-12 md:grid-cols-2 lg:grid-cols-3">
         {signIn.map(([group, items]) => <GuideList group={group} items={items} />)}

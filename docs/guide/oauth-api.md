@@ -6,13 +6,13 @@ description: Protect an API with access tokens, and tell clients where to sign i
 
 The plugin `hyper.oauth.resource` takes the access tokens that an OAuth provider issued for your API. It also tells a client where to get one, which MCP clients need.
 
-> **Warning.** The cryptography of Blood is unaudited, and so is this package. Do not protect real accounts with it.
+> **Warning.** Do not protect real accounts with this. Nobody has audited this package, nor the code of Blood under it. The page [Cryptography](cryptography.md#what-runs-where) says what AWS-LC runs and what it does not.
 
 ## Tokens that are JWTs
 
 ```rust
 provide {
-    tls.Unaudited, http.Client.Host, BooksInMemory, Books.App,
+    hyper_awslc.Live, http.Client.Host, BooksInMemory, Books.App,
     hyper.oauth.IssuerKeys(hyper.oauth.Issuer { issuer: "https://id.example" }),
     hyper.oauth.resource.Tokens.Jwt("https://id.example", "https://api.example", false),
     hyper.oauth.resource.Guard(hyper.oauth.resource.Config {
@@ -23,7 +23,7 @@ provide {
 } { hyper.serve(8080)? }
 ```
 
-`tls.Unaudited` is [the TLS of Blood](install.md#a-layer-for-outgoing-calls) for the call that fetches the keys.
+`hyper_awslc.Live` is [the cryptography and the TLS](cryptography.md). It checks a token with `EdDSA`, and one with `RS256` or `ES256` runs on Blood's own code.
 
 The first two values of `Tokens.Jwt` are the issuer and the audience. A token must be an access token of RFC 9068: the type `at+jwt`, the issuer, the audience, a time to expire, `sub`, `client_id`, `iat` and `jti`.
 

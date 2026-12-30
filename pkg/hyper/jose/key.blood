@@ -64,20 +64,48 @@ pub fn Key.ec(alg: Alg, x: [u8], y: [u8], kid: str = "") -> Key fails { Error } 
 
 pub fn Key.ed25519(x: [u8], kid: str = "") -> Key fails { Error } {
     if x.len() != 32 { fail bad_key("an Ed25519 key has 32 bytes") }
+    if is_weak_point(x) { fail bad_key("the Ed25519 key is one of the weak ones") }
     Key { alg: .EdDSA, kid: kid.clone(), a: std.slice.to_vec(x) }
 }
 
+/// Whether `x` is a point of small order, for which a signature fits many messages, or no canonical encoding. AWS-LC takes them.
+priv fn is_weak_point(x: [u8]) -> bool requires x.len == 32 {
+    let y: [u8; 32] = [0; 32]
+    let _ = std.slice.copy_bytes(mut y, x)
+    y[31] = y[31] & 0x7f
+    if y[0] >= 0xed && y[31] == 0x7f && y[1..31].all({ b => b == 0xff }) { return true }
+    WEAK_Y.any({ w => std.enc.hex_str(y) == w })
+}
+
+/// The `y` of the points of order 1, 2, 4 and 8.
+priv const WEAK_Y: [str; 5] = [
+    "0100000000000000000000000000000000000000000000000000000000000000",
+    "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "0000000000000000000000000000000000000000000000000000000000000000",
+    "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+    "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+]
+
+/// The tag of `HS256`, `HS384` or `HS512`.
+priv fn hmac(alg: Alg, key: [u8], data: [u8]) -> Vec<u8> needs { crypto.Crypto } fails { crypto.Error } {
+    match alg {
+        .HS384 => crypto.Crypto.hmac_sha384(key, data)?.to_vec(),
+        .HS512 => crypto.Crypto.hmac_sha512(key, data)?.to_vec(),
+        _ => crypto.Crypto.hmac_sha256(key, data)?.to_vec(),
+    }
+}
+
 /// Whether `sig` signs `data`. The algorithm is the one of the key and nothing else.
-pub fn Key.verify_bytes(k: Key, data: [u8], sig: [u8]) -> bool {
+pub fn Key.verify_bytes(k: Key, data: [u8], sig: [u8]) -> bool needs { crypto.Crypto } {
     let hash = hash_of(k.alg)
     let n = hash.len()
     let digest: [u8; 64] = [0; 64]
     match k.alg.kty() {
         .Oct => {
             if k.a.len() < n || sig.len() != n { return false }
-            tls.hmac_into(hash, k.a.view_of(), data, mut digest[0..n])
-            let same = std.crypto.ct_eq_fixed(digest[0..n], sig)
-            std.mem.volatile_zero(mut digest)
+            let tag = hmac(k.alg, k.a.view_of(), data) ?? return false
+            let same = std.crypto.ct_eq(tag, sig)
+            std.crypto.Wipe.wipe_in_place(mut tag)
             same
         },
         .Rsa => {
@@ -100,7 +128,9 @@ pub fn Key.verify_bytes(k: Key, data: [u8], sig: [u8]) -> bool {
         },
         .Ed25519 => {
             if k.a.len() != 32 || sig.len() != 64 { return false }
-            std.crypto.ed25519_verify_bytes(tls.array32(k.a.view_of()), data, sig) is .Valid
+            let s: [u8; 64] = [0; 64]
+            let _ = std.slice.copy_bytes(mut s, sig)
+            crypto.Crypto.ed25519_verify(tls.array32(k.a.view_of()), data, s)
         },
     }
 }

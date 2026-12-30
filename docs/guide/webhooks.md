@@ -6,7 +6,7 @@ description: Check the signature of a request from another service, and sign you
 
 An operation names the source that may call it. The plugin checks the signature over the exact bytes of the body, before the body is read as JSON.
 
-The cryptography of Blood is unaudited, so do not use this in production.
+Do not use this in production. Nobody has audited this package, nor the code of Blood under it. The page [Cryptography](cryptography.md#what-runs-where) says what AWS-LC runs and what it does not.
 
 ```rust
 @hyper.post(path: "/hooks/stripe", auth: true)
@@ -17,7 +17,7 @@ fn paid(event: Event)
 ```rust
 let stripe = hyper.webhook.Source { name: "stripe", scheme: .Stripe, secrets: [secret] }
 provide {
-    std.sys.Host, hyper.store.Memory(1024 * 1024), HooksLive, Hooks.App,
+    std.sys.Host, hyper_awslc.Live, hyper.store.Memory(1024 * 1024), HooksLive, Hooks.App,
     hyper.webhook.Webhooks([stripe]),
 } { hyper.serve(8080)? }
 ```

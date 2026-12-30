@@ -33,7 +33,7 @@ pub fn basic(id: str, secret: str) -> str {
 
 /// A signed assertion for `private_key_jwt`. `audience` is the issuer of the provider. It works
 /// once and for a minute.
-pub fn assertion(key: hyper.jose.Signer, client_id: str, audience: str) -> str needs { std.sys.Clock, std.sys.Random } fails { hyper.jose.Error, std.os.Errno } {
+pub fn assertion(key: hyper.jose.Signer, client_id: str, audience: str) -> str needs { crypto.Crypto, std.sys.Clock, std.sys.Random } fails { hyper.jose.Error, std.os.Errno } {
     let now = hyper.jose.now()
     let claims = Assertion { iss: client_id.clone(), sub: client_id.clone(), aud: audience.clone(), jti: random_text(16)?, iat: now, exp: now + 60 }
     hyper.jose.sign(key, std.json.encode(claims))?

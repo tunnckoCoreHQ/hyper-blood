@@ -8,7 +8,7 @@ pub struct Serve {
     pub public: bool = false,
     /// The path of a Unix socket, used in place of the port.
     pub unix: str = "",
-    /// The files of the certificate chain and its key in PEM. With both, the server speaks TLS 1.3.
+    /// The files of the certificate chain and its key in PEM, for [[run_tls]]. The server speaks TLS 1.3.
     pub cert: str = "",
     pub key: str = "",
     /// Tells browsers for how many seconds to use only HTTPS here, or 0. It needs `cert`.
@@ -46,9 +46,12 @@ priv fn sv_config(o: Serve) -> http.Config {
 ///     provide { std.sys.Host, std.tasks.PoolTasks, BooksInMemory, Books.App } {
 ///         hyper.run(hyper.Serve { port: 3000, public: true })?
 ///     }
-pub fn run(options: Serve) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } { try { sv_run(options)? } catch { e => fail stopped(e) } }
+pub fn run(options: Serve) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } { try { sv_no_cert(options, "run")?; provide { tls.Disabled } { sv_run(options)? } } catch { e => fail stopped(e) } }
 
-priv fn sv_run(options: Serve) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
+/// [[run]] over HTTPS, with `cert` and `key`. The app also provides the TLS, such as `hyper_awslc.Live`.
+pub fn run_tls(options: Serve) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, tls.Tls } fails { std.sys.IoError, http.RouteConflict } { try { sv_has_cert(options, "run")?; sv_run(options)? } catch { e => fail stopped(e) } }
+
+priv fn sv_run(options: Serve) needs { tls.Tls, App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
     let place = sv_ready(options)?
     let life = lf_begin(options)?
     defer lf_end(move life)
@@ -78,6 +81,14 @@ priv fn sv_alone(options: Serve, place: Place, life: Life) needs { App, std.sys.
     }
 }
 
+/// Two functions, because each names in `needs` what the app provides, and most apps have no certificate.
+priv fn sv_no_cert(options: Serve, name: str) fails { std.sys.IoError } {
+    if !options.cert.is_empty() || !options.key.is_empty() { fail std.sys.io(.Invalid, "`cert` and `key` need `hyper.${name}_tls`, and a layer for TLS in `provide`") }
+}
+priv fn sv_has_cert(options: Serve, name: str) fails { std.sys.IoError } {
+    if options.cert.is_empty() && options.key.is_empty() { fail std.sys.io(.Invalid, "`hyper.${name}_tls` needs `cert` and `key`, and `hyper.$name` serves without them") }
+}
+
 /// Where to listen. It refuses fields that do not fit together, and an app whose plugins cannot do their work there.
 priv fn sv_ready(options: Serve) -> Place needs { App } fails { std.sys.IoError } {
     let wrong = check_app(options)
@@ -90,7 +101,7 @@ priv fn sv_together(options: Serve) fails { std.sys.IoError } {
     if options.child.count > 1 { fail std.sys.io(.Invalid, "events and WebSockets reach only the callers of one child, so this server runs with one child") }
 }
 
-priv fn sv_plain(options: Serve, place: Place, life: Life) needs { App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
+priv fn sv_plain(options: Serve, place: Place, life: Life) needs { tls.Tls, App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
     provide { OnWire(place), hyper.internal.Peers.Live, HttpWhole, http.SseHub.None } { sv_bound(options, place, life)? }
 }
 
@@ -100,9 +111,12 @@ priv fn sv_plain(options: Serve, place: Place, life: Life) needs { App, std.sys.
 ///     provide { std.sys.Host, std.tasks.PoolTasks, http.SseHub.Memory(http.SseHubConfig {}), hyper.Source.None, NewsLive, News.App } {
 ///         hyper.run_live(hyper.Serve { port: 3000 })?
 ///     }
-pub fn run_live(options: Serve) needs { App, Source, http.SseHub, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } { try { sv_live(options)? } catch { e => fail stopped(e) } }
+pub fn run_live(options: Serve) needs { App, Source, http.SseHub, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } { try { sv_no_cert(options, "run_live")?; provide { tls.Disabled } { sv_live(options)? } } catch { e => fail stopped(e) } }
 
-priv fn sv_live(options: Serve) needs { App, Source, http.SseHub, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
+/// [[run_live]] over HTTPS, with `cert` and `key`. The app also provides the TLS, such as `hyper_awslc.Live`.
+pub fn run_live_tls(options: Serve) needs { App, Source, http.SseHub, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, tls.Tls } fails { std.sys.IoError, http.RouteConflict } { try { sv_has_cert(options, "run_live")?; sv_live(options)? } catch { e => fail stopped(e) } }
+
+priv fn sv_live(options: Serve) needs { tls.Tls, App, Source, http.SseHub, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
     sv_together(options)?
     let place = sv_ready(options)?
     let life = lf_begin(options)?
@@ -115,33 +129,42 @@ priv fn sv_live(options: Serve) needs { App, Source, http.SseHub, std.sys.Clock,
 ///     provide { std.sys.Host, std.tasks.PoolTasks, http.SseHub.None, hyper.Source.None, hyper.SocketHub.Memory, ChatLive, Chat.App } {
 ///         hyper.run_sockets(hyper.Serve { port: 3000 })?
 ///     }
-pub fn run_sockets(options: Serve) needs { App, Source, Sockets, hyper.internal.SocketLane, http.SseHub, std.tasks.Tasks, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, http.RouteConflict } { try { sv_sockets(options)? } catch { e => fail stopped(e) } }
+pub fn run_sockets(options: Serve) needs { App, Source, Sockets, hyper.internal.SocketLane, http.SseHub, std.tasks.Tasks, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, http.RouteConflict } { try { sv_no_cert(options, "run_sockets")?; provide { tls.Disabled } { sv_sockets(options)? } } catch { e => fail stopped(e) } }
 
-priv fn sv_sockets(options: Serve) needs { App, Source, Sockets, hyper.internal.SocketLane, http.SseHub, std.tasks.Tasks, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs } fails { std.sys.IoError, http.RouteConflict } {
+/// [[run_sockets]] over HTTPS, with `cert` and `key`. The app also provides the TLS, such as `hyper_awslc.Live`.
+pub fn run_sockets_tls(options: Serve) needs { App, Source, Sockets, hyper.internal.SocketLane, http.SseHub, std.tasks.Tasks, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.sys.Stdio, tls.Tls } fails { std.sys.IoError, http.RouteConflict } { try { sv_has_cert(options, "run_sockets")?; sv_sockets(options)? } catch { e => fail stopped(e) } }
+
+priv fn sv_sockets(options: Serve) needs { tls.Tls, App, Source, Sockets, hyper.internal.SocketLane, http.SseHub, std.tasks.Tasks, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs } fails { std.sys.IoError, http.RouteConflict } {
     sv_together(options)?
     let place = sv_ready(options)?
     stoppable() { let _ = all { hyper.internal.ws_loop()?, sv_beside_sockets(options, place)? } }?
 }
 
 /// The HTTP part of [[run_sockets]]. Its end stops the task of the connections, also when it failed.
-priv fn sv_beside_sockets(options: Serve, place: Place) needs { App, Source, hyper.internal.SocketLane, http.SseHub, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
+priv fn sv_beside_sockets(options: Serve, place: Place) needs { tls.Tls, App, Source, hyper.internal.SocketLane, http.SseHub, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
     defer hyper.internal.SocketLane.stop()
     let life = lf_begin(options)?
     defer lf_end(move life)
     provide { OnWire(place), HttpLive } { sv_bound(options, place, life)? }
 }
 
-priv fn sv_bound(options: Serve, place: Place, life: Life) needs { App, hyper.internal.Peers, http.Exchange, http.SseHub, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
+priv fn sv_bound(options: Serve, place: Place, life: Life) needs { tls.Tls, App, hyper.internal.Peers, http.Exchange, http.SseHub, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
     if options.workers > 0 { wk_serve(options, place, life)?; return }
     provide { http.WorkerLane.None } { sv_listen(options, place, life)? }
 }
 
-priv fn sv_listen(options: Serve, place: Place, life: Life) needs { App, http.Exchange, http.SseHub, http.WorkerLane, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs } fails { std.sys.IoError, http.RouteConflict } {
+priv fn sv_listen(options: Serve, place: Place, life: Life) needs { tls.Tls, App, http.Exchange, http.SseHub, http.WorkerLane, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Unix, std.sys.Fs } fails { std.sys.IoError, http.RouteConflict } {
     let config = place.config(options)
     provide { LifeTicker(life), http.PipeLane.None } {
         match place {
-            // One layer for the whole server, because it takes back only the handles that it gave out.
-            .Tls { cert, key, .. } => provide { tls.Unaudited } { sv_secure(move config, cert, key)? },
+            .Tls { cert, key, .. } => {
+                let secure = sv_tls(cert, key)?
+                let (server, handle) = try { http.BoundServer.bind(move config)? } catch {
+                    e => { tls.Tls.close_server(move secure); fail e },
+                }
+                handle.release()
+                server.run_tls(move secure)?
+            },
             .Port { .. } => {
                 let (server, handle) = http.BoundServer.bind(move config)?
                 handle.release()
@@ -155,15 +178,6 @@ priv fn sv_listen(options: Serve, place: Place, life: Life) needs { App, http.Ex
             },
         }
     }
-}
-
-priv fn sv_secure(move config: http.ServerConfig, cert: str, key: str) needs { tls.Tls, http.Exchange, http.SseHub, http.WorkerLane, http.PipeLane, http.Ticker, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Fs } fails { std.sys.IoError, http.RouteConflict } {
-    let secure = sv_tls(cert, key)?
-    let (server, handle) = try { http.BoundServer.bind(move config)? } catch {
-        e => { tls.Tls.close_server(move secure); fail e },
-    }
-    handle.release()
-    server.run_tls(move secure)?
 }
 
 /// Tells the plugins whether the caller speaks TLS with this server, before any of them runs.

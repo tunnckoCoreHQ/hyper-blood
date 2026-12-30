@@ -81,6 +81,8 @@ struct Change { key: str, value: Option<str>, always: bool = false }
 struct Live {
     /// The id in the cookie, or `""` when the request has no live session.
     id: str = "",
+    /// The CSRF token of `id`, made here so that a page that shows it needs no cryptography.
+    csrf: str = "",
     /// Whether the request sent a cookie at all.
     cookie: bool = false,
     record: Option<Record> = .None,
@@ -200,7 +202,7 @@ pub fn sign_out_everywhere(mut c: hyper.Ctx) {
 /// The token for a form of this session, as the field `csrf_token`. After a sign-in, only the next request has it.
 pub fn csrf_token(c: hyper.Ctx) -> Option<str> {
     let live = live_of(c)
-    if live.id.is_empty() { .None } else { .Some(hyper.csrf.token(live.id)) }
+    if live.csrf.is_empty() { .None } else { .Some(live.csrf.clone()) }
 }
 
 /// The handle of the session of this request.
@@ -333,7 +335,7 @@ priv fn cookie_line(config: Config, name: str, value: str, max_age: u64, http_on
 }
 
 /// Finds the live session of the request. An id that the store does not know is never taken over.
-priv fn load(c: hyper.Ctx, config: Config) -> Live needs { hyper.store.Store, std.sys.Clock } fails { hyper.store.Unavailable } {
+priv fn load(c: hyper.Ctx, config: Config) -> Live needs { crypto.Crypto, hyper.store.Store, std.sys.Clock } fails { hyper.store.Unavailable } {
     let .Some(id) = http.cookie_str_opt(c.req.wire(), c.req.rx.view_of(), cookie_name(config, config.cookie)) else { return Live {} }
     let none = Live { cookie: true }
     if id.len() != ID_LEN && !(id.len() == ID_LEN + 1 && id.starts_with(VISITOR)) { return none }
@@ -345,7 +347,8 @@ priv fn load(c: hyper.Ctx, config: Config) -> Live needs { hyper.store.Store, st
         let _ = hyper.store.Store.delete(key)?
         return none
     }
-    Live { id, cookie: true, record: .Some(r) }
+    let csrf = hyper.csrf.token(id) ?? ""
+    Live { id, csrf, cookie: true, record: .Some(r) }
 }
 
 /// What happens to the cookies.
@@ -455,7 +458,7 @@ priv const CACHE_HEADERS: [str; 4] = ["Cache-Control", "CDN-Cache-Control", "Sur
 
 /// The answer with its cookies. An answer with a cookie is for one person, so no cache may keep it,
 /// whatever the operation said.
-priv fn with_cookies(mut c: hyper.Ctx, move answer: http.Response, outcome: Outcome, config: Config) -> http.Response {
+priv fn with_cookies(mut c: hyper.Ctx, move answer: http.Response, outcome: Outcome, config: Config) -> http.Response needs { crypto.Crypto } {
     let (id, max_age) = match outcome {
         .Keep => return answer,
         .Clear => ("", 0u64),
@@ -465,7 +468,8 @@ priv fn with_cookies(mut c: hyper.Ctx, move answer: http.Response, outcome: Outc
         if h == "Cache-Control" || c.reply_header(answer, h).is_some() { c.set_reply(mut answer, h, .Some(if h == "Expires" { "0" } else { "no-store" })) }
     }
 
-    let token = if id.is_empty() { "" } else { hyper.csrf.token(id) }
+    // Without a token, an unsafe request is refused.
+    let token = if id.is_empty() { "" } else { hyper.csrf.token(id) ?? "" }
     for line in [cookie_line(config, config.cookie, id, max_age, true), cookie_line(config, config.csrf_cookie, token, max_age, false)] {
         if line is .Some(l) { answer = answer.with_added_header("Set-Cookie", l) }
     }
@@ -481,7 +485,7 @@ priv fn private_by_default(c: hyper.Ctx, move answer: http.Response) -> http.Res
 /// before the plugins for tokens and keys, which know their caller first.
 ///
 /// When the store is down, a request with a session cookie gets `503`, and so does a sign-in.
-pub layer Sessions(config: Config): hyper.App needs { hyper.App, hyper.store.Store, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { hyper.BadConfig } {
+pub layer Sessions(config: Config): hyper.App needs { crypto.Crypto, hyper.App, hyper.store.Store, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { hyper.BadConfig } {
     let ready: bool = checked(config)?
     let open: Map<u32, bool> = hyper.internal.csrf_off()?
 

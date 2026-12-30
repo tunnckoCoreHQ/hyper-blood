@@ -10,7 +10,7 @@ priv fn answers(status: u16, body: str) needs { http.ClientStubCtrl } {
     http.ClientStubCtrl.on_get("/jwks", status, body)
 }
 
-priv fn pair(kid: str) -> (str, str) needs { std.sys.Random } fails { Error, std.os.Errno, std.NotFound } {
+priv fn pair(kid: str) -> (str, str) needs { crypto.Crypto, std.sys.Random } fails { Error, std.os.Errno, std.NotFound } {
     let jwk = generate_jwk(.EdDSA)?
     let at = jwk.find("\"kid\":")?
     let named = "${jwk[0..at]}\"kid\":\"$kid\"}"
@@ -22,7 +22,7 @@ priv fn pair(kid: str) -> (str, str) needs { std.sys.Random } fails { Error, std
 priv fn key_set(jwks: Vec<str>) -> str { "{\"keys\":[${std.text.join(jwks, ",")}]}" }
 
 test "remote keys are fetched once, and again for a rotated key, but not for made-up ones" {
-    provide { std.sys.Random.Live, std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
+    provide { hyper.Unaudited, std.sys.Random.Live, std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
         let ((ta, ja), (tb, jb), (tc, _)) = (pair("a")?, pair("b")?, pair("c")?)
         provide { std.sys.Stdio.Null, Keys.Remote(RemoteKeys { url: JWKS_URL }) } {
             answers(200, key_set([ja]))
@@ -47,7 +47,7 @@ test "remote keys are fetched once, and again for a rotated key, but not for mad
 }
 
 test "the old keys stay while the issuer is down, and not forever" {
-    provide { std.sys.Random.Live, std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
+    provide { hyper.Unaudited, std.sys.Random.Live, std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
         let (ta, ja) = pair("a")?
         provide { std.sys.Stdio.Null, Keys.Remote(RemoteKeys { url: JWKS_URL, max_stale: 3600 }) } {
             answers(200, key_set([ja.clone()]))
@@ -69,7 +69,7 @@ test "the old keys stay while the issuer is down, and not forever" {
 }
 
 test "a new key of an issuer that is down is no wrong key" {
-    provide { std.sys.Random.Live, std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
+    provide { hyper.Unaudited, std.sys.Random.Live, std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
         let ((ta, ja), (tb, jb)) = (pair("a")?, pair("b")?)
         provide { std.sys.Stdio.Null, Keys.Remote(RemoteKeys { url: JWKS_URL }) } {
             answers(200, key_set([ja]))
@@ -85,7 +85,7 @@ test "a new key of an issuer that is down is no wrong key" {
 }
 
 test "without any key a token cannot be judged, and hopeless tokens cause no fetch" {
-    provide { std.sys.Random.Live, std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
+    provide { hyper.Unaudited, std.sys.Random.Live, std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
         let (ta, ja) = pair("a")?
         provide { std.sys.Stdio.Null, Keys.Remote(RemoteKeys { url: JWKS_URL }) } {
             for bad in ["", "a.b.c", "eyJhbGciOiJub25lIn0.e30.AA", "eyJhbGciOiJIUzI1NiJ9.e30.AA"] { assert (try Keys.verify(bad)) is .Err(_) }

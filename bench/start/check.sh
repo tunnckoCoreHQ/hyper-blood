@@ -56,6 +56,8 @@ hidden='the text (not shown, because it can hold a secret)'
   starts run "$taken" "$in_use"
   starts live "$taken" "$in_use"
   starts unix $free 'error: /dev/null/shop.sock: Not a directory'
+  starts no-tls $free 'error: `cert` and `key` need `hyper.run_tls`, and a layer for TLS in `provide`'
+  starts no-cert $free 'error: `hyper.run_tls` needs `cert` and `key`, and `hyper.run` serves without them'
   starts pem $free "error: $hidden in \`key\` is not a file that can be read: No such file or directory"
   starts cert $free 'error: `flake.nix` in `cert` and `flake.nix` in `key`: ServerConfigError.BadPem'
   starts supervise "$taken" "$in_use"

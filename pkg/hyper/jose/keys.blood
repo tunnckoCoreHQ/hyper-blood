@@ -8,7 +8,7 @@ pub shareable service Keys {
 }
 
 /// Keys that the program has already, such as a shared secret or its own public keys.
-pub layer Keys.Fixed(move set: KeySet): Keys {
+pub layer Keys.Fixed(move set: KeySet): Keys needs { crypto.Crypto } {
     fn verify(token: str) -> Jws fails { Error } { set.verify(token)? }
 }
 
@@ -35,7 +35,7 @@ pub struct RemoteKeys {
 /// `kid` causes a new fetch, so a rotated key works at once.
 ///
 /// Give it a client without `http.Client.Redirects`: whoever answers this request can sign in as anyone.
-pub layer Keys.Remote(move config: RemoteKeys): Keys needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { Error } {
+pub layer Keys.Remote(move config: RemoteKeys): Keys needs { crypto.Crypto, http.Client, std.sys.Clock, std.sys.Stdio } fails { Error } {
     let state: std.sync.Shared<std.sync.Mutex<hyper.internal.Fetched<KeySet>>> = remote_state(config)?
 
     fn verify(token: str) -> Jws fails { Error } { hyper.internal.remote_verify(config, state, token)? }
@@ -46,7 +46,7 @@ priv fn times_of(c: RemoteKeys) -> hyper.internal.FetchTimes {
 }
 
 /// The token, when a key behind the address signed it. A plugin that learns the address while it runs keeps the state itself.
-pub fn hyper.internal.remote_verify(c: RemoteKeys, state: std.sync.Shared<std.sync.Mutex<hyper.internal.Fetched<KeySet>>>, token: str) -> Jws needs { http.Client, std.sys.Clock } fails { Error } {
+pub fn hyper.internal.remote_verify(c: RemoteKeys, state: std.sync.Shared<std.sync.Mutex<hyper.internal.Fetched<KeySet>>>, token: str) -> Jws needs { crypto.Crypto, http.Client, std.sys.Clock } fails { Error } {
     let head = peek(token)?
     if head.alg.is_symmetric() { fail .WrongAlg }
     let times = times_of(c)

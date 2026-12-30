@@ -120,7 +120,7 @@ test "a form takes the other name of a field and refuses a field that it does no
 }
 
 test "the token of a page in its form is no unknown field" {
-    provide { std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), LinesLive, Lines.App, hyper.session.Sessions(hyper.session.Config {}) } {
+    provide { hyper.Unaudited, std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), LinesLive, Lines.App, hyper.session.Sessions(hyper.session.Config {}) } {
         hyper.testing.post("/strict").form("name", "a").form("csrf_token", "t").send().expect_text("a -")
         hyper.testing.post("/strict").form("name", "a").form("other", "t").send().expect_issue("body.other", "unknown")
     }

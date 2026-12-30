@@ -32,6 +32,7 @@ test "no header traps the plugins that shape an answer" (seed: u64) {
 
 test "no header traps the plugins that find the caller" (seed: u64) {
     provide {
+        hyper.Unaudited,
         std.sys.Host, hyper.store.Memory(1_000_000), PagesLive, Pages.App
         hyper.idempotency.Plugin(hyper.idempotency.Config {})
         hyper.cache.Plugin(hyper.cache.Config {})
@@ -61,6 +62,7 @@ test "no header traps the plugins that check a credential, and none opens the do
     let ada = provide { std.sys.Stdio.Null } { hyper.basic.User.of("ada", "correct horse battery")? }
     let github = hyper.webhook.Source { name: "github", scheme: .GitHub, secrets: ["0123456789abcdef"] }
     provide {
+        hyper.Unaudited,
         std.sys.Host, hyper.store.Memory(1_000_000), GuardedLive, Guarded.App
         hyper.webhook.Webhooks([github])
         hyper.api_key.Static([ci]), hyper.api_key.Auth(hyper.api_key.Config {})

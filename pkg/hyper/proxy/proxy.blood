@@ -192,13 +192,13 @@ priv fn url_of(c: hyper.Ctx, t: Target, strip: bool) -> Option<str> fails { http
 }
 
 /// Passes on every request below `prefix`, before the routes of the app.
-pub layer Plugin(move config: Config): hyper.App needs { hyper.App, std.Log, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, http.HostLookup } fails { hyper.BadConfig } {
+pub layer Plugin(move config: Config): hyper.App needs { tls.Tls, hyper.App, std.Log, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, http.HostLookup } fails { hyper.BadConfig } {
     let target: Target = compile(config)?
 
     fn handle(mut c: hyper.Ctx) -> http.Response {
         let found = try { url_of(c, target, config.strip_prefix)? } catch { http.Answered { answer } => return answer }
         let .Some(url) = found else { return hyper.App.handle(mut c) }
-        provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } { relay(c, url, config, true) }
+        provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } { relay(c, url, config, true) }
     }
     ..
 }
@@ -206,6 +206,6 @@ pub layer Plugin(move config: Config): hyper.App needs { hyper.App, std.Log, std
 /// Passes the request on to a `url` that a caller chose. Only `https` and only public addresses, checked
 /// on the address that the name has at that moment. Cookies, `Authorization` and the address of the
 /// caller stay here, and a redirect goes back to the caller.
-pub fn forward(c: hyper.Ctx, url: str, timeout_ms: u64 = 10_000, max_bytes: u64 = 8_388_608) -> http.Response needs { std.Log, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
-    provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig {}) } { relay(c, url, Config { target: "", timeout_ms, max_bytes }, false) }
+pub fn forward(c: hyper.Ctx, url: str, timeout_ms: u64 = 10_000, max_bytes: u64 = 8_388_608) -> http.Response needs { tls.Tls, std.Log, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    provide { http.ClientFetch(http.ClientFetchConfig {}) } { relay(c, url, Config { target: "", timeout_ms, max_bytes }, false) }
 }

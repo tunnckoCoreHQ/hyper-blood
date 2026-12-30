@@ -1,0 +1,9 @@
+/// The cryptography and the TLS of AWS-LC, as one name for `provide`.
+///
+///     provide { std.sys.Host, hyper_awslc.Live, BooksInMemory, Books.App } { hyper.serve(8080)? }
+namespace hyper_awslc
+
+/// HMAC, Ed25519 and TLS 1.3 from AWS-LC, a library of AWS that many programs use, and Argon2 from its reference code.
+///
+/// The code of Blood between a program and these libraries is **unaudited**. RSA and ECDSA in `hyper.jose` do not come from here.
+pub layer Live = { crypto.awslc.Sys, crypto.awslc.Live, tls.awslc.Sys, tls.awslc.Live }

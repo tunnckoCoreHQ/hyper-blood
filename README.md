@@ -9,7 +9,7 @@
 [Site](https://hyper-blood.wgw.lol) - [Docs](https://hyper-blood.wgw.lol/docs) - [Glossary](docs/reference/glossary.md) - [Knowledge base](lat.md/lat.md)
 
 > [!WARNING]
-> **Do not use this in production.** Blood is a pre-alpha language, and its cryptography and TLS are unaudited. The sign-in parts of this library build on them. A runtime trap in a handler ends its process and every request that is open there. `serve` and `hyper.supervise` then [start the server again](docs/guide/server.md#when-an-operation-traps).
+> **Do not use this in production.** Blood is a pre-alpha language. HMAC, Ed25519 and TLS [can run on AWS-LC](docs/guide/cryptography.md), but RSA and ECDSA tokens, and the code of Blood around that library, are unaudited. The sign-in parts of this library build on them. A runtime trap in a handler ends its process and every request that is open there. `serve` and `hyper.supervise` then [start the server again](docs/guide/server.md#when-an-operation-traps).
 
 ```rust
 /// A book on the shelf.
@@ -35,7 +35,7 @@ pub layer BooksLive: Books {
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
-    provide { BooksLive, Books.App, hyper.openapi.Serve(hyper.openapi.Options {}) } { hyper.cli.run("shelf") }
+    provide { hyper_awslc.Live, BooksLive, Books.App, hyper.openapi.Serve(hyper.openapi.Options {}) } { hyper.cli.run("shelf") }
 }
 ```
 This one definition gives all of these, and none of them needs more code:
@@ -59,13 +59,13 @@ You need Blood 0.0.28 and Clang 16 or newer. It is tested on Linux only. On NixO
 4. Put the example above into `main.blood`, below the line `namespace shelf`.
 5. Run `blood run shelf.main -- serve`.
 
-[`examples/shelf`](examples/shelf/main.blood) is a larger version with tests. On a laptop with 12 threads, its first build took 13 seconds with `--dev`, and a build after one change took 2 seconds. The release binary has 4.9 MB and uses 6.5 MB of memory while it serves. [`examples/shelf_file`](examples/shelf_file/main.blood) keeps the books in a file. In [`examples/shelf_mcp`](examples/shelf_mcp/README.md) an AI agent changes a draft of the shelf over MCP, and a person merges it.
+[`examples/shelf`](examples/shelf/main.blood) is a larger version with tests. On a laptop with 12 threads, its first build took 13 seconds with `--dev`, and a build after one change took 2 seconds. The release binary has 7.3 MB, of which 2.8 MB are AWS-LC, and uses 6.5 MB of memory while it serves. [`examples/shelf_file`](examples/shelf_file/main.blood) keeps the books in a file. In [`examples/shelf_mcp`](examples/shelf_mcp/README.md) an AI agent changes a draft of the shelf over MCP, and a person merges it.
 
 ## What is there
 
 | Part | What it has |
 | --- | --- |
-| [Server](docs/guide/server.md) | HTTP and HTTPS, limits, a clean stop, safe headers, [a typed configuration](docs/guide/config.md) |
+| [Server](docs/guide/server.md) | HTTP and HTTPS, limits, a clean stop, safe headers, [AWS-LC for the cryptography](docs/guide/cryptography.md), [a typed configuration](docs/guide/config.md) |
 | [Schemas](docs/guide/api.md) | Checks on every input, with all problems in one answer |
 | [Live answers](docs/guide/live.md) | Server-sent events, streams and [WebSockets](docs/guide/sockets.md) |
 | Outputs | [OpenAPI and JSON Schema](docs/guide/openapi.md), [MCP](docs/guide/mcp.md), [clients](docs/guide/clients.md), [a CLI](docs/guide/cli.md), [llms.txt](docs/guide/llms.md) |
