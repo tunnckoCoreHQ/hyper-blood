@@ -62,7 +62,7 @@ fn starts(way: str) -> bool needs { hyper.App, http.Client, hyper.store.Store, s
 
 test "no reason holds a secret" {
     let config = http.ClientReactorConfig.default()
-    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Reactor(config), hyper.store.Memory(1_000_000), QuietLive, Quiet.App } {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited, http.DnsLookup, http.Client.Reactor(config), hyper.store.Memory(1_000_000), QuietLive, Quiet.App } {
         for way in ["cors", "issuer", "jwks", "client", "redirect", "key", "webhook", "api_key", "basic"] {
             provide { std.sys.Stdio.Capture } {
                 assert !starts(way)?

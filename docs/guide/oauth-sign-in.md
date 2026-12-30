@@ -11,14 +11,14 @@ The plugin `hyper.oauth.client` signs people in at a provider of OpenID Connect 
 ```rust
 let google = hyper.oauth.client.google(client_id, client_secret, "https://app.example.com/auth/google/callback")
 provide {
-    http.Client.Host, std.Log.Null, hyper.store.Memory(64 * 1024 * 1024), BooksInMemory, Books.App,
+    tls.Unaudited, http.Client.Host, std.Log.Null, hyper.store.Memory(64 * 1024 * 1024), BooksInMemory, Books.App,
     hyper.oauth.client.Accounts.Direct,
     hyper.oauth.client.Login(google),
     hyper.session.Sessions(hyper.session.Config {}),
 } { hyper.serve(8080)? }
 ```
 
-`Login` comes after the API and before `Sessions`. For more than one provider, write one `Login` for each.
+`tls.Unaudited` is [the TLS of Blood](install.md#a-layer-for-outgoing-calls) for the calls to the provider. `Login` comes after the API and before `Sessions`. For more than one provider, write one `Login` for each.
 
 | Route | What it does |
 | --- | --- |

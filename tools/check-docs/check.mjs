@@ -78,7 +78,7 @@ function needed(text) {
   return [...names].filter(([name]) => have.has(name)).map(([, item]) => item)
 }
 
-const BASE = "std.sys.Host, std.os.Libc, std.Log.Null, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig {}), hyper.jose.Keys.Fixed(hyper.jose.KeySet.new())"
+const BASE = "std.sys.Host, std.os.Libc, std.Log.Null, tls.Unaudited, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig {}), hyper.jose.Keys.Fixed(hyper.jose.KeySet.new())"
 
 // The file of a block, and the line of the file that has the first line of the block.
 function program(block, i) {

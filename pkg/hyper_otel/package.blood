@@ -10,5 +10,6 @@ Package {
         Dep { name: "metrics", source: .Blood }
         Dep { name: "otel", source: .Blood, caps: [.Clock, .Env, .Random] }
         Dep { name: "otel.http", source: .Blood, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
     ]
 }

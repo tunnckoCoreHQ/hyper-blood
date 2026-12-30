@@ -4,7 +4,7 @@ description: How to add Hyper to a Blood project
 
 # Install
 
-You need [Blood](https://blood-lang.org) 0.0.26 and Clang 16 or newer.
+You need [Blood](https://blood-lang.org) 0.0.28 and Clang 16 or newer.
 
 ```sh
 blood new shelf
@@ -25,11 +25,11 @@ Package {
             caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
         }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
     ]
     grants: [
-        Grant { via: ["hyper", "http", "schedule"], caps: [.Clock] }
-        Grant { via: ["hyper", "tls"], caps: [.Fs] }
-        Grant { via: ["hyper", "http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { source: .Blood, via: ["hyper", "http", "schedule"], caps: [.Clock] }
+        Grant { source: .Blood, via: ["hyper", "http", "tls.io"], caps: [.Fs, .Net] }
     ]
 }
 ```
@@ -44,7 +44,7 @@ blood pkg lock
 
 Blood checks the whole package, so every app allows all that `hyper` can do. `.Env` is for [the configuration](config.md) and [the command line](cli.md), `.Stdio` for the command line and for [the reason of a failed start](server.md#when-the-start-fails), `.Process` for the signals that stop the server, and `.Scheduler` for the [workers](server.md#slow-operations). The package has no C code.
 
-The grants are for Blood's `http` and what it brings. The second `Dep` is for your own code: Blood refuses a name such as `http.Response` without it.
+The grants are for what Blood's `http` brings. The `Dep` lines for `http` and `tls` are for your own code: Blood refuses a name such as `http.Response` or `tls.Unaudited` without them.
 
 ## The first run
 
@@ -55,6 +55,20 @@ blood test
 blood run shelf.main -- serve
 curl http://127.0.0.1:8080/books
 ```
+
+## A layer for outgoing calls
+
+An app that calls other servers provides a layer for TLS beside its HTTP client. These need one: a sign-in at [a provider](oauth-sign-in.md), [the keys of an issuer](jwt.md), the store in [Redis](store.md#redis), and every `http.Client` of your own.
+
+```rust
+provide { tls.Unaudited, http.Client.Host, BooksInMemory, Books.App } { hyper.serve(8080)? }
+```
+
+- `http.Client.Host` has everything of `std.sys.Host` and the client.
+- `tls.Unaudited` is the TLS of Blood. As its name says, nobody has audited it.
+- `tls.Disabled` refuses every TLS connection. It is for an app that only speaks plain text, such as to a Redis server on the same machine.
+
+An app without outgoing calls provides neither. [HTTPS of the server](server.md#https), [the proxy](http-plugins.md#proxy), [traces](http-plugins.md#traces-and-metrics) and [the command line](cli.md) bring the TLS of Blood themselves.
 
 ## The packages beside it
 
@@ -95,9 +109,9 @@ deps: [
     }
 ]
 grants: [
-    Grant { via: ["hyper_sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
-    Grant { via: ["hyper_redis", "redis"], caps: [.Clock, .Fs, .Net, .Random] }
-    Grant { via: ["hyper_cron", "time"], caps: [.Fs] }
+    Grant { source: .Blood, via: ["hyper_sqlite", "bsqlite"], caps: [.Clock, .Fs, .Random, .Stdio] }
+    Grant { source: .Blood, via: ["hyper_redis", "redis"], caps: [.Clock, .Fs, .Net, .Random] }
+    Grant { source: .Blood, via: ["hyper_cron", "time"], caps: [.Fs] }
 ]
 ```
 

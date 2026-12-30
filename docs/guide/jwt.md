@@ -15,6 +15,7 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict, hyper.jose.Error } {
     let want = hyper.jose.Expect { issuer: .Some("https://id.example"), audience: .Some("shelf") }
     provide {
         std.sys.Host
+        tls.Unaudited
         http.DnsLookup
         http.ClientFetch(http.ClientFetchConfig {})
         hyper.jose.Keys.Remote(hyper.jose.RemoteKeys { url: "https://id.example/jwks" })
@@ -27,7 +28,7 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict, hyper.jose.Error } {
 
 The page [Sign and verify tokens](jose.md) has every field of `Expect`.
 
-The keys are fetched when the first token needs them. The fields of `RemoteKeys` are:
+`tls.Unaudited` is [the TLS of Blood](install.md#a-layer-for-outgoing-calls) for that call. The keys are fetched when the first token needs them. The fields of `RemoteKeys` are:
 
 | Field | Default | Meaning |
 | --- | --- | --- |

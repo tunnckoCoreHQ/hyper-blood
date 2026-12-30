@@ -12,7 +12,7 @@ The plugin `hyper.oauth.resource` takes the access tokens that an OAuth provider
 
 ```rust
 provide {
-    http.Client.Host, BooksInMemory, Books.App,
+    tls.Unaudited, http.Client.Host, BooksInMemory, Books.App,
     hyper.oauth.IssuerKeys(hyper.oauth.Issuer { issuer: "https://id.example" }),
     hyper.oauth.resource.Tokens.Jwt("https://id.example", "https://api.example", false),
     hyper.oauth.resource.Guard(hyper.oauth.resource.Config {
@@ -22,6 +22,8 @@ provide {
     }),
 } { hyper.serve(8080)? }
 ```
+
+`tls.Unaudited` is [the TLS of Blood](install.md#a-layer-for-outgoing-calls) for the call that fetches the keys.
 
 The first two values of `Tokens.Jwt` are the issuer and the audience. A token must be an access token of RFC 9068: the type `at+jwt`, the issuer, the audience, a time to expire, `sub`, `client_id`, `iat` and `jti`.
 

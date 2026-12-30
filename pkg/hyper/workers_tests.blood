@@ -115,7 +115,7 @@ fn sv_test(port: u16, workers: u64, queue: u64) needs { App, std.sys.Clock, std.
 }
 
 test "a slow operation does not hold up the fast ones, and the state is right" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, StopLive, Signalled, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), hyper.store.Memory(100000), MillLive, Mill.App } {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited, http.LiteralLookup, StopLive, Signalled, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), hyper.store.Memory(100000), MillLive, Mill.App } {
         scope {
             let caller = fork {
                 up(PORT_FAST)
@@ -135,7 +135,7 @@ test "a slow operation does not hold up the fast ones, and the state is right" {
 test "an operation that was fast 1000 times and is then slow holds up nobody" {
     // With one worker, only one other thread can take the sockets.
     for workers in [1u64, 8] {
-        provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, StopLive, Signalled, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), hyper.store.Memory(100000), MillLive, Mill.App } {
+        provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited, http.LiteralLookup, StopLive, Signalled, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), hyper.store.Memory(100000), MillLive, Mill.App } {
             scope {
                 let caller = fork { up(PORT_TURNS); let early = during_the_surprise(); Stop.now(); early }
                 let served: bool = (try sv_test(PORT_TURNS, workers, 100)).is_ok()
@@ -155,7 +155,7 @@ test "a route earns the lead, and a slow run costs it" {
 }
 
 test "a plugin path that would run on the thread of the sockets is refused" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, StopLive, Signalled, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), hyper.store.Memory(100000), MillLive, Mill.App, Forgetful } {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited, http.LiteralLookup, StopLive, Signalled, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), hyper.store.Memory(100000), MillLive, Mill.App, Forgetful } {
         scope {
             let caller = fork {
                 up(PORT_FORGOT)
@@ -171,7 +171,7 @@ test "a plugin path that would run on the thread of the sockets is refused" {
 }
 
 test "a full server answers 503 at once" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, StopLive, Signalled, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), hyper.store.Memory(100000), MillLive, Mill.App } {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited, http.LiteralLookup, StopLive, Signalled, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), hyper.store.Memory(100000), MillLive, Mill.App } {
         scope {
             let caller = fork {
                 up(PORT_FULL)
@@ -225,7 +225,7 @@ layer Short: Source needs { Ended } {
 }
 
 test "a body that a worker cannot send is closed as well" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, StopLive, Signalled, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), http.SseHub.None, EndedLive, Short, PartsLive, Parts.App } {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited, http.LiteralLookup, StopLive, Signalled, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), http.SseHub.None, EndedLive, Short, PartsLive, Parts.App } {
         scope {
             let caller = fork {
                 up(PORT_LOST)
