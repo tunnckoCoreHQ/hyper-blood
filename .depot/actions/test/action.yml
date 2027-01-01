@@ -20,6 +20,10 @@ runs:
     - name: Check what a failed start says
       shell: bash
       run: bash .depot/run.sh bash bench/start/check.sh
+    # The search makes keys for ML-DSA, and the Node of the runner is too old for them.
+    - uses: actions/setup-node@v7
+      with:
+        node-version-file: site/.node-version
     - name: Look for keys in memory
       shell: bash
       run: bash .depot/run.sh bash bench/memory/check.sh
