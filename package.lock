@@ -20,27 +20,6 @@ Lock {
       path: "pkg/cache"
     }
     LockedDep {
-      name: "crypto"
-      url: "https://github.com/anomalyco/blood.git"
-      version: "0.1.0"
-      ref: "refs/tags/v0.0.30"
-      commit: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"
-      hash: "blake3:bb934588460e3c31e33b46d53c679eb2a00e62da28ca910b33445e5480ef4abb"
-      path: "pkg/crypto"
-    }
-    LockedDep {
-      name: "crypto.awslc"
-      url: "https://github.com/anomalyco/blood.git"
-      version: "0.1.0"
-      ref: "refs/tags/v0.0.30"
-      commit: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"
-      hash: "blake3:d978a4e376afeb410f274b9e17646cd0b848e42c57bcfe93d8fffa1bf521e2c4"
-      path: "pkg/crypto/awslc"
-      deps: ["crypto"]
-      caps: [.Random]
-      allow_ffi: true
-    }
-    LockedDep {
       name: "dataloader"
       url: "https://github.com/bl42/graphql-blood.git"
       version: "0.0.1"
@@ -126,10 +105,10 @@ Lock {
     LockedDep {
       name: "noble_blood.awslc"
       url: "https://github.com/tunnckoCoreHQ/noble-blood.git"
-      version: "0.4.2"
-      ref: "refs/tags/v0.4.2"
-      commit: "5c6792ed1270f028479cf8ab0309f3a6d1593543"
-      hash: "blake3:e0ad708bb2ccb45955af2b68ac2ad9b5f7671c2627f9aa9a80a214fa07118c09"
+      version: "0.5.1"
+      ref: "refs/tags/v0.5.1"
+      commit: "69ecb4d909bb875ded6b4f959110b2133b3b7d2c"
+      hash: "blake3:b77d0161bf2230c1ec374f2fad48dbb6f47b7ea4b8e6010e738b5825362c3027"
       path: "pkg/awslc"
       deps: ["noble_blood.core"]
       allow_ffi: true
@@ -137,40 +116,51 @@ Lock {
     LockedDep {
       name: "noble_blood.core"
       url: "https://github.com/tunnckoCoreHQ/noble-blood.git"
-      version: "0.4.2"
-      ref: "refs/tags/v0.4.2"
-      commit: "5c6792ed1270f028479cf8ab0309f3a6d1593543"
-      hash: "blake3:c7ecbe6ba1b80f2929d134e5eacfe3a1a39ff68ae9d0cabe71f29d4d0797d062"
+      version: "0.5.1"
+      ref: "refs/tags/v0.5.1"
+      commit: "69ecb4d909bb875ded6b4f959110b2133b3b7d2c"
+      hash: "blake3:bbc33b2ebdb7c171f07c8fb3b51241fa50e9091f7cdc5b1190decbcbc2ac2390"
       path: "pkg/core"
     }
     LockedDep {
       name: "noble_blood.curves"
       url: "https://github.com/tunnckoCoreHQ/noble-blood.git"
-      version: "0.4.2"
-      ref: "refs/tags/v0.4.2"
-      commit: "5c6792ed1270f028479cf8ab0309f3a6d1593543"
-      hash: "blake3:7a72dd0a1cecbc931f361e455e0babe260051ba72007aa7c747d4e97e5c211d9"
+      version: "0.5.1"
+      ref: "refs/tags/v0.5.1"
+      commit: "69ecb4d909bb875ded6b4f959110b2133b3b7d2c"
+      hash: "blake3:bba824aae98e71950a1d7f2856cb1dd2d8a7d5a746acb62ec52def49225d1ba9"
       path: "pkg/curves"
       deps: ["noble_blood.core", "noble_blood.hashes"]
     }
     LockedDep {
       name: "noble_blood.hashes"
       url: "https://github.com/tunnckoCoreHQ/noble-blood.git"
-      version: "0.4.2"
-      commit: "5c6792ed1270f028479cf8ab0309f3a6d1593543"
-      hash: "blake3:a56df3c7cea2a2ce0f38f705f35344aa00a1bc968f8052fc859396298890807a"
+      version: "0.5.1"
+      ref: "refs/tags/v0.5.1"
+      commit: "69ecb4d909bb875ded6b4f959110b2133b3b7d2c"
+      hash: "blake3:c04f4c2afe30128033af4adbfcc3bf2088526170a826b6dd8dadf0c7ca1211ff"
       path: "pkg/hashes"
       deps: ["noble_blood.core"]
     }
     LockedDep {
       name: "noble_blood.pq"
       url: "https://github.com/tunnckoCoreHQ/noble-blood.git"
-      version: "0.4.2"
-      ref: "refs/tags/v0.4.2"
-      commit: "5c6792ed1270f028479cf8ab0309f3a6d1593543"
-      hash: "blake3:0bec57736930de452e84d89465ac7b8907794b8e19b146a8a65f3a3bd1124e95"
+      version: "0.5.1"
+      ref: "refs/tags/v0.5.1"
+      commit: "69ecb4d909bb875ded6b4f959110b2133b3b7d2c"
+      hash: "blake3:2dd1095c8148ee24cd450b2727ffeb0b9d28fc0cabfdc9a3ce19e8a6fed06f10"
       path: "pkg/pq"
       deps: ["noble_blood.core", "noble_blood.hashes"]
+    }
+    LockedDep {
+      name: "noble_blood.rsa"
+      url: "https://github.com/tunnckoCoreHQ/noble-blood.git"
+      version: "0.5.1"
+      ref: "refs/tags/v0.5.1"
+      commit: "69ecb4d909bb875ded6b4f959110b2133b3b7d2c"
+      hash: "blake3:f412f942d0f2cb79bd16eb594f4d4d3c7b0e8086a1955a56467744aeec23b218"
+      path: "pkg/rsa"
+      deps: ["noble_blood.core"]
     }
     LockedDep {
       name: "otel"

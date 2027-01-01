@@ -4,15 +4,15 @@
 #   find                                             writes the outputs `version` and `noble`, which are empty when the
 #                                                    repo has both. Waits for noble-blood when the Blood is new
 #   pack                                             the only part for the job `verify`: writes the outputs
-#                                                    `lock`, `rsa` and `rewrite`, which `open` takes
-#   open      VERSION, NOBLE, LOCK, RSA, REWRITE     makes the move and lands it
+#                                                    `lock` and `rewrite`, which `open` takes
+#   open      VERSION, NOBLE, LOCK, REWRITE     makes the move and lands it
 #   approve   PR, COMMIT, APPROVER_TOKEN             approves it
 #   report    VERSION, NOBLE, VERIFY, LAND, FAILURE
 #                                                    opens, updates, or closes the issue about a move that failed
 set -euo pipefail
 
 # What every move changes. `blood rewrite` can change more, and `take_rewrite` judges that.
-files=(README.md docs/guide/install.md package.lock pkg/hyper/unaudited/taken.blood pkg/hyper_noble/package.blood workspace.blood)
+files=(README.md docs/guide/install.md package.lock pkg/hyper/package.blood pkg/hyper_awslc/package.blood workspace.blood)
 body=$RUNNER_TEMP/body.md
 rewritten=$RUNNER_TEMP/rewritten.txt
 # The diff of a rewrite, in bytes, without the lines around a change.
@@ -22,7 +22,7 @@ find_move() {
   local version noble blood pinned
   version=$(bash tools/move-blood.sh next)
   blood=$(sed -n 's/^ *toolchain: "\(.*\)".*/\1/p' workspace.blood)
-  pinned=$(sed -n 's/.*noble-blood\.git", [a-z]*: "\([^"]*\)".*/\1/p' pkg/hyper_noble/package.blood | head -n 1)
+  pinned=$(sed -n 's/.*noble-blood\.git", [a-z]*: "\([^"]*\)".*/\1/p' pkg/hyper/package.blood | head -n 1)
   noble=$(bash tools/move-blood.sh noble "${version:-$blood}")
 
   # noble-blood looks for a new Blood at the same minute, and needs about 10 minutes for its move.
@@ -49,7 +49,6 @@ pack() {
   git add --all --intent-to-add
   {
     echo "lock=$(gzip -c package.lock | base64 -w 0)"
-    echo "rsa=$(gzip -c pkg/hyper/unaudited/taken.blood | base64 -w 0)"
     echo "rewrite=$(git diff --binary HEAD -- . "${files[@]/#/:!}" | gzip -c | base64 -w 0)"
   } >> "$GITHUB_OUTPUT"
 }
@@ -94,7 +93,6 @@ open() {
   take_rewrite
   bash tools/move-blood.sh pin "$VERSION" "$NOBLE"
   base64 -d <<< "$LOCK" | gunzip > package.lock
-  base64 -d <<< "$RSA" | gunzip > pkg/hyper/unaudited/taken.blood
 
   mapfile -t -O "${#files[@]}" files < "$rewritten"
   changed="\`blood rewrite\` changed no code."
@@ -103,7 +101,7 @@ open() {
   cat > "$body" << BODY
 $intro. The workflow \`blood\` made this move, after every check of \`ci\` passed on it.
 
-It changes the pins of Blood and of noble-blood, the lock of the packages, the RSA code that is copied from Blood, and the version in the docs. noble-blood: ${NOBLE:-no change}. $changed It releases nothing.
+It changes the pins of Blood and of noble-blood, the lock of the packages, and the version in the docs. noble-blood: ${NOBLE:-no change}. $changed It releases nothing.
 
 Do not push to this branch, because the next run writes it again.
 BODY

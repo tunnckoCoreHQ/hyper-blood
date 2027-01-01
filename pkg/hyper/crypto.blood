@@ -1,0 +1,15 @@
+/// What `main` chooses for everything that signs, hashes a password or speaks TLS.
+// @lat: [[0008-noble-blood-has-the-cryptography]]
+namespace hyper
+
+/// What a function with keys, tokens or passwords asks for. It is `noble_blood.core.Crypto`, under a name that an app can write without a `Dep` for it:
+///
+///     fn issue(signer: hyper.jose.Signer, claims: str) -> str needs { hyper.Crypto } fails { hyper.jose.Error } { .. }
+pub layer Crypto = { noble_blood.core.Crypto }
+
+/// The cryptography and the TLS in Blood, without C code and without a download. **Nobody has audited them.** They are for tests, and for a target without an archive of AWS-LC, such as musl.
+///
+///     test "a caller signs in" { provide { hyper.Unaudited, hyper.store.Memory(1 << 20), Site.App } { .. } }
+///
+/// It has no RSA, so it refuses `RS*` and `PS*`. A program takes `hyper_awslc.Live` in its place.
+pub layer Unaudited = { noble_blood.core.PureBlood, tls.Unaudited }

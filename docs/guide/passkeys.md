@@ -47,7 +47,7 @@ The first sign-in of a new person is yours: a link in an email, a password, or [
 | `name` | the host | What the browser calls the site |
 | `rp_id` | the host | The domain that the passkeys belong to. `shelf.example` shares them between `a.shelf.example` and `b.shelf.example` |
 | `more_origins` | `[]` | Other origins under `rp_id` |
-| `algs` | `EdDSA`, `ES256`, `RS256` | The algorithms of new passkeys, the best first |
+| `algs` | `EdDSA`, `ES256`, `RS256` | The algorithms of new passkeys, the best first. The default leaves `RS256` out [without AWS-LC](cryptography.md#without-rsa) |
 | `prefix` | `/passkey` | Where the script and the routes are |
 
 **Choose `rp_id` once.** A passkey works only for the domain that it was made for. With another `rp_id`, or another `origin` without one, every passkey is useless.
@@ -101,13 +101,13 @@ The session says how the person signed in. `hyper.session.signed_in(c)` has `amr
 
 ## Post-quantum passkeys
 
-With [`hyper_noble.Live`](cryptography.md#post-quantum-tokens) in `main`, an app can offer `ML-DSA` first. A device that does not have it takes one of the others:
+An app can offer [`ML-DSA`](cryptography.md#post-quantum-tokens) first. A device that does not have it takes one of the others:
 
 ```rust
 hyper.passkey.Config { origin: "https://shelf.example", algs: [.ML_DSA_65, .EdDSA, .ES256, .RS256] }
 ```
 
-Few devices have it yet. Without `hyper_noble.Live`, the app does not start with this list. Do not take `hyper_noble` away again while somebody has such a passkey, because they could not sign in any more.
+Few devices have it yet. Once somebody has such a passkey, it signs them in also when you take the algorithm out of the list.
 
 ## In a test
 

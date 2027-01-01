@@ -52,7 +52,7 @@ let keys = hyper.jose.KeySet.new()
 keys.add(hyper.jose.Key.secret(.HS256, secret)?)
 ```
 
-Provide `hyper.jose.Keys.Fixed(keys)` in place of the client and `Keys.Remote`. The secret needs 32 bytes or more for `HS256`.
+Provide `hyper.jose.Keys.Fixed(keys)` in place of the client and `Keys.Remote`. `main` then lists `hyper.jose.Error` in `fails`, because a key that [the cryptography](cryptography.md#without-rsa) does not have stops the start. The secret needs 32 bytes or more for `HS256`.
 
 ## Which routes need a token
 

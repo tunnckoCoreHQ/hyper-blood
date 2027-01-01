@@ -79,7 +79,7 @@ jobs:
           **A web framework for Blood.** Write your API once. Get the rest.
 
           > [!WARNING]
-          > **Do not use this in production.** Blood is a pre-alpha language. HMAC, Ed25519 and TLS can run on AWS-LC, but RSA and ECDSA tokens, and the code of Blood around that library, are unaudited.
+          > **Do not use this in production.** Blood is a pre-alpha language. The cryptography and TLS can run on AWS-LC, but the code of Blood around that library, and noble-blood, are unaudited.
 
           NOTES
           gh release create "v$VERSION" --target "$GITHUB_SHA" --title "hyper-blood v$VERSION" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes --latest

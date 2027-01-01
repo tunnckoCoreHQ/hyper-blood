@@ -25,7 +25,7 @@ pub struct Authenticator {
 }
 
 /// A device with a new key. For `RS256`, give the private JWK to [[Authenticator.with_key]].
-pub fn Authenticator.new(alg: hyper.jose.Alg = .ES256) -> Authenticator needs { crypto.Crypto, std.sys.Random } fails { hyper.jose.Error, std.os.Errno } {
+pub fn Authenticator.new(alg: hyper.jose.Alg = .ES256) -> Authenticator needs { hyper.Crypto, std.sys.Random } fails { hyper.jose.Error, std.os.Errno } {
     Authenticator.with_key(hyper.jose.generate_jwk(alg)?)?
 }
 
@@ -55,18 +55,18 @@ pub fn Authenticator.create(mut a: Authenticator, options: str, origin: str) -> 
 }
 
 /// What `navigator.credentials.get` gives for these options, as JSON.
-pub fn Authenticator.get(mut a: Authenticator, options: str, origin: str) -> str needs { crypto.Crypto } fails { hyper.jose.Error } {
+pub fn Authenticator.get(mut a: Authenticator, options: str, origin: str) -> str needs { hyper.Crypto } fails { hyper.jose.Error } {
     let all = hyper.jose.members(options, 64)?
     let client = a.client("webauthn.get", au_text(all, "challenge"), origin)
     if a.counts { a.count += 1 }
     let data = a.head(au_text(all, "rpId"), 0)
     let signed = data.clone()
-    au_push(mut signed, std.crypto.sha256(client))
+    au_push(mut signed, noble_blood.core.hash<noble_blood.hashes.Sha256>(client).view_of())
 
     let s = hyper.jose.Signer.from_jwk(a.jwk, .None)?
     defer hyper.jose.Signer.wipe(move s)
     let sig = s.sign_bytes(signed.view_of())?
-    if s.alg() is .ES256 { sig = hyper.unaudited.ecdsa_der(sig[0..32], sig[32..64]) }
+    if s.alg() is .ES256 { sig = au_der(sig.view_of()) }
     "{\"id\":\"${hyper.jose.b64(a.id.view_of())}\",\"response\":{\"clientDataJSON\":\"${hyper.jose.b64(client)}\",\"authenticatorData\":\"${hyper.jose.b64(data.view_of())}\",\"signature\":\"${hyper.jose.b64(sig.view_of())}\",\"userHandle\":\"${a.handle}\"}}"
 }
 
@@ -83,7 +83,7 @@ pub fn Authenticator.add(mut a: Authenticator, mut v: Visitor, origin: str, pref
 }
 
 /// Signs `v` in with the passkey. It gives the last reply of the app.
-pub fn Authenticator.sign_in(mut a: Authenticator, mut v: Visitor, origin: str, prefix: str = "/passkey") -> Reply needs { crypto.Crypto, hyper.App } fails { hyper.jose.Error } {
+pub fn Authenticator.sign_in(mut a: Authenticator, mut v: Visitor, origin: str, prefix: str = "/passkey") -> Reply needs { hyper.Crypto, hyper.App } fails { hyper.jose.Error } {
     let asked = au_ask(mut v, "$prefix/sign-in/start", origin, "{}")
     if asked.status() != 200 { return asked }
     au_ask(mut v, "$prefix/sign-in", origin, a.get(asked.text(), origin)?)
@@ -108,6 +108,22 @@ priv fn au_member(all: Vec<hyper.jose.Member>, name: str) -> Option<view hyper.j
 }
 priv fn au_text(all: Vec<hyper.jose.Member>, name: str) -> str { match au_member(all, name) { .Some(m) => m.text() ?? "", .None => "" } }
 priv fn au_object(all: Vec<hyper.jose.Member>, name: str) -> Vec<hyper.jose.Member> fails { hyper.jose.Error } { match au_member(all, name) { .Some(m) => hyper.jose.members(m.raw, 64)?, .None => fail .Malformed } }
+
+/// An ECDSA signature as WebAuthn writes it: both numbers of 32 bytes as DER.
+priv fn au_der(raw: [u8]) -> Vec<u8> {
+    let body: Vec<u8> = []
+    for from in [0u64, 32] {
+        let at = from
+        while at + 1 < from + 32 && raw[at] == 0 { at += 1 }
+        let sign: u64 = if raw[at] >= 0x80 { 1 } else { 0 }
+        au_push(mut body, [0x02, (from + 32 - at + sign).to_u8()])
+        if sign == 1 { body.push(0) }
+        au_push(mut body, raw[at..from + 32])
+    }
+    let out: Vec<u8> = [0x30, body.len().to_u8()]
+    au_push(mut out, body.view_of())
+    out
+}
 
 /// One item of CBOR: its type, its length and its bytes.
 priv fn au_item(mut out: Vec<u8>, major: u8, value: [u8]) {

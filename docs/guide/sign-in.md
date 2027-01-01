@@ -70,5 +70,6 @@ let same = hyper.password.matches(password, stored)
 
 - The hash is text in the usual form, `$argon2id$v=19$m=19456,t=2,p=1$...`, which other languages read too.
 - For a name that does not exist, call `matches(password, "")`. It is `false` after the same time, so nobody learns which names exist.
+- `hash` fails with `hyper.password.NoMemory` when the computer has no memory for it, and with `std.os.Errno` without random numbers.
 - One call takes about 20 milliseconds and 19 MiB of memory. Call it on [a worker](server.md#slow-operations), and limit the tries, because each one costs that much.
 - `User.of` of the section above does not need it. Its password comes from your configuration when the app starts, and its hash is never stored.

@@ -19,9 +19,9 @@ pub struct Config {
     pub rp_id: str = "",
     /// Other origins under `rp_id` with the same passkeys.
     pub more_origins: Vec<str> = [],
-    /// The algorithms of new passkeys, the best first. `.ML_DSA_44` and its sisters need `hyper_noble.Live`. When one goes, its passkeys still
-    /// work for as long as `main` has the algorithm.
-    pub algs: Vec<hyper.jose.Alg> = [.EdDSA, .ES256, .RS256],
+    /// The algorithms of new passkeys, the best first. Empty means `EdDSA`, `ES256` and `RS256`, the last one only when `main` provides RSA. When
+    /// one goes, its passkeys still work.
+    pub algs: Vec<hyper.jose.Alg> = [],
     /// Where the routes are.
     pub prefix: str = "/passkey",
 }
@@ -188,7 +188,7 @@ priv fn start_add(config: Config, site: Site, subject: str) -> http.Response nee
         rp: Rp { id: site.rp_id.clone(), name: if config.name.is_empty() { site.rp_id.clone() } else { config.name.clone() } },
         user: User { id: handle_of(site, subject), name: person.name.clone(), display: person.name.clone() },
         challenge: challenge(ADD, subject)?,
-        params: [Param { alg: cose_number(a) ?? 0 } for a in config.algs],
+        params: [Param { alg: cose_number(a) ?? 0 } for a in site.algs],
         known,
     })
 }
@@ -197,7 +197,7 @@ priv fn finish_add(config: Config, site: Site, subject: str, c: hyper.Ctx) needs
     let .Some(NewAnswer { response }) = read<NewAnswer>(c) else { fail Error.NotAdded }
     let (secret, made) = try {
         let secret = challenge_of(site, bytes_of(response.client)?.view_of(), "webauthn.create")?
-        (secret, made_of(site, bytes_of(response.attestation)?.view_of(), config.algs)?)
+        (secret, made_of(site, bytes_of(response.attestation)?.view_of(), site.algs)?)
     } catch { Bad { .. } => fail Error.NotAdded }
     use_up(ADD, secret, subject)?
     if !made.flags.verified { fail Error.NotAdded }
@@ -229,7 +229,7 @@ priv fn keep_count(found: Passkey, f: Flags) needs { Passkeys } fails { Error, h
     fail hyper.store.Unavailable { why: "the passkey ${p.id} changes all the time" }
 }
 
-priv fn finish_sign_in(site: Site, mut c: hyper.Ctx) needs { crypto.Crypto, Passkeys, hyper.store.Store } fails { Error, hyper.store.Unavailable } {
+priv fn finish_sign_in(site: Site, mut c: hyper.Ctx) needs { hyper.Crypto, Passkeys, hyper.store.Store } fails { Error, hyper.store.Unavailable } {
     let .Some(Answer { id, response }) = read<Answer>(c) else { fail Error.Refused }
     let (client, data, signature, flags, secret) = try {
         let (client, data) = (bytes_of(response.client)?, bytes_of(response.data)?)
@@ -273,7 +273,7 @@ priv fn own_paths(config: Config) -> hyper.OwnPaths {
     ])
 }
 
-priv fn answered(config: Config, site: Site, mut c: hyper.Ctx, at: u32) -> http.Response needs { crypto.Crypto, Passkeys, hyper.store.Store, std.sys.Clock, std.sys.Random } fails { Error, hyper.store.Unavailable } {
+priv fn answered(config: Config, site: Site, mut c: hyper.Ctx, at: u32) -> http.Response needs { hyper.Crypto, Passkeys, hyper.store.Store, std.sys.Clock, std.sys.Random } fails { Error, hyper.store.Unavailable } {
     if at == SCRIPT_AT { return http.Response.text(200, SCRIPT.clone()).with_content_type("text/javascript; charset=utf-8").with_header("Cache-Control", "no-cache") }
     // A browser sends it with every `POST`. It stands in for the CSRF token, and holds also for a visitor without a session.
     if !site.origins.contains(c.header("Origin") ?? "") { fail Error.WrongOrigin }
@@ -303,9 +303,10 @@ priv fn host_of(origin: str) -> str needs { std.sys.Stdio } fails { hyper.BadCon
     u.host.clone()
 }
 
-priv fn site_of(config: Config) -> Site needs { std.sys.Stdio } fails { hyper.BadConfig } {
+priv fn site_of(config: Config) -> Site needs { hyper.Crypto, std.sys.Stdio } fails { hyper.BadConfig } {
     let host = host_of(config.origin)?
-    let site = Site { rp_id: if config.rp_id.is_empty() { host } else { config.rp_id.clone() }, origins: [config.origin.clone()] }
+    let site = Site { rp_id: if config.rp_id.is_empty() { host } else { config.rp_id.clone() }, origins: [config.origin.clone()], algs: config.algs.clone() }
+    if site.algs.is_empty() { site.algs = [a for a in [hyper.jose.Alg.EdDSA, .ES256, .RS256] if a.is_there()] }
     for o in config.more_origins { site.origins.push(o.clone()) }
     for o in site.origins {
         let h = host_of(o)?
@@ -316,10 +317,10 @@ priv fn site_of(config: Config) -> Site needs { std.sys.Stdio } fails { hyper.Ba
 }
 
 /// A browser makes a passkey for any algorithm that it is asked for, and the person could never sign in with it.
-priv fn can_check(config: Config) -> bool needs { crypto.Crypto, std.sys.Random, std.sys.Stdio } fails { hyper.BadConfig } {
-    if config.algs.is_empty() { fail refuse("`algs` is empty") }
+priv fn can_check(config: Config) -> bool needs { hyper.Crypto, std.sys.Random, std.sys.Stdio } fails { hyper.BadConfig } {
     for alg in config.algs {
         if cose_number(alg) is .None { fail refuse("`algs` has ${alg.name()}, which passkeys do not have") }
+        if !alg.is_there() { fail refuse("`algs` has ${alg.name()}, and the cryptography that main provides does not") }
         // No RSA keys are made here.
         if alg is .RS256 { continue }
         let made = try { hyper.jose.generate_jwk(alg)? } catch {
@@ -336,7 +337,7 @@ priv fn can_check(config: Config) -> bool needs { crypto.Crypto, std.sys.Random,
 /// - `GET /passkey/script.js` is the script.
 /// - `POST /passkey/sign-in/start` and `POST /passkey/sign-in` start a session.
 /// - `POST /passkey/add/start` and `POST /passkey/add` give the person of the session a passkey.
-pub layer Login(move config: Config): hyper.App needs { crypto.Crypto, hyper.App, Passkeys, hyper.store.Store, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { hyper.BadConfig } {
+pub layer Login(move config: Config): hyper.App needs { hyper.Crypto, hyper.App, Passkeys, hyper.store.Store, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { hyper.BadConfig } {
     let site: Site = site_of(config)?
     let ready: bool = can_check(config)?
     let own: hyper.OwnPaths = own_paths(config)

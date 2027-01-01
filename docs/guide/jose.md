@@ -8,7 +8,7 @@ The namespace `hyper.jose` signs and verifies compact JWS tokens and checks the 
 
 > **Warning.** Do not protect real accounts with this. Nobody has audited this package, nor the code of Blood under it. The page [Cryptography](cryptography.md#what-runs-where) says what AWS-LC runs and what it does not.
 
-The functions that sign, verify or load a private key need `crypto.Crypto`, so `main` provides [a layer for it](cryptography.md), such as `hyper_awslc.Live`.
+The functions that sign, verify or load a private key need `hyper.Crypto`, so `main` provides [a layer for it](cryptography.md), such as `hyper_awslc.Live`.
 
 ## Sign
 
@@ -27,12 +27,12 @@ defer hyper.jose.Signer.wipe(move signer)
 let token = hyper.jose.sign(signer, r#"{"iss":"https://id.example","aud":"api","sub":"ada","exp":1900000000}"#, "at+jwt")?
 ```
 
-A `Signer` is linear. A program that does not wipe it does not compile. Keep one signer for as long as the program signs, because an RSA key is slow to load: about 1 ms with AWS-LC, and 55 ms with `hyper.Unaudited`.
+A `Signer` is linear. A program that does not wipe it does not compile. Keep one signer for as long as the program signs, because an RSA key is slow to load: some 70 ms, because its primes are checked.
 
 Two threads cannot use one signer at the same time. A server runs operations on [several threads](server.md#slow-operations), so a layer holds its keys in a mutex. `hyper.jose.Signers` loads them, signs with them and wipes them:
 
 ```rust
-layer Tokens.Live(jwks: Vec<str>): Tokens needs { crypto.Crypto, std.sys.Stdio } fails { hyper.jose.Error } {
+layer Tokens.Live(jwks: Vec<str>): Tokens needs { hyper.Crypto, std.sys.Stdio } fails { hyper.jose.Error } {
     let keys: std.sync.Shared<std.sync.Mutex<hyper.jose.Signers>> = hyper.jose.Signers.load(jwks)?
     defer hyper.jose.Signers.wipe(move keys)
     fn issue(claims: str) -> str fails { hyper.jose.Error } { hyper.jose.Signers.sign(keys, claims, "at+jwt")? }
@@ -92,29 +92,26 @@ To publish your keys, add `signer.verifier()` to a set and answer with `set.to_j
 
 ## Algorithms
 
-These sign and verify, and all of them run on [the cryptography that `main` provides](cryptography.md):
+These sign and verify, and all of them run on [the cryptography that `main` provides](cryptography.md). Only `hyper.Unaudited` misses some, [the ones with RSA](cryptography.md#without-rsa):
 
 - `HS256`, `HS384`, `HS512`
 - `RS256`, `RS384`, `RS512`
 - `PS256`, `PS384`, `PS512`
 - `ES256`, `ES384`
 - `EdDSA` with Ed25519
-
-These need [`hyper_noble.Live`](cryptography.md#post-quantum-tokens) in `main`. Without it, a key with one of them is refused, and the reason names the algorithm:
-
 - `ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`, which are made to hold against a quantum computer. In Blood they are `.ML_DSA_44`, `.ML_DSA_65` and `.ML_DSA_87`
 - `ES256K` with the curve secp256k1
 
-Only a key chooses one of them, and who reads the token has to know the algorithm. Their keys come from `generate_jwk`, a JWK, a key set or PEM, like the others. A JWK for `ML-DSA` has the type `AKP`, the public key in `pub`, and the seed of 32 bytes in `priv`.
+Only a key chooses `ML-DSA` or `ES256K`, and who reads the token has to know the algorithm. A JWK for `ML-DSA` has the type `AKP`, the public key in `pub`, and the seed of 32 bytes in `priv`.
 
-With AWS-LC, `PS*` and `ES*` take a random number, and so does `ML-DSA`, so the same JSON gives another token each time.
+With AWS-LC, `PS*`, `ES256` and `ES384` take a random number, so the same JSON gives another token each time. The others give the same token. [This table](cryptography.md#what-it-costs) says how long each takes.
 
 Every other name, such as `none` or `ES512`, is refused with `UnsupportedAlg`.
 
 ## Limits
 
-- There is no `ES512`, because Blood's service for cryptography has no P-521.
-- RSA keys have 2048 to 4096 bits, and an odd exponent from 65537 up to 33 bits. A private key also needs two primes of about the same size that are not close together. RSA keys are not generated here. This command makes one with [`jose`](https://github.com/panva/jose) for JavaScript, in a folder with that package:
+- There is no `ES512`, because noble-blood has no P-521.
+- RSA keys have 2048 to 8192 bits, and an odd exponent from 65537 up to 33 bits. A private key also needs two primes of about the same size that are not close together. RSA keys are not generated here. This command makes one with [`jose`](https://github.com/panva/jose) for JavaScript, in a folder with that package:
 
   ```sh
   bun -e 'import * as j from "jose"; const k = await j.generateKeyPair("RS256", { extractable: true }); console.log(JSON.stringify({ ...await j.exportJWK(k.privateKey), alg: "RS256", kid: "1" }))'
@@ -122,5 +119,5 @@ Every other name, such as `none` or `ES512`, is refused with `UnsupportedAlg`.
 
 - A private key loads from a JWK and not from PEM.
 - A token has at most 16 KiB. One with `ML-DSA` has 3 to 7 KB, so check what your proxy takes in a header.
-- A [DPoP proof](oauth-api.md) has `ES256`, `EdDSA`, `ES384` or `PS256`, also with `hyper_noble.Live`.
+- A [DPoP proof](oauth-api.md) has `ES256`, `EdDSA`, `ES384` or `PS256`.
 - Encrypted tokens (JWE) and the JSON form of JWS are not supported.

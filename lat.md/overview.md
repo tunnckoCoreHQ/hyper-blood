@@ -9,7 +9,7 @@ The folder `site` builds the landing page and the docs from `docs`. The other pa
 | Part | What it is |
 | --- | --- |
 | `pkg/hyper` | The library. The core at the top level, and one folder for each plugin and output. |
-| `pkg/hyper_awslc`, `pkg/hyper_noble`, `pkg/hyper_peers`, `pkg/hyper_sqlite`, `pkg/hyper_redis`, `pkg/hyper_cron`, `pkg/hyper_otel` | What needs more rights than the library, each in a package of its own. |
+| `pkg/hyper_awslc`, `pkg/hyper_peers`, `pkg/hyper_sqlite`, `pkg/hyper_redis`, `pkg/hyper_cron`, `pkg/hyper_otel` | What needs more rights than the library, each in a package of its own. |
 | `examples` | Small apps that run, with their tests. |
 | `bench` | The benchmark against Hyper. Its numbers are in [[docs/guide/benchmarks.md]]. |
 | `docs` | The documents for users and their agents. |
@@ -21,7 +21,7 @@ Blood checks a whole package, so an app approves the rights of code that it neve
 
 - The configuration and the command line need `.Env` and `.Stdio`. They stay, because most apps have both. The entry of the command line names each service and not `std.sys.Host`, which would add `.Tty`.
 - A fetched package may use only its own name as namespace, so the names are `hyper_sqlite` and not `hyper.sqlite`.
-- Each of these packages but `hyper_awslc` and `hyper_noble` passes the rights of `hyper` on to it. Blood wants them in both manifests and in the `Dep` of the app, so that list is long also for `hyper_peers`.
+- Each of these packages but `hyper_awslc` passes the rights of `hyper` on to it. Blood wants them in both manifests and in the `Dep` of the app, so that list is long also for `hyper_peers`.
 - The tests of the store layers are in `pkg/hyper`, because all layers pass the same ones. A `test_deps` may point back, and Blood does not fetch it for an app.
 
 ## The core
@@ -134,11 +134,10 @@ Each of these looked like a way to a faster library, and the numbers said no. Th
 
 ### Who brings the cryptography
 
-The app does, with one name for `crypto.Crypto` and `tls.Tls`. The decision is in [[0006-main-names-the-cryptography]].
+The app does, with one name for `noble_blood.core.Crypto` and `tls.Tls`. The decisions are in [[0006-main-names-the-cryptography]] and [[0008-noble-blood-has-the-cryptography]].
 
 - A TLS layer takes back only the handles that it gave out. So nothing in the library provides one, and least of all for one connection.
-- A session makes its CSRF token when it is loaded, and a page only reads it. Else each layer that shows a form would need `crypto.Crypto`, and its package a line for it.
-- A layer can fail at any operation. A tag that cannot be made refuses the request and never compares with an empty text.
+- A session makes its CSRF token when it is loaded, and a page only reads it. Else each layer that shows a form would need `hyper.Crypto`.
 
 ## GraphQL is not an output
 
@@ -155,4 +154,4 @@ Blood is pre-alpha, and some of its limits shape this library.
 
 - A runtime trap ends the process, and no plugin can catch it. So input goes through checked operations, and [[0003-a-child-serves|a supervisor]] starts the server again.
 - A closure cannot be stored, so a plugin is a layer and not a function in a list.
-- The cryptography is unaudited, also the code around AWS-LC, and the README says so. [[0006-main-names-the-cryptography]] says what runs where.
+- The cryptography is unaudited, also the code around AWS-LC, and the README says so. [[0008-noble-blood-has-the-cryptography]] says what comes from where.

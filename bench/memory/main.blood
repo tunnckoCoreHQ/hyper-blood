@@ -14,13 +14,13 @@ extern service Memory {
 priv const JWK_LEN: u64 = 8192
 
 /// The caller of `from_jwk` owns the text of the JWK, so it wipes that.
-priv fn load(jwk: [u8]) -> hyper.jose.Signer needs { crypto.Crypto } fails { hyper.jose.Error } {
+priv fn load(jwk: [u8]) -> hyper.jose.Signer needs { hyper.Crypto } fails { hyper.jose.Error } {
     let text = std.bytes.to_str(jwk) catch { _ => fail .Malformed }
     defer std.text.zeroize(mut text)
     hyper.jose.Signer.from_jwk(text)?
 }
 
-priv fn use_key(mut jwk: Vec<u8>) needs { crypto.Crypto, Memory } fails { hyper.jose.Error } {
+priv fn use_key(mut jwk: Vec<u8>) needs { hyper.Crypto, Memory } fails { hyper.jose.Error } {
     Memory.read(mut jwk.view_of_mut())
     let signer = load(jwk.view_of())?
     defer hyper.jose.Signer.wipe(move signer)
@@ -37,7 +37,7 @@ priv fn use_key(mut jwk: Vec<u8>) needs { crypto.Crypto, Memory } fails { hyper.
     Memory.stop("verify", token)
 }
 
-priv fn steps() -> u8 needs { Memory, crypto.Crypto } {
+priv fn steps() -> u8 needs { Memory, hyper.Crypto } {
     let jwk: Vec<u8> = Vec.filled(JWK_LEN, 0u8)
     let used = try use_key(mut jwk)
     if used.is_err() { return 1 }
@@ -50,11 +50,10 @@ priv fn steps() -> u8 needs { Memory, crypto.Crypto } {
     0
 }
 
-/// The first argument names the layer: `awslc`, `unaudited` or `noble`.
+/// The first argument names the layer: `awslc` or `unaudited`.
 pub fn main() -> u8 {
     match provide { std.sys.Host } { std.sys.Env.arg(0) ?? "" } {
         "awslc" => provide { Memory, hyper_awslc.Live } { steps() },
-        "noble" => provide { Memory, hyper_noble.Live, std.sys.Random.Live } { steps() },
         "unaudited" => provide { Memory, hyper.Unaudited } { steps() },
         _ => 1,
     }

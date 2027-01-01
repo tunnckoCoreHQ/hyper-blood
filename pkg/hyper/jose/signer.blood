@@ -5,8 +5,13 @@ namespace hyper.jose
 /// A key that signs with one algorithm. Keep it for as long as the program signs, because an RSA key is slow to load.
 pub linear struct Signer {
     priv public: Key,
-    /// The shared secret of `HS*`, the seed of `EdDSA`, the seed of `ML-DSA-*`, the scalar of `ES*`, or the PKCS#8 of an RSA key.
-    priv secret: std.crypto.Secret<Vec<u8>>,
+    priv secret: Secret,
+}
+
+priv linear enum Secret {
+    /// The shared secret of `HS*`, the seed of `EdDSA` and `ML-DSA-*`, or the scalar of `ES*`.
+    Bytes(std.crypto.Secret<Vec<u8>>),
+    Rsa(noble_blood.rsa.SecretKey),
 }
 
 impl std.Show for Signer {
@@ -22,24 +27,26 @@ pub fn Signer.verifier(s: Signer) -> Key { s.public.clone() }
 pub fn Signer.wipe(move s: Signer) {
     let Signer { public, secret } = move s
     public.wipe()
-    std.crypto.Secret.wipe(move secret)
+    match move secret { .Bytes(bytes) => bytes.wipe(), .Rsa(key) => key.wipe() }
 }
 
 /// Signs with a shared secret: `HS256`, `HS384` or `HS512`.
 pub fn Signer.secret(alg: Alg, secret: [u8], kid: str = "") -> Signer fails { Error } {
     let public = Key.secret(alg, secret, kid)?
     let bytes = std.slice.to_vec(secret)
-    Signer { public, secret: std.crypto.Secret.from_mut(mut bytes) }
+    Signer { public, secret: .Bytes(std.crypto.Secret.from_mut(mut bytes)) }
 }
 
 /// The private JWK of a key. An RSA key also needs its CRT members `p`, `q`, `dp`, `dq` and `qi`.
-pub fn Signer.from_jwk(json: str, alg: Option<Alg> = .None) -> Signer needs { crypto.Crypto } fails { Error } {
+pub fn Signer.from_jwk(json: str, alg: Option<Alg> = .None) -> Signer needs { hyper.Crypto } fails { Error } {
     let p = read_jwk(json, "sign")?
     defer wipe_members(mut p.ms)
     let chosen = jwk_alg(p, alg)?
     let public = jwk_public(p, chosen)?
-    let secret = match p.kty { .Oct => jwk_bytes(p, "k")?, .Rsa => rsa_pkcs8(p, public)?, .Akp => jwk_bytes(p, "priv")?, _ => jwk_bytes(p, "d")? }
-    let s = Signer { public, secret: std.crypto.Secret.from_mut(mut secret) }
+    if p.kty is .Rsa { return Signer { public, secret: .Rsa(rsa_secret(p, chosen)?) } }
+
+    let secret = jwk_bytes(p, match p.kty { .Oct => "k", .Akp => "priv", _ => "d" })?
+    let s = Signer { public, secret: .Bytes(std.crypto.Secret.from_mut(mut secret)) }
     let bad = s.misfit()
     if bad is .Some(why) {
         s.wipe()
@@ -49,158 +56,101 @@ pub fn Signer.from_jwk(json: str, alg: Option<Alg> = .None) -> Signer needs { cr
 }
 
 /// Why the two halves of a private key don't belong together. It signs once and verifies that, so such a key never signs a token.
-priv fn Signer.misfit(s: Signer) -> Option<Error> needs { crypto.Crypto } {
-    let (alg, secret) = (s.alg(), s.secret.expose_bytes())
-    let length: u64 = match alg.kty() { .Oct | .Rsa => secret.len(), .P384 => 48, _ => 32 }
-    if secret.len() != length { return .Some(bad_key("the private key has the wrong length")) }
-    let (range, pair) = if alg.kty() is .Rsa { ("the parts of the RSA key do not fit together", "the parts of the RSA key do not fit together") } else { ("the private key is out of range", "the public and the private part are of different keys") }
-    let good: Result<bool, crypto.Error> = try {
-        // The layer checks every part here, and `RS*` signs with some of them only.
-        if alg.kty() is .Rsa { let _ = crypto.Crypto.rsa_public_key(secret)? }
-        s.public.check("hyper.jose", s.make("hyper.jose")?.view_of())?
-    }
-    match good {
-        .Ok(true) => .None,
-        .Ok(false) => .Some(bad_key(pair)),
-        .Err(.Unsupported) => .Some(no_layer(alg)),
-        .Err(_) => .Some(bad_key(range)),
+priv fn Signer.misfit(s: Signer) -> Option<Error> needs { hyper.Crypto } {
+    let signed = try s.sign_bytes("hyper.jose")
+    match signed {
+        .Ok(sig) => if s.public.verify_bytes("hyper.jose", sig.view_of()) { .None } else { .Some(bad_key("the public and the private part are of different keys")) },
+        .Err(_) => .Some(bad_key("the private key has the wrong length, or is out of range")),
     }
 }
 
-/// The PKCS#8 of a private RSA key (RFC 5208 §5 and RFC 8017 §A.1.2), which the service reads.
-priv fn rsa_pkcs8(p: Parsed, public: Key) -> Vec<u8> fails { Error } {
-    let parts: Vec<Vec<u8>> = [public.a.clone(), public.b.clone()]
-    let made = try write_pkcs8(p, mut parts)
-    for x in mut parts { std.crypto.Wipe.wipe_in_place(mut x) }
-    made?
-}
-
-/// `parts` has the public numbers, and gets the private ones.
-priv fn write_pkcs8(p: Parsed, mut parts: Vec<Vec<u8>>) -> Vec<u8> fails { Error } {
-    for name in ["d", "p", "q", "dp", "dq", "qi"] { parts.push(jwk_bytes(p, name)?) }
-    if !are_good_primes(parts[0].len(), parts[3].view_of(), parts[4].view_of()) { fail bad_key("the primes of the RSA key have the wrong size, or are too close together") }
-
-    let numbers: u64 = 3
-    for x in parts { numbers += der_size(uint_len(x.view_of())) }
-    let wrapped = der_size(numbers)
-    let head: [u8; 18] = [0x02, 1, 0, 0x30, 13, 0x06, 9, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0]
-    // Room for all of it, because a Vec that grows leaves its old copy behind.
-    let out: Vec<u8> = Vec.with_capacity(der_size(head.len() + der_size(wrapped)))
-    der_head(mut out, 0x30, head.len() + der_size(wrapped))
-    push_all(mut out, head)
-    der_head(mut out, 0x04, wrapped)
-    der_head(mut out, 0x30, numbers)
-    push_all(mut out, [0x02u8, 1, 0])
-    for x in parts {
-        let value = without_zeros(x.view_of())
-        der_head(mut out, 0x02, uint_len(value))
-        if uint_len(value) > value.len() { out.push(0) }
-        push_all(mut out, value)
+/// noble-blood checks that the numbers fit together, and that the primes are good ones.
+priv fn rsa_secret(p: Parsed, alg: Alg) -> noble_blood.rsa.SecretKey needs { hyper.Crypto } fails { Error } {
+    if !alg.is_there() { fail alg.missing() }
+    let (n, e) = (jwk_bytes(p, "n")?, jwk_bytes(p, "e")?)
+    let d = jwk_bytes(p, "d")?
+    defer std.crypto.Wipe.wipe_in_place(mut d)
+    let prime1 = jwk_bytes(p, "p")?
+    defer std.crypto.Wipe.wipe_in_place(mut prime1)
+    let prime2 = jwk_bytes(p, "q")?
+    defer std.crypto.Wipe.wipe_in_place(mut prime2)
+    let dp = jwk_bytes(p, "dp")?
+    defer std.crypto.Wipe.wipe_in_place(mut dp)
+    let dq = jwk_bytes(p, "dq")?
+    defer std.crypto.Wipe.wipe_in_place(mut dq)
+    let qi = jwk_bytes(p, "qi")?
+    defer std.crypto.Wipe.wipe_in_place(mut qi)
+    noble_blood.rsa.SecretKey.from_numbers_mut(n, e, mut d.view_of_mut(), mut prime1.view_of_mut(), mut prime2.view_of_mut(), mut dp.view_of_mut(), mut dq.view_of_mut(), mut qi.view_of_mut()) catch {
+        _ => fail bad_key("the parts of the RSA key do not fit together, or its primes are weak")
     }
-    out
 }
 
-priv fn without_zeros(x: [u8]) -> [u8] from { x } {
-    let at: u64 = 0
-    while at + 1 < x.len() && x[at] == 0 { at += 1 }
-    x[at..x.len()]
-}
-/// The contents of a DER INTEGER, which has a zero in front when the number would else be negative.
-priv fn uint_len(x: [u8]) -> u64 {
-    let value = without_zeros(x)
-    value.len() + (if !value.is_empty() && value[0] >= 0x80 { 1u64 } else { 0u64 })
-}
-priv fn der_size(len: u64) -> u64 { len + (if len < 0x80 { 2u64 } else if len < 0x100 { 3u64 } else { 4u64 }) }
-/// No part is longer than a JWK, so two bytes hold every length.
-priv fn der_head(mut out: Vec<u8>, tag: u8, len: u64) {
-    out.push(tag)
-    if len >= 0x100 { out.push(0x82); out.push((len >> 8).to_u8()) } else if len >= 0x80 { out.push(0x81) }
-    out.push((len & 0xff).to_u8())
-}
-
-/// Each prime has about half of the bits of a modulus of `k` bytes, and they differ in the first 96 bits (FIPS 186-5 §A.1.3 has 100).
-/// From two that are close together, anybody computes them from the modulus. AWS-LC does not look at this.
-priv fn are_good_primes(k: u64, p: [u8], q: [u8]) -> bool {
-    let (a, b, half) = (without_zeros(p), without_zeros(q), k / 2)
-    if a.len() + 2 < half || a.len() > half + 2 || b.len() + 2 < half || b.len() > half + 2 { return false }
-    let width = std.num.max<u64>(a.len(), b.len())
-    let borrow: i32 = 0
-    let (zeros, ones): (u8, u8) = (0, 0xff)
-    for i in 0..width {
-        let x: i32 = if i < a.len() { a[a.len() - 1 - i].to_i32() } else { 0 }
-        let y: i32 = if i < b.len() { b[b.len() - 1 - i].to_i32() } else { 0 }
-        let d = x - y - borrow
-        borrow = if d < 0 { 1 } else { 0 }
-        let byte = (d + 256 * borrow).to_u8()
-        if i + 12 >= width { zeros = zeros | byte; ones = ones & byte }
+/// The JOSE signature of `data`. With `ES256`, `ES384` and `PS*`, the same data can give another signature each time.
+// @lat: [[0008-noble-blood-has-the-cryptography#How a token is signed]]
+pub fn Signer.sign_bytes(s: Signer, data: [u8]) -> Vec<u8> needs { hyper.Crypto } fails { Error } {
+    let alg = s.alg()
+    let secret = match s.secret {
+        .Rsa(key) => return key.sign(rsa_padding(alg), rsa_hash(alg), data) catch { noble_blood.core.Error.Unsupported => fail alg.missing(), _ => fail cannot_sign() },
+        .Bytes(bytes) => bytes.expose_bytes(),
     }
-    zeros != 0 && ones != 0xff
-}
-
-/// The JOSE signature of `data`. With `ES*` and `PS*`, the same data can give another signature each time.
-pub fn Signer.sign_bytes(s: Signer, data: [u8]) -> Vec<u8> needs { crypto.Crypto } fails { Error } {
-    s.make(data) catch { crypto.Error.Unsupported => fail no_layer(s.alg()), _ => fail bad_key("the key cannot sign") }
-}
-
-priv fn Signer.make(s: Signer, data: [u8]) -> Vec<u8> needs { crypto.Crypto } fails { crypto.Error } {
-    let (alg, secret) = (s.alg(), s.secret.expose_bytes())
-    match alg.kty() {
-        .Oct => hmac(alg, secret, data)?,
-        .Rsa => crypto.Crypto.rsa_sign(secret, rsa_padding(alg), rsa_digest(alg), data)?,
-        .P256 => crypto.Crypto.p256_sign(secret, data)?.to_vec(),
-        .P384 => crypto.Crypto.p384_sign(secret, data)?.to_vec(),
-        .Ed25519 => crypto.Crypto.ed25519_sign(secret, data)?.to_vec(),
-        .Secp256k1 | .Akp => extra_sign(alg, secret, data)?,
+    match alg {
+        .HS256 => noble_blood.hashes.hmac<noble_blood.hashes.Sha256>(secret, data),
+        .HS384 => noble_blood.hashes.hmac<noble_blood.hashes.Sha384>(secret, data),
+        .HS512 => noble_blood.hashes.hmac<noble_blood.hashes.Sha512>(secret, data),
+        .EdDSA => signature<noble_blood.curves.Ed25519>(secret, data)?,
+        .ES256 => signature<noble_blood.curves.P256Ecdsa>(secret, data)?,
+        .ES384 => signature<noble_blood.curves.P384Ecdsa>(secret, data)?,
+        .ES256K => signature<noble_blood.curves.Secp256k1Ecdsa>(secret, data)?,
+        .ML_DSA_44 => signature<noble_blood.pq.MlDsa44>(secret, data)?,
+        .ML_DSA_65 => signature<noble_blood.pq.MlDsa65>(secret, data)?,
+        .ML_DSA_87 => signature<noble_blood.pq.MlDsa87>(secret, data)?,
+        .RS256 | .RS384 | .RS512 | .PS256 | .PS384 | .PS512 => fail cannot_sign(),
     }
+}
+priv fn cannot_sign() -> Error { bad_key("the key cannot sign") }
+
+priv fn signature<S: noble_blood.core.Signer + noble_blood.core.Keyed>(secret: [u8], data: [u8]) -> Vec<u8> needs { hyper.Crypto } fails { Error } {
+    let own = secret.to_vec()
+    let key = noble_blood.core.SecretKey.from_mut<S>(mut own.view_of_mut()) catch { _ => fail cannot_sign() }
+    defer key.wipe()
+    noble_blood.core.sign_randomized(key, data) catch { _ => fail cannot_sign() }
 }
 
 /// A new private JWK for `EdDSA`, `ES256`, `ES384`, `ES256K` or `ML-DSA-*`, with its thumbprint as `kid`. It is a secret:
 /// save it where secrets are, and load it with [[Signer.from_jwk]].
-pub fn generate_jwk(alg: Alg) -> str needs { crypto.Crypto, std.sys.Random } fails { Error, std.os.Errno } {
-    match alg.kty() {
-        .Ed25519 => {
-            let seed = random_bytes(32)?
-            let public = Key.ed25519(crypto.Crypto.ed25519_public_key(seed.view_of()) catch { _ => fail bad_key("the key could not be made") })?
-            private_jwk(public, mut seed)
-        },
-        .Akp => {
-            let seed = random_bytes(32)?
-            let made = try extra_public(alg, seed.view_of())
-            match made {
-                .Ok(public) => private_jwk(Key.ml_dsa(alg, public.view_of())?, mut seed),
-                .Err(why) => {
-                    std.crypto.Wipe.wipe_in_place(mut seed)
-                    fail if why is .Unsupported { no_layer(alg) } else { bad_key("the key could not be made") }
-                },
-            }
-        },
-        .P256 | .P384 | .Secp256k1 => {
-            let half: u64 = if alg is .ES384 { 48 } else { 32 }
-            // A scalar out of range is one in 2^32 or fewer.
-            loop {
-                let d = random_bytes(half)?
-                match try ec_public(alg, d.view_of()) {
-                    .Ok(xy) => return private_jwk(Key.ec(alg, xy[0..half], xy[half..2 * half])?, mut d),
-                    .Err(why) => {
-                        std.crypto.Wipe.wipe_in_place(mut d)
-                        if why is .Unsupported { fail no_layer(alg) }
-                        if !(why is .InvalidKey) { fail bad_key("the key could not be made") }
-                    },
-                }
-            }
-        },
-        .Oct | .Rsa => fail bad_key("no ${alg.name()} keys are generated here"),
+pub fn generate_jwk(alg: Alg) -> str needs { hyper.Crypto, std.sys.Random } fails { Error, std.os.Errno } {
+    match alg {
+        .EdDSA => new_jwk<noble_blood.curves.Ed25519>(alg)?,
+        .ES256 => new_jwk<noble_blood.curves.P256Ecdsa>(alg)?,
+        .ES256K => new_jwk<noble_blood.curves.Secp256k1Ecdsa>(alg)?,
+        .ML_DSA_44 => new_jwk<noble_blood.pq.MlDsa44>(alg)?,
+        .ML_DSA_65 => new_jwk<noble_blood.pq.MlDsa65>(alg)?,
+        .ML_DSA_87 => new_jwk<noble_blood.pq.MlDsa87>(alg)?,
+        .ES384 => new_jwk<noble_blood.curves.P384Ecdsa>(alg)?,
+        _ => fail bad_key("no ${alg.name()} keys are generated here"),
     }
 }
 
-priv fn ec_public(alg: Alg, d: [u8]) -> Vec<u8> needs { crypto.Crypto } fails { crypto.Error } {
-    match alg { .ES256 => crypto.Crypto.p256_public_key(d)?.to_vec(), .ES384 => crypto.Crypto.p384_public_key(d)?.to_vec(), _ => extra_public(alg, d)? }
+priv fn new_jwk<S: noble_blood.core.Signer + noble_blood.core.Keyed>(alg: Alg) -> str needs { hyper.Crypto, std.sys.Random } fails { Error, std.os.Errno } {
+    let key = try { noble_blood.core.SecretKey.generate<S>({ n => std.sys.Random.bytes(n)? })? } catch {
+        std.os.Errno { code } => fail std.os.Errno { code },
+        _ => fail not_made(),
+    }
+    defer key.wipe()
+    let bytes = noble_blood.core.public_key(key)
+    let public = match alg {
+        .EdDSA => Key.ed25519(bytes.view_of())?,
+        .ES256 => { let p = noble_blood.curves.p256_uncompressed_public_key(bytes.view_of()) ?? fail not_made(); Key.ec(alg, p[1..33], p[33..65])? },
+        .ES384 => { let p = noble_blood.curves.p384_uncompressed_public_key(bytes.view_of()) ?? fail not_made(); Key.ec(alg, p[1..49], p[49..97])? },
+        .ES256K => { let p = noble_blood.curves.secp256k1_uncompressed_public_key(bytes.view_of()) ?? fail not_made(); Key.ec(alg, p[1..33], p[33..65])? },
+        _ => Key.ml_dsa(alg, bytes.view_of())?,
+    }
+    private_jwk(public, key.expose_bytes())
 }
-priv fn random_bytes(n: u64) -> Vec<u8> needs { std.sys.Random } fails { std.os.Errno } { std.sys.Random.bytes(n)? }
-
-priv fn private_jwk(public: Key, mut d: Vec<u8>) -> str {
+priv fn not_made() -> Error { bad_key("the key could not be made") }
+priv fn private_jwk(public: Key, d: [u8]) -> str {
     let core = key_core(public)
-    let secret = b64(d.view_of())
+    let secret = b64(d)
     // Room for all of it, because a string that grows leaves its old copy behind.
     let out = str.with_capacity(core.len() + 512)
     out.push(core[0..core.len() - 1])
@@ -209,7 +159,6 @@ priv fn private_jwk(public: Key, mut d: Vec<u8>) -> str {
     out.push("\",\"use\":\"sig\"")
     if !(public.alg().kty() is .Akp) { out.push(",\"alg\":\"${public.alg().name()}\"") }
     out.push(",\"kid\":\"${public.thumbprint()}\"}")
-    std.crypto.Wipe.wipe_in_place(mut d)
     std.text.zeroize(mut secret)
     out
 }

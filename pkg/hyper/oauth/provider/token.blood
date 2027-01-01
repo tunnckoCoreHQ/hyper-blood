@@ -1,7 +1,7 @@
 /// The endpoints that clients and APIs call themselves.
 namespace hyper.oauth.provider
 
-priv fn token(s: Site, c: hyper.Ctx) -> http.Response needs { crypto.Crypto, Parts } fails { hyper.oauth.Error, hyper.store.Unavailable, std.os.Errno, hyper.jose.Error } {
+priv fn token(s: Site, c: hyper.Ctx) -> http.Response needs { hyper.Crypto, Parts } fails { hyper.oauth.Error, hyper.store.Unavailable, std.os.Errno, hyper.jose.Error } {
     let f = form(c)?
     let client = authenticate(s, c, f)?
     let kind = f.need("grant_type")?
@@ -28,7 +28,7 @@ priv fn token(s: Site, c: hyper.Ctx) -> http.Response needs { crypto.Crypto, Par
 
 /// Ends the grant of a token (RFC 7009), and with it every token of the grant. The answer is the
 /// same for a token that is unknown or of another client.
-priv fn revoke(s: Site, c: hyper.Ctx) -> http.Response needs { crypto.Crypto, Parts } fails { hyper.oauth.Error, hyper.store.Unavailable } {
+priv fn revoke(s: Site, c: hyper.Ctx) -> http.Response needs { hyper.Crypto, Parts } fails { hyper.oauth.Error, hyper.store.Unavailable } {
     let f = form(c)?
     let client = authenticate(s, c, f)?
     let given = f.need("token")?
@@ -58,7 +58,7 @@ priv fn held_refresh(token: str) -> Option<Held> needs { hyper.store.Store } fai
 
 /// Says whether a token is good (RFC 7662). A client sees its own tokens, and an API the tokens
 /// for the resources that it serves. Every other token is not active.
-priv fn introspect(s: Site, c: hyper.Ctx) -> http.Response needs { crypto.Crypto, Parts } fails { hyper.oauth.Error, hyper.store.Unavailable } {
+priv fn introspect(s: Site, c: hyper.Ctx) -> http.Response needs { hyper.Crypto, Parts } fails { hyper.oauth.Error, hyper.store.Unavailable } {
     let f = form(c)?
     let client = authenticate(s, c, f)?
     if client.auth is .None { fail bad_client() }

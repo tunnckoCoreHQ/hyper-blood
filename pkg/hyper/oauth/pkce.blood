@@ -42,14 +42,11 @@ pub fn same(a: str, b: str) -> bool { std.crypto.ct_eq(a, b) }
 /// the left half of the hash that `alg` uses. OpenID names no hash for `EdDSA`, and Ed25519 uses SHA-512.
 /// It is `""` for `ML-DSA-*`, which has no hash that OpenID names or this library knows.
 pub fn half_hash(alg: hyper.jose.Alg, text: str) -> str {
-    let hash: tls.HashAlg = match alg {
+    let hash: Vec<u8> = match alg {
         .ML_DSA_44 | .ML_DSA_65 | .ML_DSA_87 => return "",
-        .HS384 | .RS384 | .PS384 | .ES384 => .Sha384,
-        .HS512 | .RS512 | .PS512 | .EdDSA => .Sha512,
-        _ => .Sha256,
+        .HS384 | .RS384 | .PS384 | .ES384 => std.crypto.sha384(text).to_vec(),
+        .HS512 | .RS512 | .PS512 | .EdDSA => std.crypto.sha512(text).to_vec(),
+        _ => std.crypto.sha256(text).to_vec(),
     }
-    let n = hash.len()
-    let out: [u8; 64] = [0; 64]
-    tls.hash_into(hash, text, mut out[0..n])
-    std.enc.base64_str(out[0..n / 2], .UrlNoPad)
+    std.enc.base64_str(hash[0..hash.len() / 2], .UrlNoPad)
 }

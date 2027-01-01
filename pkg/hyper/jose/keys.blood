@@ -7,9 +7,16 @@ pub shareable service Keys {
     fn verify(token: str) -> Jws fails { Error }
 }
 
-/// Keys that the program has already, such as a shared secret or its own public keys.
-pub layer Keys.Fixed(move set: KeySet): Keys needs { crypto.Crypto } {
+/// Keys that the program has already, such as a shared secret or its own public keys. A key that the cryptography of `main` cannot use stops the start.
+pub layer Keys.Fixed(move set: KeySet): Keys needs { hyper.Crypto, std.sys.Stdio } fails { Error } {
+    let ready: bool = all_there(set)?
+
     fn verify(token: str) -> Jws fails { Error } { set.verify(token)? }
+}
+
+priv fn all_there(set: KeySet) -> bool needs { hyper.Crypto, std.sys.Stdio } fails { Error } {
+    if set.first_missing() is .Some(alg) { fail hyper.stopped(alg.missing()) }
+    true
 }
 
 /// The JWKS document of an issuer. The times are in seconds.
@@ -35,7 +42,7 @@ pub struct RemoteKeys {
 /// `kid` causes a new fetch, so a rotated key works at once.
 ///
 /// Give it a client without `http.Client.Redirects`: whoever answers this request can sign in as anyone.
-pub layer Keys.Remote(move config: RemoteKeys): Keys needs { crypto.Crypto, http.Client, std.sys.Clock, std.sys.Stdio } fails { Error } {
+pub layer Keys.Remote(move config: RemoteKeys): Keys needs { hyper.Crypto, http.Client, std.sys.Clock, std.sys.Stdio } fails { Error } {
     let state: std.sync.Shared<std.sync.Mutex<hyper.internal.Fetched<KeySet>>> = remote_state(config)?
 
     fn verify(token: str) -> Jws fails { Error } { hyper.internal.remote_verify(config, state, token)? }
@@ -46,7 +53,7 @@ priv fn times_of(c: RemoteKeys) -> hyper.internal.FetchTimes {
 }
 
 /// The token, when a key behind the address signed it. A plugin that learns the address while it runs keeps the state itself.
-pub fn hyper.internal.remote_verify(c: RemoteKeys, state: std.sync.Shared<std.sync.Mutex<hyper.internal.Fetched<KeySet>>>, token: str) -> Jws needs { crypto.Crypto, http.Client, std.sys.Clock } fails { Error } {
+pub fn hyper.internal.remote_verify(c: RemoteKeys, state: std.sync.Shared<std.sync.Mutex<hyper.internal.Fetched<KeySet>>>, token: str) -> Jws needs { hyper.Crypto, http.Client, std.sys.Clock } fails { Error } {
     let head = peek(token)?
     if head.alg.is_symmetric() { fail .WrongAlg }
     let times = times_of(c)

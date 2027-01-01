@@ -15,7 +15,7 @@ service Link {
 layer Link.Held(
     c: Client, found: std.sync.Shared<std.sync.Mutex<hyper.internal.Fetched<hyper.oauth.Metadata>>>, keys: std.sync.Shared<std.sync.Mutex<hyper.internal.Fetched<hyper.jose.KeySet>>>,
     proofs: std.sync.Shared<std.sync.Mutex<hyper.jose.Signers>>, own: std.sync.Shared<std.sync.Mutex<hyper.jose.Signers>>,
-): Link needs { crypto.Crypto, http.Client, std.sys.Clock, std.sys.Random } {
+): Link needs { hyper.Crypto, http.Client, std.sys.Clock, std.sys.Random } {
     fn metadata() -> hyper.oauth.Metadata fails { Error } { hyper.internal.issuer_metadata(issuer_of(c), found) catch { e => fail not_known(e) } }
     fn verify(token: str) -> hyper.jose.Jws fails { Error } {
         let head = hyper.jose.peek(token) catch { e => fail bad_token(e.message()) }
@@ -49,10 +49,10 @@ priv fn secret_claims(c: Client) -> str needs { std.sys.Clock } {
     std.json.encode(SecretClaims { iss: c.secret_issuer.clone(), sub: c.client_id.clone(), aud: c.issuer.clone(), iat: now, exp: now + 300 })
 }
 
-priv fn dpop_keys(c: Client) -> std.sync.Shared<std.sync.Mutex<hyper.jose.Signers>> needs { crypto.Crypto, std.sys.Stdio } fails { hyper.BadConfig } { load_key("dpop_jwk", !c.dpop_jwk.is_empty(), c.dpop_jwk)? }
-priv fn client_keys(c: Client) -> std.sync.Shared<std.sync.Mutex<hyper.jose.Signers>> needs { crypto.Crypto, std.sys.Stdio } fails { hyper.BadConfig } { load_key("key_jwk", signs(c), c.key_jwk)? }
+priv fn dpop_keys(c: Client) -> std.sync.Shared<std.sync.Mutex<hyper.jose.Signers>> needs { hyper.Crypto, std.sys.Stdio } fails { hyper.BadConfig } { load_key("dpop_jwk", !c.dpop_jwk.is_empty(), c.dpop_jwk)? }
+priv fn client_keys(c: Client) -> std.sync.Shared<std.sync.Mutex<hyper.jose.Signers>> needs { hyper.Crypto, std.sys.Stdio } fails { hyper.BadConfig } { load_key("key_jwk", signs(c), c.key_jwk)? }
 
-priv fn load_key(field: str, used: bool, jwk: str) -> std.sync.Shared<std.sync.Mutex<hyper.jose.Signers>> needs { crypto.Crypto, std.sys.Stdio } fails { hyper.BadConfig } {
+priv fn load_key(field: str, used: bool, jwk: str) -> std.sync.Shared<std.sync.Mutex<hyper.jose.Signers>> needs { hyper.Crypto, std.sys.Stdio } fails { hyper.BadConfig } {
     hyper.internal.load_signers(if used { [jwk.clone()] } else { [] }) catch { e => fail bad("`$field` is refused: ${e.message()}") }
 }
 

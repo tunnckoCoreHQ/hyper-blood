@@ -110,7 +110,7 @@ priv fn start_clock() needs { std.sys.Clock.TestControl } { std.sys.Clock.TestCo
 priv fn wait(seconds: i64) needs { std.sys.Clock.TestControl } { std.sys.Clock.TestControl.advance(std.time.seconds(seconds)) }
 
 /// A person signs in, agrees once, and the client gets its tokens.
-fn signs_in_and_agrees() needs { crypto.Crypto, hyper.App, std.sys.Clock.TestControl, std.test.Asserts } fails { hyper.jose.Error } {
+fn signs_in_and_agrees() needs { hyper.Crypto, hyper.App, std.sys.Clock.TestControl, std.test.Asserts } fails { hyper.jose.Error } {
     start_clock()
     let nobody = ask("web", APP, "openid email offline_access", "&nonce=n1", "")
     assert nobody.status == 303
@@ -463,7 +463,7 @@ test "a refresh chain ends, and so does the one of an account that is gone" {
 }
 
 /// Clients prove who they are, and guessing ends.
-fn clients_prove_themselves(key: hyper.jose.Signer) needs { crypto.Crypto, hyper.App, std.sys.Clock.TestControl, std.test.Asserts } fails { hyper.jose.Error } {
+fn clients_prove_themselves(key: hyper.jose.Signer) needs { hyper.Crypto, hyper.App, std.sys.Clock.TestControl, std.test.Asserts } fails { hyper.jose.Error } {
     start_clock()
     let own = "grant_type=client_credentials"
     assert post("token", own, basic_of("robot", "r0bot")).status == 200

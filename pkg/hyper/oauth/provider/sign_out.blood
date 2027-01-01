@@ -9,7 +9,7 @@ priv const LEAVING: str = "oauth-open:leaving"
 
 /// Signs out at once when the ID token shows that the client knows who is signed in. Else the
 /// person is asked, because any site can send a browser here.
-fn sign_out(s: Site, mut c: hyper.Ctx) -> http.Response needs { crypto.Crypto, Parts } fails { hyper.oauth.Error, hyper.store.Unavailable, std.os.Errno } {
+fn sign_out(s: Site, mut c: hyper.Ctx) -> http.Response needs { hyper.Crypto, Parts } fails { hyper.oauth.Error, hyper.store.Unavailable, std.os.Errno } {
     let f = if c.method() is .Post { form(c)? } else { query(c)? }
     let token = said(f, "id_token_hint")
     let id = said(f, "client_id")

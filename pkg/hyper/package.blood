@@ -14,7 +14,11 @@ Package {
         Dep { name: "html", source: .Blood }
         Dep { name: "cache", source: .Blood }
         Dep { name: "regex", source: .Blood }
-        Dep { name: "crypto", source: .Blood }
+        Dep { name: "noble_blood.core", source: .Git { url: "https://github.com/tunnckoCoreHQ/noble-blood.git", tag: "v0.5.1", path: "pkg/core" } }
+        Dep { name: "noble_blood.curves", source: .Git { url: "https://github.com/tunnckoCoreHQ/noble-blood.git", tag: "v0.5.1", path: "pkg/curves" } }
+        Dep { name: "noble_blood.hashes", source: .Git { url: "https://github.com/tunnckoCoreHQ/noble-blood.git", tag: "v0.5.1", path: "pkg/hashes" } }
+        Dep { name: "noble_blood.pq", source: .Git { url: "https://github.com/tunnckoCoreHQ/noble-blood.git", tag: "v0.5.1", path: "pkg/pq" } }
+        Dep { name: "noble_blood.rsa", source: .Git { url: "https://github.com/tunnckoCoreHQ/noble-blood.git", tag: "v0.5.1", path: "pkg/rsa" } }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
         Dep { name: "msgpack", source: .Blood }
     ]

@@ -201,7 +201,7 @@ priv const RESERVED: [str; 13] = [
     "acr_values", "request", "dpop_jkt",
 ]
 
-priv fn settings_ok(c: Client) needs { std.sys.Stdio } fails { hyper.BadConfig } {
+priv fn settings_ok(c: Client) needs { hyper.Crypto, std.sys.Stdio } fails { hyper.BadConfig } {
     if c.name.is_empty() || !std.bytes.of_str(c.name).all({ b => (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' }) {
         fail bad("`${c.name}` in `name` is empty, or has a character that is not a to z, 0 to 9 or -")
     }
@@ -209,6 +209,7 @@ priv fn settings_ok(c: Client) needs { std.sys.Stdio } fails { hyper.BadConfig }
     if c.client_id.is_empty() { fail bad("`client_id` is empty") }
     if !hyper.oauth.is_issuer(c.redirect_uri) { fail bad("${hyper.shown(c.redirect_uri)} in `redirect_uri` is not an https address without a query") }
     if c.id_token_alg.is_symmetric() { fail bad("`id_token_alg` is ${c.id_token_alg.name()}, and an ID token is signed with a key pair") }
+    if is_openid(c) && !c.id_token_alg.is_there() { fail bad("`id_token_alg` is ${c.id_token_alg.name()}, and the cryptography that main provides does not have it") }
     if c.max_age is .Some(_) && !is_openid(c) { fail bad("`max_age` needs the scope openid") }
     if !c.acr.is_empty() && !is_openid(c) { fail bad("`acr` needs the scope openid") }
     if !is_openid(c) && !c.userinfo { fail bad("without the scope openid, only userinfo says who the person is") }
@@ -231,7 +232,7 @@ priv fn addresses_ok(c: Client) needs { std.sys.Stdio } fails { hyper.BadConfig 
 }
 
 /// Refuses what cannot work or is not safe, when the program starts.
-priv fn paths_of(c: Client) -> Paths needs { std.sys.Stdio } fails { hyper.BadConfig } {
+priv fn paths_of(c: Client) -> Paths needs { hyper.Crypto, std.sys.Stdio } fails { hyper.BadConfig } {
     settings_ok(c)?
     addresses_ok(c)?
     credentials_ok(c)?

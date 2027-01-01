@@ -56,7 +56,7 @@ priv fn start(path: str = "/auth/idp/login") -> Started needs { hyper.App, std.t
     Started { cookie: cookie_of(r), state: asked.get("state") ?? "", nonce: asked.get("nonce") ?? "", asked }
 }
 
-priv fn id_token(s: hyper.jose.Signer, nonce: str, from: str = "", to: str = "", typ: str = "JWT") -> str needs { crypto.Crypto, std.sys.Clock } fails { hyper.jose.Error } {
+priv fn id_token(s: hyper.jose.Signer, nonce: str, from: str = "", to: str = "", typ: str = "JWT") -> str needs { hyper.Crypto, std.sys.Clock } fails { hyper.jose.Error } {
     let now = hyper.jose.now()
     let json = "{\"iss\":\"$ISS\",\"aud\":\"app\",\"sub\":\"ada\",\"nonce\":\"$nonce\",\"iat\":$now,\"exp\":${now + 300},\"auth_time\":${now - 60},\"at_hash\":\"${hyper.oauth.half_hash(.ES256, "at-1")}\",\"sid\":\"s1\"}"
     hyper.jose.sign(s, if from.is_empty() { json } else { json.replace(from, to) }, typ)?
@@ -77,7 +77,7 @@ priv fn back(f: Started, extra: str = "", cookie: str = "", path: str = "/auth/i
 }
 priv fn me(session: str) -> http.Response needs { hyper.App } { hyper.call(.Get, "/me", "Cookie: $session\r\n") }
 
-priv fn new_key() -> hyper.jose.Signer needs { crypto.Crypto, std.sys.Random } fails { hyper.jose.Error, std.os.Errno } { hyper.jose.Signer.from_jwk(hyper.jose.generate_jwk(.ES256)?)? }
+priv fn new_key() -> hyper.jose.Signer needs { hyper.Crypto, std.sys.Random } fails { hyper.jose.Error, std.os.Errno } { hyper.jose.Signer.from_jwk(hyper.jose.generate_jwk(.ES256)?)? }
 
 test "a person signs in once, and the request to the provider proves the browser and the app" {
     provide { hyper.Unaudited, std.sys.Stdio.Null, World, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), SiteLive, Site.App, Accounts.Direct, Login(idp()), hyper.session.Sessions(.{}) } {
@@ -225,7 +225,7 @@ test "a sign-out ends the session here and at the provider" {
         assert hyper.call(.Post, "/auth/idp/logout", "Cookie: $session\r\n").status == 403 && me(session).status == 200
 
         http.ClientStubCtrl.on_post("/revoke", 200, "")
-        let csrf = hyper.csrf.token(session.replace("__Host-session=", ""))?
+        let csrf = hyper.csrf.token(session.replace("__Host-session=", ""))
         let r = hyper.call(.Post, "/auth/idp/logout", "Cookie: $session\r\nX-CSRF-Token: $csrf\r\n")
         let asked = query_of(location(r))?
         assert r.status == 303 && location(r).starts_with("$ISS/end?") && asked.get("id_token_hint") == .Some(id) && asked.get("post_logout_redirect_uri") == .Some("https://app.example/bye")
@@ -235,7 +235,7 @@ test "a sign-out ends the session here and at the provider" {
     }
 }
 
-priv fn logout_token(s: hyper.jose.Signer, jti: str, from: str = "", to: str = "", typ: str = "logout+jwt") -> str needs { crypto.Crypto, std.sys.Clock } fails { hyper.jose.Error } {
+priv fn logout_token(s: hyper.jose.Signer, jti: str, from: str = "", to: str = "", typ: str = "logout+jwt") -> str needs { hyper.Crypto, std.sys.Clock } fails { hyper.jose.Error } {
     let now = hyper.jose.now()
     let json = "{\"iss\":\"$ISS\",\"aud\":\"app\",\"sid\":\"s1\",\"jti\":\"$jti\",\"iat\":$now,\"exp\":${now + 120},\"events\":{\"$LOGOUT_EVENT\":{}}}"
     hyper.jose.sign(s, if from.is_empty() { json } else { json.replace(from, to) }, typ)?
@@ -361,12 +361,15 @@ test "the metadata is read once, and only for the right issuer" {
     }
 }
 
-test "a client that cannot be safe does not start" {
-    provide { hyper.Unaudited, std.sys.Stdio.Null } {
-        let jwk = provide { std.sys.Random.Live } { hyper.jose.generate_jwk(.ES256)? }
+/// The presets for a provider sign with RSA, so they start only where `main` has it. The tests of `hyper_awslc` call it too.
+pub fn hyper.internal.client_configs() needs { hyper.Crypto, std.sys.Random, std.test.Asserts } fails { hyper.jose.Error, std.os.Errno } {
+    provide { std.sys.Stdio.Null } {
+        let jwk = hyper.jose.generate_jwk(.ES256)?
+        for preset in [
+            google("a", "b", "https://app.example/auth/google/callback"), microsoft("9188040d-6c67-4c5b-b112-36a304b66dad", "a", "b", "http://localhost:3000/cb"), apple("a", "T", jwk, "https://app.example/cb"),
+        ] { assert (try paths_of(preset)).is_ok() == hyper.jose.Alg.RS256.is_there() }
         for good in [
-            idp(), google("a", "b", "https://app.example/auth/google/callback"), github("a", "b", "https://app.example/auth/github/callback"),
-            microsoft("9188040d-6c67-4c5b-b112-36a304b66dad", "a", "b", "http://localhost:3000/cb"), apple("a", "T", jwk, "https://app.example/cb"),
+            idp(), github("a", "b", "https://app.example/auth/github/callback"),
             Client { auth: .None, client_secret: "", ..idp() }, Client { auth: .PrivateKeyJwt, key_jwk: jwk.clone(), ..idp() },
         ] { assert (try paths_of(good)).is_ok() }
         for bad in [
@@ -378,6 +381,7 @@ test "a client that cannot be safe does not start" {
         ] { assert (try paths_of(bad)) is .Err(_) }
     }
 }
+test "a client that cannot be safe does not start" { provide { hyper.Unaudited, std.sys.Random.Live } { hyper.internal.client_configs()? } }
 
 test "each way to prove the client is the one that a provider reads" {
     provide { hyper.Unaudited } {
@@ -468,7 +472,7 @@ priv fn sent_refresh() -> str needs { http.ClientStubCtrl } fails { hyper.oauth.
     hyper.oauth.Params.parse(data)?.get("refresh_token") ?? ""
 }
 /// Signs ada in, with tokens that are over after a minute.
-priv fn signed_in(s: hyper.jose.Signer) -> str needs { crypto.Crypto, hyper.App, http.ClientStubCtrl, std.sys.Clock, std.test.Asserts } fails { hyper.jose.Error, hyper.oauth.Error, std.NotFound } {
+priv fn signed_in(s: hyper.jose.Signer) -> str needs { hyper.Crypto, hyper.App, http.ClientStubCtrl, std.sys.Clock, std.test.Asserts } fails { hyper.jose.Error, hyper.oauth.Error, std.NotFound } {
     let f = start()?
     answer_tokens(s, id_token(s, f.nonce)?, ",\"refresh_token\":\"rt-1\",\"expires_in\":60")
     cookie_of(back(f))

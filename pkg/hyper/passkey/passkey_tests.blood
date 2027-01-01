@@ -6,7 +6,7 @@ struct W3c { name: str, challenge: str, id: str, client: str, attestation: str, 
 fn hexed(text: str) -> Vec<u8> fails { std.Malformed } { std.enc.hex_decode_vec(text)? }
 
 /// The tests of `hyper_awslc` call it too.
-pub fn hyper.internal.passkey_vectors() needs { crypto.Crypto, std.sys.Fs, std.test.Asserts } fails { Bad, std.json.Bad, std.sys.IoError, std.Malformed } {
+pub fn hyper.internal.passkey_vectors() needs { hyper.Crypto, std.sys.Fs, std.test.Asserts } fails { Bad, std.json.Bad, std.sys.IoError, std.Malformed } {
     let all: Vec<W3c> = std.json.decode(std.sys.Fs.read_text("pkg/hyper/passkey/testdata/w3c.json")?)?
     assert all.len() == 15
     let site = Site { rp_id: "example.org", origins: ["https://example.org"] }
@@ -30,7 +30,7 @@ pub fn hyper.internal.passkey_vectors() needs { crypto.Crypto, std.sys.Fs, std.t
         let (data, signature) = (hexed(v.data)?, hexed(v.signature)?)
         let f = flags_of(site, data.view_of())?
         assert f.can_sync == m.flags.can_sync && is_count_ok(m.flags.count, f.count)
-        assert is_signed(m.key, data.view_of(), next.view_of(), signature.view_of())
+        assert is_signed(m.key, data.view_of(), next.view_of(), signature.view_of()) == m.key.alg().is_there()
         assert !is_signed(m.key, data.view_of(), client.view_of(), signature.view_of())
         signature.push(0)
         assert !is_signed(m.key, data.view_of(), next.view_of(), signature.view_of())
@@ -67,22 +67,22 @@ test "a cut or a changed attestation never traps" {
 @derive(std.Json)
 struct JsKey { alg: str, jwk: str }
 
-const AT: str = "https://shelf.example"
+pub const AT: str = "https://shelf.example"
 
 @derive(hyper.Api)
-shareable service Pages {
+pub shareable service Pages {
     @hyper.post(path: "/login/{name}")
     fn login(mut c: hyper.Ctx, name: str)
     @hyper.get(path: "/me", auth: true)
     fn me(c: hyper.Ctx, who: hyper.Principal) -> str
 }
-layer PagesLive: Pages {
+pub layer PagesLive: Pages {
     fn login(mut c: hyper.Ctx, name: str) { hyper.session.sign_in(mut c, name) }
     fn me(c: hyper.Ctx, who: hyper.Principal) -> str { "${who.subject} ${match hyper.session.signed_in(c) { .Some(s) => std.text.join(s.amr, " "), .None => "" }}" }
 }
 
 /// [[InStore]], where `gone` may not sign in any more.
-layer Doors: Passkeys needs { Passkeys } {
+pub layer Doors: Passkeys needs { Passkeys } {
     fn person(subject: str) -> Option<Person> { if subject.starts_with("gone") { .None } else { .Some(Person { name: "$subject@shelf.example", scopes: ["read"] }) } }
     ..
 }
@@ -93,30 +93,35 @@ fn visitor(name: str) -> hyper.testing.Visitor needs { hyper.App, std.test.Asser
     v
 }
 
+/// One passkey for each of `algs`. The tests of `hyper_awslc` call it too, with RSA.
+pub fn hyper.internal.passkey_people(algs: Vec<hyper.jose.Alg>) needs { hyper.App, hyper.Crypto, hyper.store.Store, Passkeys, std.sys.Random, std.sys.Fs, std.test.Asserts } fails { hyper.jose.Error, hyper.store.Unavailable, std.os.Errno, std.json.Bad, std.sys.IoError, std.Malformed } {
+    let rsa: Vec<JsKey> = std.json.decode(std.sys.Fs.read_text("pkg/hyper/jose/testdata/jose.json")?)?
+    let devices: Vec<hyper.testing.Authenticator> = []
+    for alg in algs { devices.push(if alg is .RS256 { hyper.testing.Authenticator.with_key(rsa[3].jwk)? } else { hyper.testing.Authenticator.new(alg)? }) }
+    for made in devices {
+        let (device, twin) = (made.clone(), made.clone())
+        let ada = visitor("ada")
+        device.add(mut ada, AT)?.expect_status(204)
+        // The same device again, for her and for somebody else.
+        device.add(mut ada, AT)?.expect_problem(409, "passkey_taken")
+        let bob = visitor("bob")
+        twin.add(mut bob, AT)?.expect_problem(409, "passkey_taken")
+
+        let browser = hyper.testing.Visitor {}
+        device.sign_in(mut browser, AT)?.expect_status(204)
+        browser.send(hyper.testing.get("/me")).expect_text("ada hwk user mfa")
+    }
+    assert Passkeys.of("ada")?.len() == algs.len() && Passkeys.of("bob")?.is_empty()
+    let p = Passkeys.of("ada")?[0]
+    assert !p.synced() && !remove("bob", p.id)? && remove("ada", p.id)? && !remove("ada", p.id)?
+    assert Passkeys.of("ada")?.len() == algs.len() - 1 && Passkeys.find(p.id)? is .None
+}
+const ALGS: [hyper.jose.Alg; 5] = [.ES256, .EdDSA, .ML_DSA_44, .ML_DSA_65, .ML_DSA_87]
 test "a person adds a passkey and signs in with it, with each algorithm" {
     provide {
         hyper.Unaudited, std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, std.sys.SystemFs, hyper.store.Memory(4_000_000), PagesLive, Pages.App, InStore, Doors,
-        Login(Config { origin: AT }), hyper.session.Sessions(.{}),
-    } {
-        let rsa: Vec<JsKey> = std.json.decode(std.sys.Fs.read_text("pkg/hyper/jose/testdata/jose.json")?)?
-        for made in [hyper.testing.Authenticator.new(.ES256)?, hyper.testing.Authenticator.new(.EdDSA)?, hyper.testing.Authenticator.with_key(rsa[3].jwk)?] {
-            let (device, twin) = (made.clone(), made.clone())
-            let ada = visitor("ada")
-            device.add(mut ada, AT)?.expect_status(204)
-            // The same device again, for her and for somebody else.
-            device.add(mut ada, AT)?.expect_problem(409, "passkey_taken")
-            let bob = visitor("bob")
-            twin.add(mut bob, AT)?.expect_problem(409, "passkey_taken")
-
-            let browser = hyper.testing.Visitor {}
-            device.sign_in(mut browser, AT)?.expect_status(204)
-            browser.send(hyper.testing.get("/me")).expect_text("ada hwk user mfa")
-        }
-        assert Passkeys.of("ada")?.len() == 3 && Passkeys.of("bob")?.is_empty()
-        let p = Passkeys.of("ada")?[0]
-        assert !p.synced() && !remove("bob", p.id)? && remove("ada", p.id)? && !remove("ada", p.id)?
-        assert Passkeys.of("ada")?.len() == 2 && Passkeys.find(p.id)? is .None
-    }
+        Login(Config { origin: AT, algs: ALGS.to_vec() }), hyper.session.Sessions(.{}),
+    } { hyper.internal.passkey_people(ALGS.to_vec())? }
 }
 
 test "the options say what the browser has to do" {
@@ -129,9 +134,11 @@ test "the options say what the browser has to do" {
         let options = ada.send(hyper.testing.post("/passkey/add/start").header("Origin", AT))
         for part in [
             "\"rp\":{\"id\":\"shelf.example\",\"name\":\"Shelf\"}", "\"name\":\"ada@shelf.example\"", "\"attestation\":\"none\"", "\"residentKey\":\"required\"",
-            "\"userVerification\":\"required\"", "{\"type\":\"public-key\",\"alg\":-7}", "{\"type\":\"public-key\",\"alg\":-257}",
+            "\"userVerification\":\"required\"", "{\"type\":\"public-key\",\"alg\":-7}",
             "\"excludeCredentials\":[{\"type\":\"public-key\",\"id\":\"${hyper.jose.b64(device.id.view_of())}\",\"transports\":[\"internal\"]}]",
         ] { assert options.text().contains(part) }
+        // Without RSA, nobody is asked for a passkey that could not sign in.
+        assert !options.text().contains("-257")
         // The id that the device keeps is not the subject.
         assert !options.text().contains("\"id\":\"ada\"") && options.header("Cache-Control") == .Some("no-store")
 
@@ -284,7 +291,7 @@ test "a dead store answers 503" {
 }
 
 /// Whether an app with this config starts.
-fn starts(config: Config) -> bool needs { crypto.Crypto, std.sys.Random, std.sys.Stdio } { (try { let _ = site_of(config)?; can_check(config)? }).is_ok() }
+fn starts(config: Config) -> bool needs { hyper.Crypto, std.sys.Random, std.sys.Stdio } { (try { let _ = site_of(config)?; can_check(config)? }).is_ok() }
 
 test "a config that cannot work stops the start" {
     provide { hyper.Unaudited, std.sys.Stdio.Null, std.sys.Random.Live } {
@@ -293,8 +300,9 @@ test "a config that cannot work stops the start" {
         assert starts(Config { origin: "https://a.shelf.example", rp_id: "shelf.example", more_origins: ["https://b.shelf.example", "https://shelf.example"] })
         assert !starts(Config { origin: "https://a.shelf.example", more_origins: ["https://b.shelf.example"] })
         assert !starts(Config { origin: "https://evilshelf.example", rp_id: "shelf.example" })
-        let none: Vec<hyper.jose.Alg> = []
-        for algs in [none, [hyper.jose.Alg.HS256], [hyper.jose.Alg.ES384], [hyper.jose.Alg.ML_DSA_44]] { assert !starts(Config { origin: AT, algs: algs.clone() }) }
+        let rsa: Vec<hyper.jose.Alg> = [.RS256]
+        for algs in [rsa, [hyper.jose.Alg.HS256], [hyper.jose.Alg.ES384], [hyper.jose.Alg.ES256K]] { assert !starts(Config { origin: AT, algs: algs.clone() }) }
+        assert starts(Config { origin: AT, algs: [.ML_DSA_65, .EdDSA] })
         for prefix in ["", "passkey", "/passkey/"] { assert !starts(Config { origin: AT, prefix: prefix.clone() }) }
     }
 }

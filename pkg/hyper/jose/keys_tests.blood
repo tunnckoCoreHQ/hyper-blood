@@ -10,7 +10,7 @@ priv fn answers(status: u16, body: str) needs { http.ClientStubCtrl } {
     http.ClientStubCtrl.on_get("/jwks", status, body)
 }
 
-priv fn pair(kid: str) -> (str, str) needs { crypto.Crypto, std.sys.Random } fails { Error, std.os.Errno, std.NotFound } {
+priv fn pair(kid: str) -> (str, str) needs { hyper.Crypto, std.sys.Random } fails { Error, std.os.Errno, std.NotFound } {
     let jwk = generate_jwk(.EdDSA)?
     let at = jwk.find("\"kid\":")?
     let named = "${jwk[0..at]}\"kid\":\"$kid\"}"

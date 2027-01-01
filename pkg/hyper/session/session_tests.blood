@@ -341,7 +341,7 @@ test "an unsafe request of a session needs the token of that session" {
         // A token of another session, also one from before the sign-in, is of no use.
         let mixed = holder(id_of(jar), token_of(other))
         assert send(mut mixed, .Post, "/value/k/v").status() == 403
-        let right = holder(id_of(jar), hyper.csrf.token(id_of(jar))?)
+        let right = holder(id_of(jar), hyper.csrf.token(id_of(jar)))
         assert send(mut right, .Post, "/value/k/v").status() == 204
     }
 }
