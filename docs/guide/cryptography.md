@@ -77,7 +77,7 @@ pub fn main() needs { std.sys.Host } fails { std.sys.IoError, http.RouteConflict
 
 Nobody has audited noble-blood. It signs twice, or checks the signature, before one leaves it, because a wrong one can give the key away.
 
-Add this to the `package.blood` of [the install page](install.md), and keep the lines of `hyper_awslc`:
+Add these lines below [the ones of `hyper_awslc`](install.md#aws-lc), which stay:
 
 ```rust
 deps: [

@@ -150,7 +150,7 @@ test "public keys in PEM" {
 }
 
 /// Every other layer refuses such a key, and says which algorithm is missing.
-fn has_none() needs { crypto.Crypto, std.sys.Random, std.sys.Fs, std.test.Asserts } fails { hyper.jose.Error, std.sys.IoError, std.Malformed, std.json.Bad } {
+fn has_none() needs { crypto.Crypto, std.sys.Random, std.sys.Fs, std.test.Asserts } fails { hyper.jose.Error, std.os.Errno, std.sys.IoError, std.Malformed, std.json.Bad } {
     for t in vectors()?.js {
         let why = "the cryptography that main provides has no ${t.alg}"
         assert (try hyper.jose.verify(hyper.jose.Key.from_jwk(t.jwk)?, t.jws)).err() is .Some(.BadKey { why: said }) && said == why
@@ -160,7 +160,7 @@ fn has_none() needs { crypto.Crypto, std.sys.Random, std.sys.Fs, std.test.Assert
             .Err(e) => assert e is .BadKey { why: said } && said == why,
         }
     }
-    for alg in NEW { assert (try { hyper.jose.generate_jwk(alg)? } catch { _ => "refused" }) == "refused" }
+    for alg in NEW { assert (try { hyper.jose.generate_jwk(alg)? } catch { hyper.jose.Error.BadKey { why } => why.clone(), _ => ? }) == "the cryptography that main provides has no ${alg.name()}" }
 }
 test "without this package, the algorithms are refused by name" {
     provide { std.sys.SystemFs, std.sys.Random.Live, hyper_awslc.Live } { has_none()? }
