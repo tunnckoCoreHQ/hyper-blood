@@ -23,13 +23,14 @@ pub fn Request.websocket(move r: Request) -> Request {
 pub fn Sockets.connect(mut s: Sockets, mut v: Visitor, move r: Request) -> u64 needs { hyper.App, hyper.Sockets, hyper.internal.SocketLane, std.test.Asserts } {
     let (reply, live) = v.open(r.websocket())
     let key = match live { .Socket { key } => key, _ => { std.test.assert_msg(false, unmet(reply, "a WebSocket")); return 0 } }
-    // The hub gives the id. There is no socket behind this one, so nobody reads its number.
-    hyper.internal.SocketLane.adopt(-1, key, std.bytes.Bytes.new())
+    // The hub gives the id. There is no socket behind this one.
+    hyper.internal.SocketLane.adopt(.None, key, std.bytes.Bytes.new())
     let id: u64 = 0
-    for entry in hyper.internal.SocketLane.arrivals() {
+    for (entry, fd) in move hyper.internal.SocketLane.arrivals() {
         id = entry.id
         s.lines.push(Line { id })
         hyper.Sockets.opened(id, entry.key)
+        hyper.internal.let_go(move fd)
     }
     s.settle()
     id

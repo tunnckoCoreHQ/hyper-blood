@@ -100,7 +100,7 @@ To publish your keys, add `signer.verifier()` to a set and answer with `set.to_j
 | `PS256`, `PS384`, `PS512` | Yes | Yes | No |
 | `RS256`, `RS384`, `RS512` | Yes | Yes | No |
 
-The ones with `No` run on Blood's own code in every app, because its service for cryptography has no RSA and no ECDSA.
+The ones with `No` run on Blood's own code in every app.
 
 ## Limits
 

@@ -4,7 +4,7 @@ description: How to add Hyper to a Blood project
 
 # Install
 
-You need [Blood](https://blood-lang.org) 0.0.28 and Clang 16 or newer.
+You need [Blood](https://blood-lang.org) 0.0.29 and Clang 16 or newer.
 
 ```sh
 blood new shelf
@@ -38,7 +38,7 @@ Package {
     grants: [
         Grant { source: .Blood, via: ["hyper", "http", "schedule"], caps: [.Clock] }
         Grant { source: .Blood, via: ["hyper", "http", "tls.io"], caps: [.Fs, .Net] }
-        Grant { source: .Blood, via: ["hyper_awslc", "crypto.awslc"], allow_ffi: true }
+        Grant { source: .Blood, via: ["hyper_awslc", "crypto.awslc"], caps: [.Random], allow_ffi: true }
         Grant { source: .Blood, via: ["hyper_awslc", "tls.awslc"], caps: [.Fs, .Random], allow_ffi: true }
     ]
 }

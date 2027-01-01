@@ -128,9 +128,10 @@ priv layer LiveExchange: http.Exchange needs { App, hyper.internal.Peers, Source
     fn on_upgrade(meta: http.RequestMeta, _flight: http.FlightId, move detached: http.DetachedConn) -> Option<http.DetachedConn> {
         let key = std.sync.Shared.with_mutex(keys, { mut m => m.remove(meta.request_id) }) ?? ""
         if !hyper.internal.SocketLane.is_open() { return .Some(move detached) }
-        let (_, fd, early) = detached.into_raw()
-        hyper.internal.SocketLane.adopt(fd, key, early)
-        .None
+        match move detached.into_fd() {
+            .Ok((fd, early)) => { hyper.internal.SocketLane.adopt(.Some(move fd), key, early); .None },
+            .Err(other) => .Some(move other),
+        }
     }
 
     fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {

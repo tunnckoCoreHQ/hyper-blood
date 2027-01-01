@@ -38,9 +38,9 @@ An app that uses none of the parts below provides neither. The compiler says whe
 | Plain hashes such as SHA-256, and the comparison of secrets | Blood | Blood |
 | Reading keys, certificates, tokens and JSON | Blood | Blood |
 
-Blood's service for cryptography has no RSA and no ECDSA. Most providers sign their ID tokens with `RS256`, so [a sign-in with Google or Microsoft](oauth-sign-in.md) and [the keys of an issuer](jwt.md) still depend on code that nobody has audited. Between two apps of your own, take `EdDSA`.
+`hyper.jose` calls Blood's own code for RSA and ECDSA. Most providers sign their ID tokens with `RS256`, so [a sign-in with Google or Microsoft](oauth-sign-in.md) and [the keys of an issuer](jwt.md) still depend on code that nobody has audited. Between two apps of your own, take `EdDSA`.
 
-Random numbers come from the operating system in both cases. During TLS, AWS-LC takes them from its own generator, which the operating system seeds.
+Random numbers come from the operating system in both cases. During TLS, AWS-LC takes them from its own generator, which the operating system seeds. That is why `hyper_awslc` and both of its grants ask for `.Random`.
 
 ## What AWS-LC needs
 

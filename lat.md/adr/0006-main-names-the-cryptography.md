@@ -29,10 +29,10 @@ The command line is different: `hyper.cli.run` calls a server of any address, so
 
 ## What stays on Blood's own code
 
-The service `crypto.Crypto` has HMAC, PBKDF2, Argon2, Ed25519 and AES-GCM, and no RSA and no ECDSA. So `RS256`, `PS256`, `ES256` and their longer forms stay on the code of Blood, also with AWS-LC.
+`RS256`, `PS256`, `ES256` and their longer forms stay on the code of Blood, also with AWS-LC.
 
 - We write no bindings of our own. They would be one more piece of unaudited C code, and ours to keep.
-- When Blood adds these operations, they belong in [[pkg/hyper/jose/signer.blood]] and [[pkg/hyper/jose/key.blood]].
+- The service `crypto.Crypto` has RSA, P-256 and P-384 since Blood 0.0.29. They belong in [[pkg/hyper/jose/signer.blood]] and [[pkg/hyper/jose/key.blood]].
 - Plain hashes, `ct_eq` and random numbers stay on `std`. They hold no key, or they come from the operating system.
 
 ## The warnings stay
