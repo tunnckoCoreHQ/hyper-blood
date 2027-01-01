@@ -10,11 +10,13 @@ The install page and the landing page install the tag of the version, so the pul
 
 The notes of a release start with what hyper-blood is and the warning about production. The list of the merged pull requests follows.
 
-## The files for a new app
+## The order of a release
 
-The release writes its version into `site/public/new/package.blood` too. So the domain serves the files of the last release, and a merge in between changes only the nightly site.
+The tag comes before the site, because the pages of the site install the tag. So prod never names a tag that does not exist, and the nightly site names the last one until the release PR merges.
 
-A change to these files that the install page already needs is not on the domain before the release. The commands of the page and of the README then name `nightly.hyper-blood.wgw.lol`, which has the files after the merge. The release changes that address to the one of the domain, in the script [[.depot/auto-release.sh]].
+Only the README on GitHub changes with the merge itself. It names the new tag for the minutes that [[.depot/workflows/release.yml]] needs to build the example and make the tag.
+
+The install page also names the noble-blood that the release was built with. `master` can move to a newer one, and Blood refuses two commits of one repo, so only the script [[.depot/auto-release.sh]] writes that tag into the page.
 
 ## The automatic release
 
@@ -50,8 +52,10 @@ Only the commits that count decide the version. A `feat` or a breaking change ra
 
 ### The release PR
 
-The workflow opens the release PR from the branch `release/master`, approves it with the same step as [[development#The version of Blood#The workflow that keeps up|the move to a new Blood]], and waits for the merge and for the GitHub release. A release PR that is still open gets the new commit, so there is never a second one. It gets [[website#Deploys|no preview of the site]].
+The workflow opens the release PR from the branch `release/master`, and approves it with the same step as [[development#The version of Blood#The workflow that keeps up|the move to a new Blood]]. A release PR that is still open gets the new commit, so there is never a second one. It gets [[website#Deploys|no preview of the site]].
+
+It waits for the merge, the GitHub release, and the site of the new version.
 
 The label "do not merge" on the release PR holds the release, and the run then ends without a failure. Any other failure opens or updates one issue, and the next good run closes it.
 
-A version that has no tag is a failure too: then [[.depot/workflows/release.yml]] stopped after the merge. Run it again before the next release.
+A version that has no tag is a failure too: then [[.depot/workflows/release.yml]] stopped after the merge. Run it again before the next release. When only the site failed, the tag exists, and a new run would ship the nightly. Then run only the failed job again.

@@ -5,9 +5,10 @@
 #               something that a user gets. Only those commits decide the version: a `feat` or a
 #               breaking change raises the minor version, anything else the patch. An open issue
 #               with the label "hold release" holds the release, and then it prints no output.
-#   open        OLD, VERSION. Writes the version into the packages, the docs, and the files for a
-#               new app, and opens the pull request.
-#   published   VERSION. Waits for the GitHub release that release.yml makes after the merge.
+#   open        OLD, VERSION. Writes the version into the packages and the docs, and opens the
+#               pull request.
+#   published   VERSION. Waits for the GitHub release that release.yml makes after the merge, and then
+#               for the site, which has to name the version.
 #   report      FAILURE. Opens or updates the issue about a release that failed.
 set -euo pipefail
 
@@ -57,11 +58,12 @@ plan() {
 }
 
 open() {
-  local escaped=${OLD//./\\.} files
+  local escaped=${OLD//./\\.} files noble
   sed -i -E "s/^( *version: )\"$escaped\"/\1\"$VERSION\"/" pkg/*/package.blood
-  sed -i -E "s/(tag: \"|hyper-blood@)v$escaped\b/\1v$VERSION/g" README.md docs/guide/*.md site/public/new/package.blood
-  # Prod gets a changed file for a new app only with the release, so a page can name the nightly site until then.
-  sed -i 's|https://nightly\.hyper-blood\.wgw\.lol/new/|https://hyper-blood.wgw.lol/new/|' README.md docs/guide/install.md
+  sed -i -E "s/(tag: \"|hyper-blood@)v$escaped\b/\1v$VERSION/g" README.md docs/guide/*.md
+  # The install page names the noble-blood of the release, and not the one that `master` moved to since.
+  noble=$(sed -n 's/.*noble-blood\.git", [a-z]*: "\([^"]*\)".*/\1/p' pkg/hyper_noble/package.blood | head -n 1)
+  sed -i "s/noble-blood@[^ ]*/noble-blood@$noble/" docs/guide/install.md
   mapfile -t files < <(git diff --name-only)
 
   cat > "$body" << BODY
@@ -82,13 +84,16 @@ approve() {
 }
 
 published() {
+  local url= site=https://hyper-blood.wgw.lol/version.json
   for _ in {1..80}; do
-    if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json url --jq .url 2> /dev/null; then
+    url=${url:-$(gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json url --jq .url 2> /dev/null || true)}
+    if [ -n "$url" ] && [ "$(curl -fsS "$site" | jq -r .version)" = "$VERSION" ]; then
+      echo "$url"
       return
     fi
     sleep 15
   done
-  echo "::error::The pull request is merged, but the release v$VERSION is not there after 20 minutes. See the run of release.yml on master."
+  echo "::error::The pull request is merged, but after 20 minutes ${url:+the site does not have }${url:-the release v$VERSION is not there}. See the run of release.yml on master."
   exit 1
 }
 

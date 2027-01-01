@@ -16,7 +16,7 @@ The pages of `lat.md/` follow the lat.md format, and `pnpm lat` in `site` runs `
 
 [[tools/check-docs/check.mjs]] compiles each Blood block of the README and of `docs/guide`. A block that names something it does not write, such as `Db`, gets it from `tools/check-docs/names.blood`.
 
-The blocks are in a project outside the workspace, with the `package.blood` that the install page shows and this checkout as a Git dependency. Blood checks the access and the namespace of a package only when it fetched it. So this check finds what `blood check` in the repo cannot: a missing entry in `caps`, a path between two packages, or a namespace of another package.
+The blocks are in a project outside the workspace, which the commands of the install page made, with this checkout as a Git dependency. Blood checks the access and the namespace of a package only when it fetched it. So this check finds what `blood check` in the repo cannot: a missing entry in `caps`, a path between two packages, or a namespace of another package.
 
 The check changes no line of a block. Blood checks every `main` as the root of a program, so a rewritten `main` can fail where the one of the page works.
 
@@ -24,11 +24,12 @@ It compiles the blocks, and runs none of them. The blocks in other languages are
 
 ### The commands of the install page
 
-The same script runs the commands of [[docs/guide/install.md]] for a new app and for an app that exists, as the page has them, until the app answers. Only the addresses are others: this checkout, and a free port.
+The same script runs the commands of [[docs/guide/install.md]], as the page has them, until the first app answers. Then it adds every package beside `hyper`. Only the addresses are others: this checkout, its noble-blood, and a free port.
 
-- **The names.** The folder is `my-shelf` and not the `shelf` of the page, because the user chooses the name.
-- **The copies.** The README has the same commands, the page shows the file that it fetches, and the example of the README compiles in the new app. The check fails when one of them differs.
-- **An app that exists.** The check compares what `blood pkg add` prints with the page, pastes the lines, and locks.
+- **The copies.** The README has the same commands, and the page shows the `package.blood` that they write. The check fails when one of them differs. The example of the README compiles in the same app.
+- **Every other command.** A `blood pkg add` on any page of the guide runs too, also one inside a sentence.
+
+One command for all of it is not possible. `blood pkg add` takes one package, and refuses it while a package that it brings along has rights that nobody approved. A right that the app gives to `hyper` does not count for Blood's `http`, and `http` brings `schedule`, `tls` and `tls.io`. So each of them has a command, in an order where every one finds its packages approved.
 
 A package at the root of the repo would not save `--path pkg/hyper`. Blood takes the name of the package from the repo, and `hyper-blood` is no valid name. It also refuses the link `CLAUDE.md` at the root.
 

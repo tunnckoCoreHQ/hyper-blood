@@ -28,7 +28,7 @@ provide {
 } { hyper.serve(8080)? }
 ```
 
-The provider limits how often one address starts a sign-in, so the server does not start without a source for the [address of the caller](api.md#the-address-of-the-caller). `SocketPeers` is in [a package of its own](install.md#the-packages-beside-it).
+The provider limits how often one address starts a sign-in, so the server does not start without a source for the [address of the caller](api.md#the-address-of-the-caller). `SocketPeers` is in [a package of its own](install.md#the-address-of-the-caller).
 
 `Sessions` stands after `Provider` in `provide`, so that the provider sees the session of a request.
 

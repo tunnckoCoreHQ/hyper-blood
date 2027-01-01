@@ -8,10 +8,11 @@ name: release
 #   plan      the channel: `prod` when the push changes the version to one that
 #             has no tag yet, else `nightly`.
 #   build     what the publish job ships.
+#   publish   prod: the tag `v<version>` and the GitHub release. nightly: nothing.
 #   site      production at hyper-blood.wgw.lol for `prod`, and the preview at
 #             nightly.hyper-blood.wgw.lol for `nightly`. Then it checks that the
-#             address serves the commit.
-#   publish   prod: the tag `v<version>` and the GitHub release. nightly: nothing.
+#             address serves the commit. It comes last, because the pages install
+#             the tag.
 #
 # A trigger cannot tell a merge that changes the version from another one, and a
 # skipped job shows on the commit. So both channels run the same jobs, with the
@@ -54,9 +55,38 @@ jobs:
       - uses: ./.depot/actions/setup
       - run: blood build shelf.main -o shelf
 
+  publish:
+    name: ${{ needs.plan.outputs.channel }} publish
+    needs: [plan, build]
+    runs-on: depot-ubuntu-24.04-4
+    concurrency:
+      group: publish-${{ needs.plan.outputs.channel }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      # Blood has no registry: a package is a Git tag of its repo.
+      - if: needs.plan.outputs.channel == 'prod'
+        name: Tag the version and create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          cat > "$RUNNER_TEMP/notes.md" << 'NOTES'
+          **A web framework for Blood.** Write your API once. Get the rest.
+
+          > [!WARNING]
+          > **Do not use this in production.** Blood is a pre-alpha language. HMAC, Ed25519 and TLS can run on AWS-LC, but RSA and ECDSA tokens, and the code of Blood around that library, are unaudited.
+
+          NOTES
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "hyper-blood v$VERSION" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes --latest
+
   site:
     name: ${{ needs.plan.outputs.channel }} site
-    needs: [plan, build]
+    needs: [plan, publish]
     runs-on: depot-ubuntu-24.04-4
     concurrency:
       group: site-${{ needs.plan.outputs.channel }}
@@ -93,35 +123,3 @@ jobs:
         env:
           URL: ${{ needs.plan.outputs.channel == 'prod' && 'https://hyper-blood.wgw.lol' || 'https://nightly.hyper-blood.wgw.lol' }}
         run: bash .depot/version.sh check "$URL" "$GITHUB_SHA"
-
-  publish:
-    name: ${{ needs.plan.outputs.channel }} publish
-    needs:
-      - plan
-      - build
-      - site
-    runs-on: depot-ubuntu-24.04-4
-    concurrency:
-      group: publish-${{ needs.plan.outputs.channel }}
-      cancel-in-progress: false
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      # Blood has no registry: a package is a Git tag of its repo.
-      - if: needs.plan.outputs.channel == 'prod'
-        name: Tag the version and create the GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.plan.outputs.version }}
-        run: |
-          cat > "$RUNNER_TEMP/notes.md" << 'NOTES'
-          **A web framework for Blood.** Write your API once. Get the rest.
-
-          > [!WARNING]
-          > **Do not use this in production.** Blood is a pre-alpha language. HMAC, Ed25519 and TLS can run on AWS-LC, but RSA and ECDSA tokens, and the code of Blood around that library, are unaudited.
-
-          NOTES
-          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "hyper-blood v$VERSION" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes --latest
