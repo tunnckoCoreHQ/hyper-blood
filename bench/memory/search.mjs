@@ -23,7 +23,9 @@ const power = (base, exponent, m) => {
 // The values that give a key away. `held` are the ones that a signer keeps, with the number of their copies, and
 // `signed` makes the ones between the steps of a signature.
 
-// The names are the ones of `rsa_crt_sign` in `pkg/hyper/jose/rsa/taken.blood`.
+// A signer holds the numbers of its PKCS#8, each without zeros in front. The values between the steps have the names of
+// `rsa_crt_sign` in `pkg/hyper/unaudited/taken.blood`. AWS-LC blinds with a random number that nobody knows, so for it only
+// the ones without `r` say something, in its Montgomery form too, which is one word shorter.
 function rsa(jwk) {
   const [n, e, d, p, q, dp, dq, qi] = ["n", "e", "d", "p", "q", "dp", "dq", "qi"].map((name) => number(decode(jwk[name])))
   const len = 256, half = 136, r2 = 1n << BigInt(2 * 8 * half), limb = 1n << 64n
@@ -32,16 +34,14 @@ function rsa(jwk) {
     for (let i = 0; i < 6; i++) x = mod(x * (2n - m * x), limb)
     return mod(-x, limb)
   }
-  const held = {
-    d: bytes(d, len), p: bytes(p, len), q: bytes(q, len), dp: bytes(dp, len), dq: bytes(dq, len), qi: bytes(qi, len),
-    rrp: bytes(r2 % p, half), rrq: bytes(r2 % q, half),
-  }
-  const packed = Buffer.concat([bytes(BigInt(len), 2), bytes(n, len), bytes(e, 8), ...Object.values(held), bytes(inverse(p), 8), bytes(inverse(q), 8)])
-  const signed = (input) => {
+  const held = Object.fromEntries(Object.entries({ d, p, q, dp, dq, qi }).map(([name, x]) => [name, bytes(x, Math.ceil(x.toString(16).length / 2))]))
+  const made = { rrp: bytes(r2 % p, half), rrq: bytes(r2 % q, half) }
+  const short = (x, m) => bytes((x << 1024n) % m, 128)
+  const packed = Buffer.concat([bytes(BigInt(len), 2), bytes(n, len), bytes(e, 8), ...[d, p, q, dp, dq, qi].map((x) => bytes(x, len)), ...Object.values(made), bytes(inverse(p), 8), bytes(inverse(q), 8)])
+  const signed = (input, signature) => {
     const digest = hash("sha256", input)
-    const info = Buffer.from("3031300d060960864801650304020105000420", "hex")
-    const em = Buffer.concat([Buffer.from([0, 1]), Buffer.alloc(len - 3 - info.length - digest.length, 0xff), Buffer.from([0]), info, digest])
-    const seed = hash("sha256", "hyper.jose rsa pkcs1 blind seed", packed, digest)
+    const em = bytes(power(number(signature), e, n), len)
+    const seed = hash("sha256", "hyper.jose rsa blind seed", packed, digest)
     const prk = hmac(seed, hash("sha256", packed, em))
     const expand = (label, size) => {
       let last = Buffer.alloc(0), out = last
@@ -53,6 +53,7 @@ function rsa(jwk) {
     const [m1, m2] = [power(blind, dp, p), power(blind, dq, q)]
     const s = power(number(em), d, n)
     return {
+      ...made, "1 / q in Montgomery form": short(qi, p), "s mod p in Montgomery form": short(s % p, p), "s mod q in Montgomery form": short(s % q, q),
       seed, prk, r: bytes(r, len), r_p: bytes(r % p, half), r_q: bytes(r % q, half),
       m_blind: bytes(blind, len), cp: bytes(blind % p, half), cq: bytes(blind % q, half),
       m1: bytes(m1, half), m2: bytes(m2, half), s_blind: bytes((s * r) % n, len),
@@ -99,12 +100,12 @@ function shared(jwk) {
 
 const pair = (type, options, alg) => () => ({ ...generateKeyPairSync(type, options).privateKey.export({ format: "jwk" }), alg })
 
-// The layers of `main.blood`. `leaves` names the ones with which a package of Blood signs and leaves parts of a key on the stack.
+// The layers of `main.blood`. `leaves` names the ones that leave parts of a key on the stack.
 const layers = ["awslc", "unaudited"]
 const algorithms = {
   HS256: { make: () => ({ kty: "oct", k: randomBytes(40).toString("base64url"), alg: "HS256" }), values: shared },
   RS256: { make: pair("rsa", { modulusLength: 2048 }, "RS256"), values: rsa },
-  PS256: { make: pair("rsa", { modulusLength: 2048 }, "PS256"), values: (jwk) => ({ ...rsa(jwk), signed: () => ({}) }), leaves: layers },
+  PS256: { make: pair("rsa", { modulusLength: 2048 }, "PS256"), values: rsa },
   ES256: { make: pair("ec", { namedCurve: "P-256" }, "ES256"), values: p256, leaves: layers },
   EdDSA: { make: pair("ed25519", {}, "EdDSA"), values: ed25519, leaves: ["unaudited"] },
 }
@@ -162,7 +163,7 @@ const isStopped = (pid) => readFileSync(`/proc/${pid}/stat`, "latin1").split(") 
 
 async function run(program, layer, name) {
   const { make, values, leaves = [] } = algorithms[name]
-  const blood = leaves.includes(layer)
+  const known = leaves.includes(layer)
   const jwk = make(), { held, copies, signed } = values(jwk)
   const text = {}
   for (const member of ["k", "d", "p", "q", "dp", "dq", "qi"]) if (jwk[member]) text[`base64url of ${member}`] = Buffer.from(jwk[member])
@@ -186,7 +187,7 @@ async function run(program, layer, name) {
       continue
     }
     for (const value in stack) {
-      if (blood && !(value in text)) left.add(value)
+      if (known && !(value in text)) left.add(value)
       else failures.push(`after ${step}, ${stack[value]} bytes of "${value}" are on the stack`)
     }
     // What the signer holds has to be there, else the search sees nothing. More of it is another copy.
@@ -201,7 +202,7 @@ async function run(program, layer, name) {
 
 const program = process.argv[2]
 for (const { name, failures, left } of await Promise.all(layers.flatMap((layer) => Object.keys(algorithms).map((name) => run(program, layer, name))))) {
-  if (left.length > 0) console.log(`note  ${name}: a package of Blood left parts of these on the stack: ${left.join(", ")}`)
+  if (left.length > 0) console.log(`note  ${name}: the layer left parts of these on the stack: ${left.join(", ")}`)
   for (const failure of failures) console.log(`FAIL  ${name}: ${failure}`)
   if (failures.length === 0) console.log(`ok    ${name}`)
   else process.exitCode = 1

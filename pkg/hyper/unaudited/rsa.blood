@@ -1,0 +1,174 @@
+/// RSA signatures (RFC 8017 §8.1.1 and §8.2.1) with a key in PKCS#8: the reading of the key, the padding, and the
+/// check of the result. The arithmetic is in `taken.blood`.
+namespace hyper.unaudited
+
+/// Why a key is refused or a signature isn't given. It says no more, because more would be about the secret.
+@derive(Copy, Eq, Show)
+struct Refused {}
+
+/// Overwrites the part of the stack that the function before it used. The compiler keeps parts of the primes
+/// there that have no name in the code, so no other wipe reaches them. The function before it needs
+/// `@inline(never)`, so that its values are in that part. LLVM before version 21 can drop the call of a
+/// function that only does a volatile write, and the barrier is an effect that it keeps.
+// @lat: [[jose#The wipes]]
+@inline(never)
+priv fn wipe_stack() {
+    let used = [0u8; 65536]
+    std.mem.volatile_zero(mut used)
+    let _ = 0u8.black_box()
+}
+
+priv const OID_RSA: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01]
+
+/// Where the numbers of a private key are in its PKCS#8 (RFC 5208 §5 and RFC 8017 §A.1.2): `n`, `e`, `d`, `p`, `q`, `dp`, `dq`, `qi`.
+fn numbers(der: [u8]) -> [std.bytes.Span; 8] fails { tls.BadDer } {
+    if der.len() > 16_384 { fail tls.BadDer { at: 0 } }
+    let top = tls.DerReader.new(der)
+    let info = top.enter(top.expect(der, 0x30)?)?
+    top.finish()?
+    version_zero(der, mut info)?
+    let algorithm = info.enter(info.expect(der, 0x30)?)?
+    let oid = algorithm.expect(der, 0x06)?
+    if !part(der, tls.der_oid(der, oid)?).eq(OID_RSA) { fail tls.BadDer { at: 0 } }
+    let wrapped = info.over(info.expect(der, 0x04)?.body)?
+    info.finish()?
+    let key = wrapped.enter(wrapped.expect(der, 0x30)?)?
+    wrapped.finish()?
+    version_zero(der, mut key)?
+    let out: [std.bytes.Span; 8] = [std.bytes.Span { off: 0, len: 0 }; 8]
+    for i in 0u64..8 { out[i] = tls.der_uint(der, key.expect(der, 0x02)?)? }
+    key.finish()?
+    out
+}
+
+priv fn version_zero(der: [u8], mut r: tls.DerReader) fails { tls.BadDer } {
+    if !part(der, tls.der_uint(der, r.expect(der, 0x02)?)?).eq([0u8]) { fail tls.BadDer { at: 0 } }
+}
+
+priv fn part(der: [u8], s: std.bytes.Span) -> [u8] from { der } {
+    let from = s.off.to_u64()
+    der[from..from + s.len.to_u64()]
+}
+
+/// The modulus and the exponent of a private key. It proves both primes, so it is slow.
+fn public_part(der: [u8]) -> (Vec<u8>, Vec<u8>) fails { Refused } {
+    defer wipe_stack()
+    check_all(der)?
+}
+
+@inline(never)
+priv fn check_all(der: [u8]) -> (Vec<u8>, Vec<u8>) fails { Refused } {
+    let at = numbers(der) catch { _ => fail Refused {} }
+    let (n, e) = (part(der, at[0]), part(der, at[1]))
+    if !tls.rsa_private_valid(n, e, part(der, at[2]), part(der, at[3]), part(der, at[4]), part(der, at[5]), part(der, at[6]), part(der, at[7])) { fail Refused {} }
+    (std.slice.to_vec(n), std.slice.to_vec(e))
+}
+
+/// Signs the hash of `message`. It does not prove the primes again. The signature is verified before it's given, because
+/// one wrong signature of the CRT gives the private key away (Boneh, DeMillo and Lipton 1997).
+fn sign(der: [u8], pss: bool, hash: tls.HashAlg, message: [u8]) -> Vec<u8> fails { Refused } {
+    defer wipe_stack()
+    sign_and_verify(der, pss, hash, message)?
+}
+
+@inline(never)
+priv fn sign_and_verify(der: [u8], pss: bool, hash: tls.HashAlg, message: [u8]) -> Vec<u8> fails { Refused } {
+    let packed = pack(der)?
+    defer packed.zeroize()
+    let secret = packed.view_of()
+    let (n, k) = (rsa_secret_n(secret), rsa_secret_k(secret))
+
+    let digest: [u8; 64] = [0; 64]
+    let len = hash.len()
+    tls.hash_into(hash, message, mut digest[0..len])
+    let em: [u8; 512] = [0; 512]
+    if pss {
+        // The salt follows from the digest, so the same data gives the same signature.
+        let seed: [u8; 32] = [0; 32]
+        tls.hash_into(.Sha256, "hyper.jose pss salt", mut seed)
+        let salt = tls.rsa_pss_salt(seed, hash, digest[0..len])
+        let bits = rsa_bits(n) - 1
+        let used = (bits + 7) / 8
+        rsa_pss_em_into(hash, digest[0..len], salt.view_of(), used, bits, mut em[k - used..k])
+    } else {
+        encode(hash, digest[0..len], mut em[0..k])
+    }
+
+    // The seed only blinds, and the operation mixes the whole secret into it.
+    let seed: [u8; 32] = [0; 32]
+    defer std.mem.volatile_zero(mut seed)
+    let sha = std.crypto.Sha256.new()
+    sha.update("hyper.jose rsa blind seed")
+    sha.update(secret)
+    sha.update(digest[0..len])
+    sha.finish_into_wipe(mut seed)
+    let sig = rsa_crt_sign(secret, em[0..k], seed) catch { _ => fail Refused {} }
+
+    let check: [u8; 512] = [0; 512]
+    let good: bool = match rsa_exponent(rsa_secret_e(secret)) {
+        .Some(e) => {
+            rsa_ct_pub_modpow_into(sig.view_of(), e, n, mut check[0..k])
+            std.crypto.ct_eq_fixed(check[0..k], em[0..k])
+        },
+        .None => false,
+    }
+    std.mem.volatile_zero(mut check)
+    if !good {
+        std.crypto.Wipe.wipe_in_place(mut sig)
+        fail Refused {}
+    }
+    sig
+}
+
+/// The key in the form that `rsa_crt_sign` reads. It checks what the arithmetic needs, and that the primes make the modulus.
+priv fn pack(der: [u8]) -> std.bytes.Bytes fails { Refused } {
+    let at = numbers(der) catch { _ => fail Refused {} }
+    let (n, e) = (part(der, at[0]), part(der, at[1]))
+    let k = n.len()
+    if k < 256 || k > 512 || !tls.rsa_key_ok(n, e) { fail Refused {} }
+    let limbs = rsa_crt_limbs(k)
+    for i in 2u64..8 { if at[i].len.to_u64() > (if i == 2 { k } else { 8 * limbs }) { fail Refused {} } }
+
+    let (p, q): ([u64; 66], [u64; 66]) = ([0; 66], [0; 66])
+    let (rrp, rrq): ([u64; 66], [u64; 66]) = ([0; 66], [0; 66])
+    let (product, modulus): ([u64; 66], [u64; 66]) = ([0; 66], [0; 66])
+    defer rsa_ct_wipe(mut p)
+    defer rsa_ct_wipe(mut q)
+    defer rsa_ct_wipe(mut rrp)
+    defer rsa_ct_wipe(mut rrq)
+    mont_load_be(mut p, part(der, at[3]))
+    mont_load_be(mut q, part(der, at[4]))
+    mont_load_be(mut modulus, n)
+    rsa_ct_mul_big(mut product, p, q, limbs, limbs)
+    if !mont_eq(product, modulus, 66) { fail Refused {} }
+    rsa_ct_rr(mut rrp, p, limbs)
+    rsa_ct_rr(mut rrq, q, limbs)
+
+    let out = std.bytes.Bytes.with_capacity(rsa_secret_len(k))
+    out.push_u16_be(k.to_u16())
+    out.push_bytes(n)
+    for _ in e.len()..8 { out.push_byte(0) }
+    out.push_bytes(e)
+    for i in 2u64..8 { rsa_push_slot(mut out, part(der, at[i]), k) }
+    mont_store_be(rrp, 8 * limbs, mut out)
+    mont_store_be(rrq, 8 * limbs, mut out)
+    // Both are odd, because their product is.
+    rsa_push_be64(mut out, mont_n0inv(p[0] | 1))
+    rsa_push_be64(mut out, mont_n0inv(q[0] | 1))
+    out
+}
+
+/// EMSA-PKCS1-v1_5-ENCODE (RFC 8017 §9.2): 0x00 0x01, 0xff bytes, 0x00, the DigestInfo. A key has
+/// 256 bytes or more and a DigestInfo at most 83, so the padding is far over its least 8 bytes.
+priv fn encode(hash: tls.HashAlg, digest: [u8], mut em: [u8]) {
+    let info = rsa_digest_info(hash)
+    let len = em.len()
+    let digest_at = len - digest.len()
+    let info_at = digest_at - info.len()
+    for i in 0..len { em[i] = 0xff }
+    em[0] = 0x00
+    em[1] = 0x01
+    em[info_at - 1] = 0x00
+    let _ = std.slice.copy_bytes(mut em[info_at..digest_at], info)
+    let _ = std.slice.copy_bytes(mut em[digest_at..len], digest)
+}

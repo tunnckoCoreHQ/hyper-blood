@@ -23,7 +23,7 @@ provide {
 } { hyper.serve(8080)? }
 ```
 
-`hyper_awslc.Live` is [the cryptography and the TLS](cryptography.md). It checks a token with `EdDSA`, and one with `RS256` or `ES256` runs on Blood's own code.
+`hyper_awslc.Live` is [the cryptography and the TLS](cryptography.md). It checks the signature of every token.
 
 The first two values of `Tokens.Jwt` are the issuer and the audience. A token must be an access token of RFC 9068: the type `at+jwt`, the issuer, the audience, a time to expire, `sub`, `client_id`, `iat` and `jti`.
 

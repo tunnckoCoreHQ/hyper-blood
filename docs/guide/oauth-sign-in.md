@@ -134,7 +134,7 @@ The reason goes to `std.Log`, without tokens, codes or secrets.
 
 ## Limits
 
-- Most providers sign their ID tokens with `RS256`. That check runs on Blood's own code, which nobody has audited, also with `hyper_awslc.Live`.
+- With `hyper_awslc.Live`, AWS-LC checks the signature of the ID token and speaks TLS. Nobody has audited Blood's bindings to it, nor the code that reads the token and compares its claims.
 - `http.Client.Host` reaches only public addresses over HTTPS. For a provider on your machine, see `examples/oauth`. Its `run.sh` also starts a provider.
 - An ID token with a shared secret (`HS256`), encrypted tokens, and a signed answer of UserInfo are not supported.
 - `keep_tokens` writes the tokens into the store as they are. Protect the store as you protect passwords.

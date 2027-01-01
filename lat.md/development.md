@@ -32,7 +32,7 @@ The README and the install page name the version as text, and the check of the d
 
 The script [[tools/move-blood.sh]] makes a move, for a person and for CI. It writes the pin, then the lock of the packages, because the packages of Blood come from the tag of its release.
 
-Then `take.ts` of [[jose]] copies the RSA code again. It asks `blood pkg info` where the package is, because a release can move the cache.
+Then `take.ts` of [[jose#The RSA of Blood's own layer]] copies the RSA code again. It asks `blood pkg info` where the package is, because a release can move the cache.
 
 Last, `blood rewrite` renames in our code what the releases since the last pin renamed. One run covers every release between, so a skipped one needs no move of its own. It changes only Blood code: no manifest and no block of the docs.
 

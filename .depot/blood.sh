@@ -10,7 +10,7 @@
 set -euo pipefail
 
 # What every move changes. `blood rewrite` can change more, and `take_rewrite` judges that.
-files=(README.md docs/guide/install.md package.lock pkg/hyper/jose/rsa/taken.blood workspace.blood)
+files=(README.md docs/guide/install.md package.lock pkg/hyper/unaudited/taken.blood workspace.blood)
 body=$RUNNER_TEMP/body.md
 rewritten=$RUNNER_TEMP/rewritten.txt
 # The diff of a rewrite, in bytes, without the lines around a change.
@@ -21,7 +21,7 @@ pack() {
   git add --all --intent-to-add
   {
     echo "lock=$(gzip -c package.lock | base64 -w 0)"
-    echo "rsa=$(gzip -c pkg/hyper/jose/rsa/taken.blood | base64 -w 0)"
+    echo "rsa=$(gzip -c pkg/hyper/unaudited/taken.blood | base64 -w 0)"
     echo "rewrite=$(git diff --binary HEAD -- . "${files[@]/#/:!}" | gzip -c | base64 -w 0)"
   } >> "$GITHUB_OUTPUT"
 }
@@ -58,7 +58,7 @@ open() {
   take_rewrite
   bash tools/move-blood.sh pin "$VERSION"
   base64 -d <<< "$LOCK" | gunzip > package.lock
-  base64 -d <<< "$RSA" | gunzip > pkg/hyper/jose/rsa/taken.blood
+  base64 -d <<< "$RSA" | gunzip > pkg/hyper/unaudited/taken.blood
 
   mapfile -t -O "${#files[@]}" files < "$rewritten"
   changed="\`blood rewrite\` changed no code."

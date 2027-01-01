@@ -27,7 +27,7 @@ defer hyper.jose.Signer.wipe(move signer)
 let token = hyper.jose.sign(signer, r#"{"iss":"https://id.example","aud":"api","sub":"ada","exp":1900000000}"#, "at+jwt")?
 ```
 
-A `Signer` is linear. A program that does not wipe it does not compile. Keep one signer for as long as the program signs, because an RSA key proves its primes when it loads, and that is slow.
+A `Signer` is linear. A program that does not wipe it does not compile. Keep one signer for as long as the program signs, because an RSA key is slow to load: about 1 ms with AWS-LC, and 55 ms with `hyper.Unaudited`.
 
 Two threads cannot use one signer at the same time. A server runs operations on [several threads](server.md#slow-operations), so a layer holds its keys in a mutex. `hyper.jose.Signers` loads them, signs with them and wipes them:
 
@@ -92,20 +92,22 @@ To publish your keys, add `signer.verifier()` to a set and answer with `set.to_j
 
 ## Algorithms
 
-| Algorithm | Verify | Sign | On AWS-LC |
-| --- | --- | --- | --- |
-| `HS256`, `HS384`, `HS512` | Yes | Yes | Yes |
-| `EdDSA` with Ed25519 | Yes | Yes | Yes |
-| `ES256`, `ES384` | Yes | Yes | No |
-| `PS256`, `PS384`, `PS512` | Yes | Yes | No |
-| `RS256`, `RS384`, `RS512` | Yes | Yes | No |
+These sign and verify, and all of them run on [the cryptography that `main` provides](cryptography.md):
 
-The ones with `No` run on Blood's own code in every app.
+- `HS256`, `HS384`, `HS512`
+- `RS256`, `RS384`, `RS512`
+- `PS256`, `PS384`, `PS512`
+- `ES256`, `ES384`
+- `EdDSA` with Ed25519
+
+With AWS-LC, `PS*` and `ES*` take a random number, so the same JSON gives another token each time.
+
+Every other name, such as `none`, `ES512` or `ES256K`, is refused with `UnsupportedAlg`.
 
 ## Limits
 
-- There is no `ES512`, because Blood has no P-521.
-- RSA keys have 2048 to 4096 bits, and an exponent of 65537 or more. RSA keys are not generated here. This command makes one with [`jose`](https://github.com/panva/jose) for JavaScript, in a folder with that package:
+- There is no `ES512`, because Blood's service for cryptography has no P-521.
+- RSA keys have 2048 to 4096 bits, and an odd exponent from 65537 up to 33 bits. A private key also needs two primes of about the same size that are not close together. RSA keys are not generated here. This command makes one with [`jose`](https://github.com/panva/jose) for JavaScript, in a folder with that package:
 
   ```sh
   bun -e 'import * as j from "jose"; const k = await j.generateKeyPair("RS256", { extractable: true }); console.log(JSON.stringify({ ...await j.exportJWK(k.privateKey), alg: "RS256", kid: "1" }))'

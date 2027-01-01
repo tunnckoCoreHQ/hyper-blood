@@ -3,7 +3,7 @@
 The license of this repo is in [LICENSE](LICENSE). It builds on three other projects, all under the MIT License.
 
 - **Hyper**, https://github.com/pontusab/hyper: the behavior, and parts of the tests, follow it. Copyright (c) 2026 Midday Labs AB
-- **Blood**, https://github.com/anomalyco/blood: the file `pkg/hyper/jose/rsa/taken.blood` is copied from its package `tls`. Copyright (c) 2026 Anomaly
+- **Blood**, https://github.com/anomalyco/blood: the file `pkg/hyper/unaudited/taken.blood` is copied from its package `tls`. Copyright (c) 2026 Anomaly
 - **blood-nix**, https://github.com/grisetio/blood-nix: the way that `flake.nix` patches Blood and seals its standard library again. Copyright (c) 2026 grisetio
 
 ## MIT License

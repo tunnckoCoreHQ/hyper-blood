@@ -77,7 +77,8 @@ pub fn KeySet.verify(s: KeySet, token: str) -> Jws needs { crypto.Crypto } fails
 priv fn verify_parts(k: Key, token: [u8], move p: Parts) -> Jws needs { crypto.Crypto } fails { Error } {
     if p.header.alg != k.alg() { fail .WrongAlg }
     let sig = unb64(token[p.signed + 1..token.len()])?
-    if !k.verify_bytes(token[0..p.signed], sig.view_of()) { fail .BadSignature }
+    let good: bool = k.check(token[0..p.signed], sig.view_of()) catch { crypto.Error.Unsupported => fail no_layer(k.alg()), _ => fail .BadSignature }
+    if !good { fail .BadSignature }
     let payload = unb64(token[p.dot + 1..p.signed])?
     Jws { header: p.header, payload }
 }

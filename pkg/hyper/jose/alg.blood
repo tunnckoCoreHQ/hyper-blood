@@ -1,8 +1,7 @@
 /// `hyper.jose`: signed JSON (JWS, JWK, JWKS, JWT). A key is bound to one algorithm when it's made, so the
 /// header of a token can never choose how a key is used.
 ///
-/// `HS*` and `EdDSA` run on the layer of `crypto.Crypto` that the app provides. `RS*`, `PS*` and `ES*` run on the
-/// code of Blood in `pkg/tls` with every layer, and nobody has audited that.
+/// Every signature runs on the layer of `crypto.Crypto` that the app provides.
 namespace hyper.jose
 
 /// A signature algorithm of RFC 7518 and RFC 8037. `none` has no value here.
@@ -47,14 +46,11 @@ pub fn Alg.is_symmetric(a: Alg) -> bool { a.kty() is .Oct }
 
 priv fn is_pss(a: Alg) -> bool { a is .PS256 | .PS384 | .PS512 }
 
-/// EdDSA hashes by itself, and never asks.
-priv fn hash_of(a: Alg) -> tls.HashAlg {
-    match a {
-        .HS384 | .RS384 | .PS384 | .ES384 => .Sha384,
-        .HS512 | .RS512 | .PS512 => .Sha512,
-        _ => .Sha256,
-    }
-}
+/// The bytes of the tag of `HS*`.
+priv fn hash_len(a: Alg) -> u64 { match a { .HS384 => 48, .HS512 => 64, _ => 32 } }
+
+priv fn rsa_padding(a: Alg) -> crypto.rsa.Padding { if is_pss(a) { .Pss } else { .Pkcs1v15 } }
+priv fn rsa_digest(a: Alg) -> crypto.rsa.Digest { match a { .RS384 | .PS384 => .Sha384, .RS512 | .PS512 => .Sha512, _ => .Sha256 } }
 
 /// Why a key or a token is refused.
 @derive(Eq, Show)

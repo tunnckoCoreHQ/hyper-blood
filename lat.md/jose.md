@@ -1,6 +1,6 @@
 # JOSE
 
-The folder `pkg/hyper/jose` signs and verifies tokens for every part that needs one: the JWT plugin, OAuth and OpenID. It adds the JSON formats, and leaves the cryptography to the layer of the app and to Blood.
+The folder `pkg/hyper/jose` signs and verifies tokens for every part that needs one: the JWT plugin, OAuth and OpenID. It adds the JSON formats, and leaves the cryptography to the layer of the app.
 
 ## Keys choose the algorithm
 
@@ -10,7 +10,9 @@ This closes the attack where a public RSA key becomes the secret of an `HS256` t
 
 ## Which code signs
 
-`HS*` and `EdDSA` go through `crypto.Crypto`, so `main` chooses AWS-LC or Blood for them. `RS*`, `PS*` and `ES*` call the code of Blood in every app.
+Every algorithm goes through `crypto.Crypto`, so `main` chooses AWS-LC or Blood for all of them, as [[0006-main-names-the-cryptography]] says.
+
+The service hashes the message itself, and reads and writes an ECDSA signature as `r || s`, like JOSE. It takes an RSA key as PKCS#8, so [[pkg/hyper/jose/signer.blood]] writes that from the members of the JWK when the key loads.
 
 For an Ed25519 key of small order, one signature fits many messages. So [[pkg/hyper/jose/key.blood]] refuses such a key when it is made, before a layer sees it.
 
@@ -18,7 +20,10 @@ For an Ed25519 key of small order, one signature fits many messages. So [[pkg/hy
 
 The compiler refuses a program that drops a signer without a wipe. A key that verifies is a plain value, because most of them are public.
 
-An RSA signer also keeps the checked form of its key. Loading one proves both primes, which takes two seconds in a build without optimization, so no function takes a JWK and signs in one step.
+A private key signs once when it loads, and the public half checks that. So a key with a wrong part never signs a token. An RSA key is slow to load, so no function takes a JWK and signs in one step.
+
+- **The primes.** AWS-LC compares the parts of an RSA key and does not prove that the primes are primes. A number that is none gives a wrong signature, which the first one shows. Blood's own layer proves them, which takes two seconds in a build without optimization.
+- **Close primes.** Anybody finds them from the modulus, and AWS-LC does not look. So `are_good_primes` in [[pkg/hyper/jose/signer.blood]] refuses them before a layer sees the key.
 
 A layer holds its keys as [[pkg/hyper/jose/signers.blood]], in a mutex, because a signer is not made for two threads at once. The mutex is a part of the type and cannot hide inside of `Signers`: Blood takes no linear struct as the state of a shared layer, only the mutex itself.
 
@@ -27,7 +32,7 @@ A layer holds its keys as [[pkg/hyper/jose/signers.blood]], in a mutex, because 
 A signer wipes its key, and the functions that load, make or use a key wipe their own copies. A reader needs another bug that shows the memory of the server, so this is a second line of defense.
 
 - **The text of a JWK.** [[pkg/hyper/jose/signer.blood]] wipes the members that it reads out of a private JWK. The text that the caller passes in belongs to the caller, and so does the one that `generate_jwk` returns.
-- **The stack after RS256.** The compiler keeps parts of the primes in places without a name, which no wipe of a variable reaches. So [[pkg/hyper/jose/rsa/rsa.blood]] overwrites 64 KiB of the stack after each use of the key. The time of a signature does not change by more than the noise.
+- **The stack after RSA on Blood's own layer.** The compiler keeps parts of the primes in places without a name, which no wipe of a variable reaches. So [[pkg/hyper/unaudited/rsa.blood]] overwrites 64 KiB of the stack after each use of the key. AWS-LC needs no such wipe.
 - **A function that only wipes.** LLVM before version 21 can [drop its call](https://github.com/anomalyco/blood/issues/7226) in a release build, and the Clang of Ubuntu 24.04 is version 18. Such a function ends with `let _ = 0u8.black_box()`. The ones in the copied RSA code have no such line, because the compiler puts them into their callers, where they stay.
 
 The secrets of sessions and API keys are not wiped. They come with each request, and the server holds them in many places.
@@ -44,25 +49,23 @@ It runs each algorithm with both layers of [[0006-main-names-the-cryptography]],
 
 It runs on Linux with x86-64, does not see registers, and tests one build with one version of LLVM.
 
-### What Blood leaves
+### What the layers leave
 
-Blood signs with `ES256`, `PS256` and, without AWS-LC, `EdDSA`. It leaves parts of the key on the stack, with every version of LLVM from 18 to 23. `EdDSA` with AWS-LC leaves nothing. The script prints this as a note and does not fail.
+`ES256` leaves the key and the nonce on the stack with both layers, until another call overwrites them. `EdDSA` leaves parts of the key with Blood's own code, and nothing with AWS-LC.
 
-After `ES256` the whole key and the whole nonce stay there until another call overwrites them. We do not wipe behind those packages, because the fix belongs in them. When a note is gone, remove the layer from `leaves` of that algorithm in the script.
+The bindings of Blood to AWS-LC hold the key of `ES256` only in numbers on the heap that they clear, so its copy on the stack is from AWS-LC itself. We do not wipe behind either of them, because the fix belongs there.
 
-## RS256 comes from a copy
+The script prints this as a note and does not fail. When a note is gone, remove the layer from `leaves` of that algorithm in the script.
 
-The RSA private operation of `pkg/tls` is private to that package, and its public functions sign with PSS only. OpenID Connect requires `RS256`, so the folder `pkg/hyper/jose/rsa` has a copy.
+## The RSA of Blood's own layer
 
-The script `take.ts` writes [[pkg/hyper/jose/rsa/taken.blood]] from the commit in `package.lock`. It changes names and no arithmetic, and `take.ts check` proves that. CI does not run it.
+The RSA private operation of `pkg/tls` is private to that package, and its public functions sign with PSS only, for a key that they prove again. So the folder `pkg/hyper/unaudited` has a copy for `hyper.Unaudited`.
 
-When Blood gets a new version, run the script again. When `pkg/tls` exports a PKCS#1 v1.5 signature, delete the folder.
+The script `take.ts` writes [[pkg/hyper/unaudited/taken.blood]] from the commit in `package.lock`. It changes names and no arithmetic, and `take.ts check` proves that. CI does not run it.
 
-The file [[pkg/hyper/jose/rsa/rsa.blood]] adds only the padding, and verifies each signature before it leaves. One wrong signature would give the private key away.
+When Blood gets a new version, run the script again. When `crypto.Unaudited` has RSA, delete the folder.
 
-## Signatures of ECDSA
-
-JOSE writes `r || s`, and `pkg/tls` reads and writes DER. The conversion is in [[pkg/hyper/jose/key.blood]], and `pkg/tls` still checks the range of both numbers.
+The file [[pkg/hyper/unaudited/rsa.blood]] reads the PKCS#8, adds the padding, and verifies each signature before it leaves. One wrong signature would give the private key away. It proves the primes when a signer loads, and not again for each signature.
 
 ## Remote keys
 
@@ -86,6 +89,6 @@ It refuses a wrong token also on a public route, because the client believes tha
 
 The folder `pkg/hyper/jose/testdata` holds the examples of the RFCs, the JWS and JWK sets of Project Wycheproof, and tokens of `jose` for JavaScript.
 
-The tests of [[pkg/hyper_awslc/awslc_tests.blood]] run the vectors with AWS-LC too. They also check that a token or a password hash of one layer is good for the other.
+The tests of [[pkg/hyper_awslc/awslc_tests.blood]] run the vectors with AWS-LC too. They also check that a token with each algorithm and a password hash of one layer are good for the other, and that both refuse the same broken and weak keys.
 
-The script `cross.ts` makes the JavaScript tokens. It also checks the tokens of Blood with `jose`, which CI does not run. The test names each Wycheproof vector whose answer differs here, with the reason.
+The script `cross.ts` makes the JavaScript tokens. It also checks the tokens of both layers with `jose`, which CI does not run. The script `weak.ts` makes the weak RSA keys. The test names each Wycheproof vector whose answer differs here, with the reason.

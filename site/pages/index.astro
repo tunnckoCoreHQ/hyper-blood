@@ -260,7 +260,7 @@ blood pkg lock`;
       <a class={`${action} border border-border hover:border-muted-foreground`} href={repo}>GitHub</a>
     </div>
     <p class="mt-8 max-w-[62ch] border-s-2 border-(--failure) ps-4 leading-relaxed text-pretty">
-      <strong class="font-semibold text-(--failure)">Not for production.</strong> Blood is a pre-alpha language. HMAC, Ed25519 and TLS can run on AWS-LC, but RSA and ECDSA tokens, and the code of Blood around that library, are unaudited. The sign-in parts build on them. A runtime trap in a handler ends its process and every request that is open there, and the supervisor then starts the server again.
+      <strong class="font-semibold text-(--failure)">Not for production.</strong> Blood is a pre-alpha language. Signatures, password hashes and TLS can run on AWS-LC, but Blood's bindings to that library, and the sign-in parts that build on them, are unaudited. A runtime trap in a handler ends its process and every request that is open there, and the supervisor then starts the server again.
     </p>
   </section>
 

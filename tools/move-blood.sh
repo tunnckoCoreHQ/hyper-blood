@@ -50,7 +50,7 @@ case "${1:-}" in
   lock)
     blood pkg lock
     blood pkg fetch
-    node pkg/hyper/jose/rsa/take.ts
+    node pkg/hyper/unaudited/take.ts
     ;;
   rewrite)
     old=${2:-$(git show HEAD:workspace.blood | pinned /dev/stdin)}

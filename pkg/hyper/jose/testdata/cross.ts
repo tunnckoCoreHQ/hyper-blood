@@ -30,15 +30,15 @@ if (command === "make") {
 if (command === "check") {
   const keys = new Map((await Bun.file(file).json()).map((r: { alg: string; jwk: string }) => [r.alg, JSON.parse(r.jwk)]))
   const text = await Bun.stdin.text()
-  const seen = new Set<string>()
+  const seen: string[] = []
   for (const [, token] of text.matchAll(/token (eyJ[\w.-]+)/g)) {
     const { alg } = jose.decodeProtectedHeader(token)
     const { d, p, q, dp, dq, qi, ...jwk } = keys.get(alg!) as jose.JWK
     const { payload } = await jose.jwtVerify(token, await jose.importJWK(jwk, alg), { algorithms: [alg!], audience: "api", typ: "JWT" })
     if (payload.sub !== "ada") throw new Error(`${alg}: wrong sub`)
-    seen.add(alg!)
+    seen.push(alg!)
   }
-  const missing = algs.filter((a) => !seen.has(a))
-  if (missing.length > 0) throw new Error(`no token for ${missing}`)
-  console.log(`jose accepts ${seen.size} tokens of Blood: ${[...seen]}`)
+  const missing = algs.filter((a) => seen.filter((x) => x === a).length < 2)
+  if (missing.length > 0) throw new Error(`no token of both layers for ${missing}`)
+  console.log(`jose accepts ${seen.length} tokens, ${algs.length} algorithms with each of the two layers`)
 }

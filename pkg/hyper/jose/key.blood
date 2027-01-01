@@ -34,7 +34,7 @@ priv fn bad_key(why: str) -> Error { .BadKey { why: why.clone() } }
 /// A shared secret for `HS256`, `HS384` or `HS512`, as long as the hash or longer (RFC 7518 §3.2).
 pub fn Key.secret(alg: Alg, secret: [u8], kid: str = "") -> Key fails { Error } {
     if !alg.is_symmetric() { fail bad_key("${alg.name()} takes no shared secret") }
-    let least = hash_of(alg).len()
+    let least = hash_len(alg)
     if secret.len() < least { fail bad_key("the secret has ${secret.len()} bytes and ${alg.name()} needs $least or more") }
     Key { alg, kid: kid.clone(), a: std.slice.to_vec(secret) }
 }
@@ -68,7 +68,7 @@ pub fn Key.ed25519(x: [u8], kid: str = "") -> Key fails { Error } {
     Key { alg: .EdDSA, kid: kid.clone(), a: std.slice.to_vec(x) }
 }
 
-/// Whether `x` is a point of small order, for which a signature fits many messages, or no canonical encoding. AWS-LC takes them.
+/// Whether `x` is a point of small order, for which a signature fits many messages, or no canonical encoding.
 priv fn is_weak_point(x: [u8]) -> bool requires x.len == 32 {
     let y: [u8; 32] = [0; 32]
     let _ = std.slice.copy_bytes(mut y, x)
@@ -86,6 +86,9 @@ priv const WEAK_Y: [str; 5] = [
     "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
 ]
 
+/// What a key or a token with `alg` gets when the layer of the app does not have it, such as Blood's `crypto.Unaudited` alone.
+priv fn no_layer(alg: Alg) -> Error { bad_key("the cryptography that main provides has no ${alg.name()}") }
+
 /// The tag of `HS256`, `HS384` or `HS512`.
 priv fn hmac(alg: Alg, key: [u8], data: [u8]) -> Vec<u8> needs { crypto.Crypto } fails { crypto.Error } {
     match alg {
@@ -96,85 +99,33 @@ priv fn hmac(alg: Alg, key: [u8], data: [u8]) -> Vec<u8> needs { crypto.Crypto }
 }
 
 /// Whether `sig` signs `data`. The algorithm is the one of the key and nothing else.
-pub fn Key.verify_bytes(k: Key, data: [u8], sig: [u8]) -> bool needs { crypto.Crypto } {
-    let hash = hash_of(k.alg)
-    let n = hash.len()
-    let digest: [u8; 64] = [0; 64]
+pub fn Key.verify_bytes(k: Key, data: [u8], sig: [u8]) -> bool needs { crypto.Crypto } { k.check(data, sig) ?? false }
+
+/// The same, and it fails when the layer of the app cannot say it.
+fn Key.check(k: Key, data: [u8], sig: [u8]) -> bool needs { crypto.Crypto } fails { crypto.Error } {
+    let key = k.a.view_of()
     match k.alg.kty() {
         .Oct => {
-            if k.a.len() < n || sig.len() != n { return false }
-            let tag = hmac(k.alg, k.a.view_of(), data) ?? return false
+            let n = hash_len(k.alg)
+            if key.len() < n || sig.len() != n { return false }
+            let tag = hmac(k.alg, key, data)?
             let same = std.crypto.ct_eq(tag, sig)
             std.crypto.Wipe.wipe_in_place(mut tag)
             same
         },
-        .Rsa => {
-            tls.hash_into(hash, data, mut digest[0..n])
-            let r = if is_pss(k.alg) {
-                try tls.rsa_pss_verify(k.a.view_of(), k.b.view_of(), hash, digest[0..n], sig)
-            } else {
-                try tls.rsa_pkcs1_verify(k.a.view_of(), k.b.view_of(), hash, digest[0..n], sig)
-            }
-            r.is_ok()
-        },
-        .P256 | .P384 => {
-            let curve: tls.Curve = if k.alg is .ES256 { .P256 } else { .P384 }
-            let half = curve.len()
-            if sig.len() != 2 * half { return false }
-            tls.hash_into(hash, data, mut digest[0..n])
-            let der = ecdsa_der(sig[0..half], sig[half..2 * half])
-            let r = try tls.ecdsa_verify(curve, k.a.view_of(), digest[0..n], der.view_of())
-            r.is_ok()
-        },
+        .Rsa => crypto.Crypto.rsa_verify(key, k.b.view_of(), rsa_padding(k.alg), rsa_digest(k.alg), data, sig)?,
+        .P256 => sig.len() == 64 && crypto.p256.PublicKey.from_uncompressed(key)?.verify(data, crypto.p256.Signature.from_bytes(sig)?)?,
+        .P384 => sig.len() == 96 && crypto.p384.PublicKey.from_uncompressed(key)?.verify(data, crypto.p384.Signature.from_bytes(sig)?)?,
         .Ed25519 => {
-            if k.a.len() != 32 || sig.len() != 64 { return false }
+            if key.len() != 32 || sig.len() != 64 { return false }
             let s: [u8; 64] = [0; 64]
             let _ = std.slice.copy_bytes(mut s, sig)
-            crypto.Crypto.ed25519_verify(tls.array32(k.a.view_of()), data, s)
+            crypto.Crypto.ed25519_verify(tls.array32(key), data, s)
         },
     }
 }
 
-/// JOSE writes an ECDSA signature as `r || s`, and `pkg/tls` reads DER. Both halves have at most
-/// 48 bytes, so every length fits one byte.
-priv fn ecdsa_der(r: [u8], s: [u8]) -> Vec<u8> {
-    let body: Vec<u8> = []
-    der_int(mut body, r)
-    der_int(mut body, s)
-    let out: Vec<u8> = [0x30, body.len().to_u8()]
-    out.append_move(move body)
-    out
-}
-
-priv fn push_all(mut out: Vec<u8>, more: [u8]) {
-    for b in more { out.push(b) }
-}
-
-priv fn der_int(mut out: Vec<u8>, x: [u8]) {
-    let at: u64 = 0
-    while at + 1 < x.len() && x[at] == 0 { at += 1 }
-    let sign: u64 = if x[at] >= 0x80 { 1 } else { 0 }
-    out.push(0x02)
-    out.push((x.len() - at + sign).to_u8())
-    if sign == 1 { out.push(0) }
-    push_all(mut out, x[at..x.len()])
-}
-
-priv fn ecdsa_raw(der: [u8], half: u64) -> Vec<u8> fails { tls.BadDer } {
-    let outer = tls.DerReader.new(der)
-    let seq = outer.expect(der, 0x30)?
-    let r = outer.enter(seq)?
-    let out: Vec<u8> = []
-    for _ in 0..2 {
-        let item = r.next(der)?
-        let span = tls.der_uint(der, item)?
-        let from = span.off.to_u64()
-        let len = span.len.to_u64()
-        for _ in len..half { out.push(0) }
-        push_all(mut out, der[from..from + len])
-    }
-    out
-}
+priv fn push_all(mut out: Vec<u8>, more: [u8]) { for b in more { out.push(b) } }
 
 /// The members of a JWK that say which key it is.
 priv struct Parsed { ms: Vec<Member>, kty: Kty, kid: str, alg: Option<Alg> }
