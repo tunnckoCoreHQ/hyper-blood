@@ -8,8 +8,10 @@ name: auto-release
 # and the merge queue run as for any other pull request. The merge changes the
 # version, so release.yml then makes the tag, the GitHub release, and the
 # deploy, and the job waits for them too. Without such a commit it does nothing,
-# and says why. The same is true while an issue with the label "hold release" is
-# open.
+# and says why.
+#
+# While an issue with the label "hold release" is open, the job only opens or
+# updates the release PR, with the label "do not merge", and ends.
 #
 # A failure opens or updates one issue, which the next good run closes.
 
@@ -51,10 +53,11 @@ jobs:
         env:
           OLD: ${{ steps.plan.outputs.old }}
           VERSION: ${{ steps.plan.outputs.version }}
+          HELD: ${{ steps.plan.outputs.held }}
         run: bash .depot/run.sh bash .depot/auto-release.sh open
       - name: Approve the release PR
         id: approve
-        if: steps.plan.outputs.version != ''
+        if: steps.plan.outputs.version != '' && steps.plan.outputs.held == ''
         env:
           APPROVER_TOKEN: ${{ secrets.OLSTENLARCK_HQ_PAT }}
           PR: ${{ steps.pr.outputs.pr }}

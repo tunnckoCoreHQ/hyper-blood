@@ -3,10 +3,10 @@
 #
 #   plan        Prints the outputs `old` and `version` when a commit since the last release changed
 #               something that a user gets. Only those commits decide the version: a `feat` or a
-#               breaking change raises the minor version, anything else the patch. An open issue
-#               with the label "hold release" holds the release, and then it prints no output.
-#   open        OLD, VERSION. Writes the version into the packages and the docs, and opens the
-#               pull request.
+#               breaking change raises the minor version, anything else the patch. The output `held`
+#               names the open issues with the label "hold release", and is empty without one.
+#   open        OLD, VERSION, HELD. Writes the version into the packages and the docs, and opens the
+#               pull request. With HELD, the pull request gets the label "do not merge" and no auto-merge.
 #   published   VERSION. Waits for the GitHub release that release.yml makes after the merge, and then
 #               for the site, which has to name the version.
 #   report      FAILURE. Opens or updates the issue about a release that failed.
@@ -21,11 +21,7 @@ plan() {
   local held old current commits subjects bodies minor patch
 
   # Without an answer from GitHub the script stops here, so it never misses a hold.
-  held=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --label "hold release" --json number,title --jq '.[] | "#\(.number) \(.title)"')
-  if [ -n "$held" ]; then
-    printf 'No release. An open issue with the label "hold release" holds it:\n%s\n' "$held"
-    return
-  fi
+  held=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --label "hold release" --json number --jq 'map("#\(.number)") | join(" ")')
 
   old=$(git tag --list 'v[0-9]*' --sort=-v:refname | head -n 1)
   old=${old#v}
@@ -54,27 +50,31 @@ plan() {
   else
     version=${old%%.*}.$minor.$((patch + 1))
   fi
-  printf 'old=%s\nversion=%s\n' "$old" "$version" | tee -a "$GITHUB_OUTPUT"
+  if [ -n "$held" ]; then echo "The release PR only waits, because an open issue with the label \"hold release\" holds the release: $held"; fi
+  printf 'old=%s\nversion=%s\nheld=%s\n' "$old" "$version" "$held" | tee -a "$GITHUB_OUTPUT"
 }
 
 open() {
-  local escaped=${OLD//./\\.} files noble
+  local escaped=${OLD//./\\.} files noble holds="The label \`do not merge\` holds the release."
   sed -i -E "s/^( *version: )\"$escaped\"/\1\"$VERSION\"/" pkg/*/package.blood
   sed -i -E "s/(tag: \"|hyper-blood@)v$escaped\b/\1v$VERSION/g" README.md docs/guide/*.md
   # The install page names the noble-blood of the release, and not the one that `master` moved to since.
   noble=$(sed -n 's/.*noble-blood\.git", [a-z]*: "\([^"]*\)".*/\1/p' pkg/hyper_noble/package.blood | head -n 1)
   sed -i "s/noble-blood@[^ ]*/noble-blood@$noble/" docs/guide/install.md
   mapfile -t files < <(git diff --name-only)
+  if [ -n "$HELD" ]; then
+    holds="**This release waits for $HELD.** The label \`do not merge\` holds it. The next run after that issue is closed takes the label away and releases."
+  fi
 
   cat > "$body" << BODY
 The merge of this pull request releases hyper-blood $VERSION. The workflow \`auto-release\` made it, because \`master\` has changes since $OLD.
 
 It writes the version into the packages and into the install steps. [These changes](https://github.com/$GITHUB_REPOSITORY/compare/v$OLD...master) go out with it.
 
-The label \`do not merge\` holds the release. Do not push to this branch, because the next run writes it again.
+$holds Do not push to this branch, because the next run writes it again.
 BODY
   printf '%s\n' "${files[@]}" > "$RUNNER_TEMP/files.txt"
-  bash .depot/land.sh open release/master "chore: release hyper-blood $VERSION" "$body" "${files[@]}"
+  HOLD=$([ -n "$HELD" ] && echo on || echo off) bash .depot/land.sh open release/master "chore: release hyper-blood $VERSION" "$body" "${files[@]}"
 }
 
 approve() {

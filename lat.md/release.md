@@ -34,11 +34,11 @@ Any run can release what is on `master`. So a pull request that must wait for ot
 
 ### Hold the release
 
-An open issue with the label "hold release" holds every automatic release, for a series of pull requests that belong together.
+An open issue with the label "hold release" holds every automatic release, for a series of pull requests that belong together, or until a person has looked at the release.
 
-The run then releases nothing, ends green, and prints the number and the title of the issue. After somebody closes the issue, the next run releases what waits.
+The run still opens or updates the release PR, so everybody sees what waits. The PR gets the label "do not merge" and names the issue. The run does not approve it, turns auto-merge off, and ends green. After somebody closes the issue, the next run takes the label away and releases.
 
-The hold is an issue and not a setting, because its text says who waits for what, and everybody sees it in the list. A run that cannot read the issues fails, so it never misses a hold. The label does not stop a release PR that is already open: that one needs the label "do not merge".
+The hold is an issue and not a setting, because its text says who waits for what, and everybody sees it in the list. A run that cannot read the issues fails, so it never misses a hold. An issue that somebody opens while a run already waits for its merge comes too late: that PR needs the label "do not merge" by hand.
 
 ### What makes a release
 
@@ -56,6 +56,6 @@ The workflow opens the release PR from the branch `release/master`, and approves
 
 It waits for the merge, the GitHub release, and the site of the new version.
 
-The label "do not merge" on the release PR holds the release, and the run then ends without a failure. Any other failure opens or updates one issue, and the next good run closes it.
+The label "do not merge" on the release PR holds the release, and the run then ends without a failure. A run takes away only the label that the workflow put there, so the one of a person holds until that person removes it. Any other failure opens or updates one issue, and the next good run closes it.
 
 A version that has no tag is a failure too: then [[.depot/workflows/release.yml]] stopped after the merge. Run it again before the next release. When only the site failed, the tag exists, and a new run would ship the nightly. Then run only the failed job again.
