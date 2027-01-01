@@ -3,7 +3,9 @@
 #
 #   land.sh open <branch> <title> <body file> <file>...
 #       Commits the files as they are in the checkout, opens or updates the one pull request of the
-#       branch, and turns on auto-merge. Writes the outputs `pr` and `commit`.
+#       branch, and turns on auto-merge. Writes the outputs `pr` and `commit`. With HOLD=on, the pull
+#       request gets the label "do not merge" in place of auto-merge. With HOLD=off, that label goes
+#       when this bot put it there. The one of a person stays.
 #   land.sh approve <pr> <commit> <file>...
 #       Approves the pull request with APPROVER_TOKEN, the other account that the branch rules want.
 #       Only a pull request of this bot, only at that commit, and only when it changes no other file.
@@ -23,9 +25,28 @@ set -euo pipefail
 repo=repos/$GITHUB_REPOSITORY
 base=master
 bot='depot-code-access[bot]'
+label='do not merge'
 
 open_pr() { # open_pr <branch> <jq path>
   gh api "$repo/pulls?state=open&base=$base&head=$GITHUB_REPOSITORY_OWNER:$1" --jq ".[] | select(.user.login == \"$bot\") | $2"
+}
+
+hold() {
+  gh api "$repo/issues/$1/labels" -f "labels[]=$label" --jq '"Labels: " + (map(.name) | join(", "))'
+  if [ "$(gh api "$repo/pulls/$1" --jq '.auto_merge != null')" = true ]; then
+    gh pr merge "$1" --repo "$GITHUB_REPOSITORY" --disable-auto
+  fi
+}
+
+let_go() {
+  local by
+  if [ "$(gh api "$repo/issues/$1" --jq "any(.labels[]; .name == \"$label\")")" != true ]; then return; fi
+  by=$(gh api --paginate "$repo/issues/$1/events" --jq ".[] | select(.event == \"labeled\" and .label.name == \"$label\") | .actor.login" | tail -n 1)
+  if [ "$by" = "$bot" ]; then
+    gh api -X DELETE "$repo/issues/$1/labels/${label// /%20}" --jq '"Labels: " + (map(.name) | join(", "))'
+  else
+    echo "::warning::$by put the label \"$label\" on the pull request $1, so it stays."
+  fi
 }
 
 open() {
@@ -35,6 +56,10 @@ open() {
   tree=$(for file in "$@"; do
     jq -n --arg path "$file" --rawfile content "$file" '{path: $path, mode: "100644", type: "blob", content: $content}'
   done | jq -s --arg base "$GITHUB_SHA" '{base_tree: $base, tree: .}' | gh api "$repo/git/trees" --input - --jq .sha)
+
+  # Before the branch moves, because an approval and auto-merge of an earlier run can still be there.
+  number=$(open_pr "$branch" .number)
+  if [ "${HOLD:-}" = on ] && [ -n "$number" ]; then hold "$number"; fi
 
   # A run that finds its own change again keeps the commit, and with it the checks and the approval.
   # GitHub signs a commit that the API makes. The branch moves only once, because GitHub closes a
@@ -49,7 +74,6 @@ open() {
     fi
   fi
 
-  number=$(open_pr "$branch" .number)
   if [ -n "$number" ]; then
     gh api -X PATCH "$repo/pulls/$number" -f title="$title" -F body=@"$body" --jq .html_url
   else
@@ -58,6 +82,11 @@ open() {
   echo "https://github.com/$GITHUB_REPOSITORY/pull/$number at $commit"
   printf 'pr=%s\ncommit=%s\n' "$number" "$commit" >> "$GITHUB_OUTPUT"
 
+  if [ "${HOLD:-}" = on ]; then
+    hold "$number"
+    return
+  fi
+  if [ "${HOLD:-}" = off ]; then let_go "$number"; fi
   gh pr merge "$number" --repo "$GITHUB_REPOSITORY" --squash --auto
 }
 
@@ -126,8 +155,12 @@ wait_for_merge() {
         out=0
         failed=$(gh api --paginate "$repo/commits/${state#* }/check-runs" --jq '.check_runs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | .name') || failed=
         if [ "$failed" = "hold / label" ]; then
-          echo "::warning::The label \"do not merge\" holds the pull request $pr."
-          return
+          if [ "$(gh api "$repo/issues/$pr" --jq "any(.labels[]; .name == \"$label\")")" = true ]; then
+            echo "::warning::The label \"$label\" holds the pull request $pr."
+            return
+          fi
+          # The label is gone, and its check has not run again yet.
+          failed=
         fi
         if [ -n "$failed" ]; then
           echo "::error::A check of the pull request $pr failed: ${failed//$'\n'/, }"
