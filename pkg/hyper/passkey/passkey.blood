@@ -1,0 +1,413 @@
+/// Passkeys: people sign in with a finger, a face or a PIN of their device, and without a password (WebAuthn Level 3).
+///
+///     provide {
+///         std.sys.Host, hyper_awslc.Live, hyper.store.Memory(64 << 20), SiteLive, Site.App, hyper.passkey.InStore,
+///         hyper.passkey.Login(hyper.passkey.Config { origin: "http://localhost:8080" }), hyper.session.Sessions(.{}),
+///     } { hyper.serve(8080)? }
+///
+/// A page has `<script src="/passkey/script.js" defer></script>` and two buttons, `data-passkey="sign-in"` and `data-passkey="add"`.
+// @lat: [[passkeys]]
+namespace hyper.passkey
+
+pub struct Config {
+    /// The address of the site as the browser shows it, without a path: `https://shelf.example`, or `http://localhost:8080`.
+    pub origin: str,
+    /// What the browser calls the site. Empty means the host of `origin`.
+    pub name: str = "",
+    /// The domain that the passkeys belong to. Empty means the host of `origin`. A domain above it shares them with its other hosts.
+    /// Another one makes every passkey useless.
+    pub rp_id: str = "",
+    /// Other origins under `rp_id` with the same passkeys.
+    pub more_origins: Vec<str> = [],
+    /// The algorithms of new passkeys, the best first. `.ML_DSA_44` and its sisters need `hyper_noble.Live`. When one goes, its passkeys still
+    /// work for as long as `main` has the algorithm.
+    pub algs: Vec<hyper.jose.Alg> = [.EdDSA, .ES256, .RS256],
+    /// Where the routes are.
+    pub prefix: str = "/passkey",
+}
+
+/// One passkey, as a database keeps it. `record` belongs to this library: keep it letter for letter.
+@derive(std.Json, Eq, Show)
+pub struct Passkey {
+    /// In base64url, up to 1364 characters. No two people have the same.
+    pub id: str,
+    pub subject: str,
+    pub record: str,
+}
+
+/// When it was added, in milliseconds since 1970.
+pub fn Passkey.added_ms(p: Passkey) -> u64 { match record_of(p) { .Some(r) => r.added, .None => 0 } }
+/// Whether it is on more than one device, or in the account that the person has with Apple, Google or a password manager.
+pub fn Passkey.synced(p: Passkey) -> bool { match record_of(p) { .Some(r) => r.synced, .None => false } }
+
+/// Somebody who may sign in.
+pub struct Person {
+    /// What the browser shows beside the passkey, such as an email address.
+    pub name: str,
+    pub scopes: Vec<str> = [],
+}
+
+/// Where the passkeys are. Write a layer of it for your database, with one statement for each function. [[InStore]] is one.
+pub shareable service Passkeys {
+    /// The person with this subject, or `.None` for somebody who may not sign in.
+    fn person(subject: str) -> Option<Person> fails { hyper.store.Unavailable }
+    /// The passkeys of a person.
+    fn of(subject: str) -> Vec<Passkey> fails { hyper.store.Unavailable }
+    fn find(id: str) -> Option<Passkey> fails { hyper.store.Unavailable }
+    /// Writes a new passkey, and says whether it did. `false` means that the id is there already, whoever has it.
+    fn add(p: Passkey) -> bool fails { hyper.store.Unavailable }
+    /// Writes `record` only while the passkey still has the record `was`, and says whether it did.
+    fn swap(id: str, was: str, record: str) -> bool fails { hyper.store.Unavailable }
+    /// Whether other processes see the same passkeys. A layer in the memory of one process says `false`.
+    fn is_shared() -> bool { true }
+}
+
+@derive(hyper.Failure, Copy, Eq, Show)
+pub enum Error {
+    /// This passkey does not sign you in.
+    @hyper.Failure(status: 401, code: "passkey_refused") Refused,
+    /// This passkey could not be added.
+    @hyper.Failure(status: 400, code: "passkey_not_added") NotAdded,
+    /// This took too long, or was done already.
+    @hyper.Failure(status: 400, code: "passkey_expired", fix: "Try again.") Expired,
+    /// This passkey is known already.
+    @hyper.Failure(status: 409, code: "passkey_taken") Taken,
+    /// Sign in before you add a passkey.
+    @hyper.Failure(status: 401, code: "passkey_sign_in_first") SignInFirst,
+    /// The page is not at an address that this app has in `origin`.
+    @hyper.Failure(status: 403, code: "passkey_wrong_origin", fix: "Open the app at the address in `origin`, or change `origin`.") WrongOrigin,
+}
+
+/// What `record` holds.
+@derive(std.Json)
+priv struct Record {
+    jwk: str,
+    count: u64 = 0,
+    can_sync: bool = false,
+    synced: bool = false,
+    added: u64 = 0,
+    /// How the browser can reach the authenticator: `internal`, `hybrid`, `usb`.
+    ways: Vec<str> = [],
+}
+
+priv fn record_of(p: Passkey) -> Option<Record> { (try std.json.decode<Record>(p.record)).ok() }
+
+// ── What goes over the wire ─────────────────────────────────────────────────────────────────
+
+// The names are the ones of WebAuthn, §5.1, so a native app can send what its system gives it.
+@derive(std.Json)
+priv struct NewAnswer { response: NewResponse }
+@derive(std.Json)
+priv struct NewResponse {
+    @std.Json(rename: "clientDataJSON") client: str,
+    @std.Json(rename: "attestationObject") attestation: str,
+    transports: Vec<str> = [],
+}
+@derive(std.Json)
+priv struct Answer { id: str, response: Response }
+@derive(std.Json)
+priv struct Response {
+    @std.Json(rename: "clientDataJSON") client: str,
+    @std.Json(rename: "authenticatorData") data: str,
+    signature: str,
+    @std.Json(rename: "userHandle") handle: str,
+}
+
+@derive(std.Json)
+priv struct Named { @std.Json(rename: "type") kind: str = "public-key", id: str, transports: Vec<str> }
+@derive(std.Json)
+priv struct Param { @std.Json(rename: "type") kind: str = "public-key", alg: i64 }
+@derive(std.Json)
+priv struct Rp { id: str, name: str }
+@derive(std.Json)
+priv struct User { id: str, name: str, @std.Json(rename: "displayName") display: str }
+@derive(std.Json)
+priv struct Chosen {
+    @std.Json(rename: "residentKey") resident: str = "required",
+    @std.Json(rename: "requireResidentKey") require_resident: bool = true,
+    @std.Json(rename: "userVerification") verify: str = "required",
+}
+@derive(std.Json)
+priv struct NewOptions {
+    rp: Rp, user: User, challenge: str,
+    @std.Json(rename: "pubKeyCredParams") params: Vec<Param>,
+    timeout: u64 = FLOW_MS,
+    @std.Json(rename: "excludeCredentials") known: Vec<Named>,
+    @std.Json(rename: "authenticatorSelection") chosen: Chosen = Chosen {},
+    attestation: str = "none",
+}
+@derive(std.Json)
+priv struct Options {
+    challenge: str,
+    @std.Json(rename: "rpId") rp_id: str,
+    timeout: u64 = FLOW_MS,
+    @std.Json(rename: "userVerification") verify: str = "required",
+}
+
+priv fn read<T: std.Json>(c: hyper.Ctx) -> Option<T> {
+    let text = std.bytes.to_str(c.req.body_bytes()) ?? return .None
+    (try std.json.decode<T>(text)).ok()
+}
+
+priv fn answer<T: std.Json>(value: T) -> http.Response {
+    http.Response.text(200, std.json.encode(value)).with_content_type("application/json").with_header("Cache-Control", "no-store")
+}
+
+priv fn bytes_of(text: str) -> Vec<u8> fails { Bad } { hyper.jose.unb64(text) catch { _ => fail bad("a member is no base64url") } }
+
+// ── The two ceremonies ──────────────────────────────────────────────────────────────────────
+
+/// How long a person has for the dialog of the browser.
+priv const FLOW_MS: u64 = 300_000
+// A full store in memory drops the kind of key that holds the most, and the kind is the word before the first `:`.
+// A stranger can start a sign-in, so that has a word of its own.
+priv const SIGN_IN: str = "passkey-open:sign-in"
+priv const ADD: str = "passkey-add:new"
+
+/// What the challenge stands for. `subject` is the person who adds a passkey, and empty at a sign-in.
+@derive(std.Json)
+priv struct Ticket { subject: str }
+
+/// The secret of a ticket has 32 random bytes in base64url, which is a challenge as WebAuthn writes it.
+priv fn challenge(kind: str, subject: str) -> str needs { hyper.store.Store, std.sys.Random } fails { hyper.store.Unavailable } {
+    hyper.store.issue(kind, Ticket { subject: subject.clone() }, FLOW_MS)?
+}
+
+/// Uses the challenge up. Of two answers with the same one, only the first gets on.
+priv fn use_up(kind: str, secret: str, subject: str) needs { hyper.store.Store } fails { Error, hyper.store.Unavailable } {
+    if hyper.store.take<Ticket>(kind, secret, { t => t.subject == subject })? is .None { fail Error.Expired }
+}
+
+/// What the authenticator keeps as the id of the person. A subject can be an email address, and it has to stay out (§14.6.1).
+priv fn handle_of(site: Site, subject: str) -> str { std.enc.base64_str(std.crypto.sha256("${site.rp_id} $subject"), .UrlNoPad) }
+
+priv fn start_add(config: Config, site: Site, subject: str) -> http.Response needs { Passkeys, hyper.store.Store, std.sys.Random } fails { Error, hyper.store.Unavailable } {
+    let person = Passkeys.person(subject)? ?? fail Error.Refused
+    let known = [Named { id: p.id.clone(), transports: match record_of(p) { .Some(r) => r.ways.clone(), .None => [] } } for p in Passkeys.of(subject)?]
+    answer(NewOptions {
+        rp: Rp { id: site.rp_id.clone(), name: if config.name.is_empty() { site.rp_id.clone() } else { config.name.clone() } },
+        user: User { id: handle_of(site, subject), name: person.name.clone(), display: person.name.clone() },
+        challenge: challenge(ADD, subject)?,
+        params: [Param { alg: cose_number(a) ?? 0 } for a in config.algs],
+        known,
+    })
+}
+
+priv fn finish_add(config: Config, site: Site, subject: str, c: hyper.Ctx) needs { Passkeys, hyper.store.Store, std.sys.Clock } fails { Error, hyper.store.Unavailable } {
+    let .Some(NewAnswer { response }) = read<NewAnswer>(c) else { fail Error.NotAdded }
+    let (secret, made) = try {
+        let secret = challenge_of(site, bytes_of(response.client)?.view_of(), "webauthn.create")?
+        (secret, made_of(site, bytes_of(response.attestation)?.view_of(), config.algs)?)
+    } catch { Bad { .. } => fail Error.NotAdded }
+    use_up(ADD, secret, subject)?
+    if !made.flags.verified { fail Error.NotAdded }
+
+    let ways = response.transports.filter({ t => t.len() <= 16 && std.bytes.of_str(t).all({ b => (b >= 'a' && b <= 'z') || b == '-' }) })
+    let r = Record {
+        jwk: made.key.to_jwk() catch { _ => fail Error.NotAdded }, count: made.flags.count,
+        can_sync: made.flags.can_sync, synced: made.flags.synced, added: hyper.internal.now_ms(), ways: ways[0..std.num.min(ways.len(), 8)].to_vec(),
+    }
+    let p = Passkey { id: std.enc.base64_str(made.id.view_of(), .UrlNoPad), subject: subject.clone(), record: std.json.encode(r) }
+    if !Passkeys.add(p)? { fail Error.Taken }
+}
+
+/// The record of a passkey after a sign-in with these flags.
+priv fn next_record(r: Record, f: Flags) -> Record fails { Error } {
+    if f.can_sync != r.can_sync || !is_count_ok(r.count, f.count) { fail Error.Refused }
+    Record { count: f.count, synced: f.synced, ..r.clone() }
+}
+
+/// Keeps the new counter. Another sign-in with the same passkey can come first, and then this one is checked against what that one wrote.
+priv fn keep_count(found: Passkey, f: Flags) needs { Passkeys } fails { Error, hyper.store.Unavailable } {
+    let p = found.clone()
+    for _ in 0..4 {
+        let record = std.json.encode(next_record(record_of(p) ?? fail Error.Refused, f)?)
+        // A passkey without a counter has nothing to write.
+        if record == p.record || Passkeys.swap(p.id, p.record, record)? { return }
+        p = Passkeys.find(p.id)? ?? fail Error.Refused
+    }
+    fail hyper.store.Unavailable { why: "the passkey ${p.id} changes all the time" }
+}
+
+priv fn finish_sign_in(site: Site, mut c: hyper.Ctx) needs { crypto.Crypto, Passkeys, hyper.store.Store } fails { Error, hyper.store.Unavailable } {
+    let .Some(Answer { id, response }) = read<Answer>(c) else { fail Error.Refused }
+    let (client, data, signature, flags, secret) = try {
+        let (client, data) = (bytes_of(response.client)?, bytes_of(response.data)?)
+        let secret = challenge_of(site, client.view_of(), "webauthn.get")?
+        let flags = flags_of(site, data.view_of())?
+        (client, data, bytes_of(response.signature)?, flags, secret)
+    } catch { Bad { .. } => fail Error.Refused }
+    use_up(SIGN_IN, secret, "")?
+
+    // Whatever is wrong from here on, the answer is the same.
+    let p = Passkeys.find(id)? ?? fail Error.Refused
+    let r = record_of(p) ?? fail Error.Refused
+    let key = hyper.jose.Key.from_jwk(r.jwk) catch { _ => fail Error.Refused }
+    if !flags.verified || response.handle != handle_of(site, p.subject) || !is_signed(key, data.view_of(), client.view_of(), signature.view_of()) { fail Error.Refused }
+    let person = Passkeys.person(p.subject)? ?? fail Error.Refused
+    keep_count(p, flags)?
+
+    // RFC 8176. The authenticator says so itself, because nobody checks its attestation.
+    hyper.session.sign_in(mut c, p.subject, person.scopes, "", [if flags.can_sync { "swk" } else { "hwk" }, "user", "mfa"])
+}
+
+// ── The routes ──────────────────────────────────────────────────────────────────────────────
+
+priv const SCRIPT_AT: u32 = 0
+priv const START_SIGN_IN: u32 = 1
+priv const FINISH_SIGN_IN: u32 = 2
+priv const START_ADD: u32 = 3
+priv const FINISH_ADD: u32 = 4
+
+/// An attestation with certificates has a few KB, and a key and a signature of `ML-DSA-87` have ten in base64url.
+priv const MAX_BODY: u64 = 65_536
+
+priv fn own_paths(config: Config) -> hyper.OwnPaths {
+    let prefix = config.prefix
+    hyper.OwnPaths.new("hyper.passkey", [
+        hyper.OwnPath { at: SCRIPT_AT, method: .Get, path: "$prefix/script.js" },
+        hyper.OwnPath { at: START_SIGN_IN, method: .Post, path: "$prefix/sign-in/start", max_body: 1024 },
+        hyper.OwnPath { at: FINISH_SIGN_IN, method: .Post, path: "$prefix/sign-in", max_body: MAX_BODY },
+        hyper.OwnPath { at: START_ADD, method: .Post, path: "$prefix/add/start", max_body: 1024 },
+        hyper.OwnPath { at: FINISH_ADD, method: .Post, path: "$prefix/add", max_body: MAX_BODY },
+    ])
+}
+
+priv fn answered(config: Config, site: Site, mut c: hyper.Ctx, at: u32) -> http.Response needs { crypto.Crypto, Passkeys, hyper.store.Store, std.sys.Clock, std.sys.Random } fails { Error, hyper.store.Unavailable } {
+    if at == SCRIPT_AT { return http.Response.text(200, SCRIPT.clone()).with_content_type("text/javascript; charset=utf-8").with_header("Cache-Control", "no-cache") }
+    // A browser sends it with every `POST`. It stands in for the CSRF token, and holds also for a visitor without a session.
+    if !site.origins.contains(c.header("Origin") ?? "") { fail Error.WrongOrigin }
+    let none = http.Response.empty(204).with_header("Cache-Control", "no-store")
+    if at == START_SIGN_IN { return answer(Options { challenge: challenge(SIGN_IN, "")?, rp_id: site.rp_id.clone() }) }
+    if at == FINISH_SIGN_IN { finish_sign_in(site, mut c)?; return none }
+
+    // The person of the session, and not `c.principal`: a passkey for life is more than an API key may give.
+    let who = hyper.session.signed_in(c) ?? fail Error.SignInFirst
+    if at == START_ADD { return start_add(config, site, who.subject)? }
+    finish_add(config, site, who.subject, c)?
+    none
+}
+
+priv fn refuse(reason: str) -> hyper.BadConfig needs { std.sys.Stdio } { hyper.refused("passkey", reason) }
+
+/// The host of an origin, which a browser takes for passkeys.
+priv fn host_of(origin: str) -> str needs { std.sys.Stdio } fails { hyper.BadConfig } {
+    let shown = hyper.shown(origin)
+    let u = http.parse_url(origin) catch { _ => fail refuse("$shown in `origin` or `more_origins` is no address") }
+    let local = u.host == "localhost" || u.host.ends_with(".localhost")
+    if !(u.scheme is .Https) && !local { fail refuse("$shown has to start with https://, and only localhost may go without") }
+    if u.host.contains(":") || std.bytes.of_str(u.host).all({ b => b == '.' || (b >= '0' && b <= '9') }) { fail refuse("$shown is an IP address, and a browser makes no passkeys for one: use localhost or a name") }
+    // A browser writes an origin in one way only, and the two are compared as text.
+    let at = (origin.find("://") ?? 0) + 3
+    if origin[at..].contains("/") || origin != std.text.ascii_lower_str(origin) || origin.ends_with(":443") { fail refuse("$shown has a path, a capital letter or a port that the browser leaves out: write it as the browser does") }
+    u.host.clone()
+}
+
+priv fn site_of(config: Config) -> Site needs { std.sys.Stdio } fails { hyper.BadConfig } {
+    let host = host_of(config.origin)?
+    let site = Site { rp_id: if config.rp_id.is_empty() { host } else { config.rp_id.clone() }, origins: [config.origin.clone()] }
+    for o in config.more_origins { site.origins.push(o.clone()) }
+    for o in site.origins {
+        let h = host_of(o)?
+        if h != site.rp_id && !h.ends_with(".${site.rp_id}") { fail refuse("${hyper.shown(o)} is not under the `rp_id` ${hyper.shown(site.rp_id)}") }
+    }
+    if !config.prefix.starts_with("/") || config.prefix.ends_with("/") { fail refuse("`prefix` starts with a slash and ends without one") }
+    site
+}
+
+/// A browser makes a passkey for any algorithm that it is asked for, and the person could never sign in with it.
+priv fn can_check(config: Config) -> bool needs { crypto.Crypto, std.sys.Random, std.sys.Stdio } fails { hyper.BadConfig } {
+    if config.algs.is_empty() { fail refuse("`algs` is empty") }
+    for alg in config.algs {
+        if cose_number(alg) is .None { fail refuse("`algs` has ${alg.name()}, which passkeys do not have") }
+        // No RSA keys are made here.
+        if alg is .RS256 { continue }
+        let made = try { hyper.jose.generate_jwk(alg)? } catch {
+            hyper.jose.Error.BadKey { why } => fail refuse("`algs` has ${alg.name()}, and $why"),
+            _ => fail refuse("`algs` has ${alg.name()}, and no key for it could be made"),
+        }
+        std.text.zeroize(mut made)
+    }
+    true
+}
+
+/// Adds the routes of passkeys, and their script for the browser. Put it after the API and before [[hyper.session.Sessions]].
+///
+/// - `GET /passkey/script.js` is the script.
+/// - `POST /passkey/sign-in/start` and `POST /passkey/sign-in` start a session.
+/// - `POST /passkey/add/start` and `POST /passkey/add` give the person of the session a passkey.
+pub layer Login(move config: Config): hyper.App needs { crypto.Crypto, hyper.App, Passkeys, hyper.store.Store, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { hyper.BadConfig } {
+    let site: Site = site_of(config)?
+    let ready: bool = can_check(config)?
+    let own: hyper.OwnPaths = own_paths(config)
+
+    fn spec() -> hyper.Spec {
+        let s = hyper.App.spec()
+        s.needs_after("hyper.passkey.Login", "hyper.session.Sessions")
+        hyper.store.note_memory(mut s, "hyper.passkey")
+        if !Passkeys.is_shared() { s.own_memory.push("the layer of hyper.passkey.Passkeys") }
+        own.guard_themselves(mut s)
+        s
+    }
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        hyper.App.routes(mut b)?
+        own.add(mut b)?
+    }
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        let .Some(at) = own.at(c) else { return hyper.App.handle(mut c) }
+        answered(config, site, mut c, at) catch {
+            hyper.store.Unavailable { .. } => hyper.store.down(),
+            e => hyper.Failure.one<Error>(e).response(),
+        }
+    }
+    ..
+}
+
+// ── Without a database ──────────────────────────────────────────────────────────────────────
+
+priv fn list_key(subject: str) -> str { "passkeys:${hyper.auth.digest(subject)}" }
+priv fn one_key(id: str) -> str { "passkey:${hyper.auth.digest(id)}" }
+
+/// Keeps the passkeys in the store of the app, and the name of a person is the subject. In `hyper.store.Memory` they are gone after a restart.
+/// It fits tests, and a small app with the store of `hyper_sqlite`.
+pub layer InStore: Passkeys needs { hyper.store.Store } {
+    fn person(subject: str) -> Option<Person> { .Some(Person { name: subject.clone() }) }
+    fn of(subject: str) -> Vec<Passkey> fails { hyper.store.Unavailable } {
+        let all: Vec<Passkey> = []
+        for id in ids_of(subject)? { if find_in_store(id)? is .Some(p) { all.push(p.clone()) } }
+        all
+    }
+    fn find(id: str) -> Option<Passkey> fails { hyper.store.Unavailable } { find_in_store(id)? }
+    fn add(p: Passkey) -> bool fails { hyper.store.Unavailable } {
+        if !hyper.store.Store.add(one_key(p.id), std.json.encode(p), 0)? { return false }
+        hyper.store.change<Vec<str>, ()>(list_key(p.subject), 0, { mut ids =>
+            let all = ids.clone() ?? []
+            all.push(p.id.clone())
+            ids = .Some(all)
+        })?
+        true
+    }
+    fn swap(id: str, was: str, record: str) -> bool fails { hyper.store.Unavailable } {
+        let .Some(p) = find_in_store(id)? else { return false }
+        let (old, new) = (Passkey { record: was.clone(), ..p.clone() }, Passkey { record: record.clone(), ..p.clone() })
+        hyper.store.Store.swap(one_key(id), .Some(std.json.encode(old)), std.json.encode(new), 0)?
+    }
+    fn is_shared() -> bool { hyper.store.Store.is_shared() }
+}
+
+priv fn ids_of(subject: str) -> Vec<str> needs { hyper.store.Store } fails { hyper.store.Unavailable } {
+    std.json.decode<Vec<str>>(hyper.store.Store.get(list_key(subject))? ?? "[]") catch { _ => fail hyper.store.Unavailable { why: "the list of the passkeys is broken" } }
+}
+priv fn find_in_store(id: str) -> Option<Passkey> needs { hyper.store.Store } fails { hyper.store.Unavailable } {
+    let .Some(text) = hyper.store.Store.get(one_key(id))? else { return .None }
+    (try std.json.decode<Passkey>(text)).ok()
+}
+
+/// Takes a passkey of `subject` out of [[InStore]], and says whether it was there. Their sessions stay, and [[hyper.session.end_all]] ends them.
+pub fn remove(subject: str, id: str) -> bool needs { hyper.store.Store } fails { hyper.store.Unavailable } {
+    let .Some(p) = find_in_store(id)? else { return false }
+    if p.subject != subject { return false }
+    let gone = hyper.store.Store.delete(one_key(id))?
+    hyper.store.change<Vec<str>, ()>(list_key(subject), 0, { mut ids => ids = .Some((ids.clone() ?? []).filter({ i => i != id })) })?
+    gone
+}

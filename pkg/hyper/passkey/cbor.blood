@@ -1,0 +1,106 @@
+/// The part of CBOR (RFC 8949) and COSE (RFC 9053, RFC 9964) that an authenticator writes.
+namespace hyper.passkey
+
+/// Why an answer of an authenticator counts for nothing. It never leaves the server.
+struct Bad { why: str }
+fn bad(why: str) -> Bad { Bad { why: why.clone() } }
+
+/// An authenticator nests four levels at most (CTAP 2 §6). An attestation statement is skipped with this limit too.
+priv const MAX_DEPTH: u32 = 8
+
+/// Reads forward through bytes of a stranger. Every length is checked before it is used.
+struct Cbor { at: u64 = 0 }
+
+/// The next `n` bytes.
+fn Cbor.take(mut r: Cbor, src: [u8], n: u64) -> [u8] from { src } fails { Bad } {
+    if n > src.len() - r.at { fail bad("the CBOR is cut off") }
+    let start = r.at
+    r.at += n
+    src[start..r.at]
+}
+
+/// The major type of the next item, and its number: a value, a length or a count.
+fn Cbor.head(mut r: Cbor, src: [u8]) -> (u8, u64) fails { Bad } {
+    let first = r.take(src, 1)?[0]
+    let (major, short) = (first >> 5, (first & 31).to_u64())
+    if short < 24 { return (major, short) }
+    // 31 is an item without a length, which CTAP forbids.
+    if short > 27 { fail bad("the CBOR has an item without a length") }
+    let value: u64 = 0
+    for b in r.take(src, 1u64 << (short - 24))? { value = (value << 8) | b.to_u64() }
+    (major, value)
+}
+
+/// A whole number. COSE names its members with them, also below zero.
+fn Cbor.int(mut r: Cbor, src: [u8]) -> i64 fails { Bad } {
+    let (major, value) = r.head(src)?
+    if major > 1 || value > 1_000_000 { fail bad("the CBOR has something else than a small number") }
+    if major == 0 { value.to_i64() } else { -1 - value.to_i64() }
+}
+
+/// A text (`3`), a list of bytes (`2`), or the count of a map (`5`).
+fn Cbor.length(mut r: Cbor, src: [u8], want: u8) -> u64 fails { Bad } {
+    let (major, value) = r.head(src)?
+    if major != want { fail bad("the CBOR has an item of another type") }
+    value
+}
+
+fn Cbor.bytes(mut r: Cbor, src: [u8]) -> [u8] from { src } fails { Bad } { let n = r.length(src, 2)?; r.take(src, n)? }
+
+/// Goes past one item with everything in it.
+fn Cbor.skip(mut r: Cbor, src: [u8], depth: u32 = 0) fails { Bad } {
+    if depth > MAX_DEPTH { fail bad("the CBOR is nested too deep") }
+    let (major, value) = r.head(src)?
+    match major {
+        2 | 3 => { let _ = r.take(src, value)? },
+        4 | 5 => {
+            // An item has one byte or more, so this ends with the input.
+            if value > src.len() { fail bad("the CBOR is cut off") }
+            for _ in 0..(if major == 5 { 2 * value } else { value }) { r.skip(src, depth + 1)? }
+        },
+        6 => r.skip(src, depth + 1)?,
+        _ => {},
+    }
+}
+
+/// The number of an algorithm in COSE, which a browser takes in `pubKeyCredParams`.
+fn cose_number(alg: hyper.jose.Alg) -> Option<i64> {
+    match alg {
+        .ES256 => .Some(-7), .EdDSA => .Some(-8), .RS256 => .Some(-257),
+        .ML_DSA_44 => .Some(-48), .ML_DSA_65 => .Some(-49), .ML_DSA_87 => .Some(-50),
+        _ => .None,
+    }
+}
+
+/// The bytes of the members that hold a public key, by their number below zero.
+priv struct Members { kty: i64 = 0, alg: i64 = 0, crv: i64 = 0, one: Vec<u8> = [], two: Vec<u8> = [], three: Vec<u8> = [] }
+
+/// Reads a COSE_Key, which has to be for one of `algs`.
+fn Cbor.key(mut r: Cbor, src: [u8], algs: Vec<hyper.jose.Alg>) -> hyper.jose.Key fails { Bad } {
+    let m = Members {}
+    let last: Vec<i64> = []
+    for _ in 0..r.length(src, 5)? {
+        let name = r.int(src)?
+        if last.contains(name) { fail bad("the key has a member twice") }
+        last.push(name)
+        match name {
+            1 => m.kty = r.int(src)?,
+            3 => m.alg = r.int(src)?,
+            // The curve is a number, and what another type has in this place is bytes.
+            -1 => if m.kty == 1 || m.kty == 2 { m.crv = r.int(src)? } else { m.one = r.bytes(src)?.to_vec() },
+            -2 => m.two = r.bytes(src)?.to_vec(),
+            -3 => m.three = r.bytes(src)?.to_vec(),
+            _ => r.skip(src)?,
+        }
+    }
+    let .Some(alg) = algs.find({ a => cose_number(a) == .Some(m.alg) }) else { fail bad("the key has an algorithm that nobody asked for") }
+    try {
+        match (m.kty, m.crv) {
+            (2, 1) => hyper.jose.Key.ec(alg, m.two.view_of(), m.three.view_of())?,
+            (1, 6) => if alg is .EdDSA { hyper.jose.Key.ed25519(m.two.view_of())? } else { fail hyper.jose.Error.WrongAlg },
+            (3, _) => hyper.jose.Key.rsa(alg, m.one.view_of(), m.two.view_of())?,
+            (7, _) => hyper.jose.Key.ml_dsa(alg, m.one.view_of())?,
+            _ => fail hyper.jose.Error.WrongAlg,
+        }
+    } catch { _ => fail bad("the key does not fit its algorithm") }
+}

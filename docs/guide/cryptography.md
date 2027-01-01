@@ -30,6 +30,7 @@ An app that uses none of the parts below provides neither. The compiler says whe
 | Part | With `hyper_awslc.Live` | With `hyper.Unaudited` |
 | --- | --- | --- |
 | [Sessions](sessions.md), their CSRF token | AWS-LC | Blood |
+| [Passkeys](passkeys.md), the check of each signature | AWS-LC | Blood |
 | [Webhooks](webhooks.md) | AWS-LC | Blood |
 | [Tokens](jose.md) with every algorithm: `HS*`, `RS*`, `PS*`, `ES256`, `ES384`, `EdDSA` | AWS-LC | Blood |
 | The ID tokens of [a sign-in](oauth-sign-in.md), such as with Google, Microsoft or Apple | AWS-LC | Blood |

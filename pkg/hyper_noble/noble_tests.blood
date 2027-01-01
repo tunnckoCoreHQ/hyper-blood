@@ -203,3 +203,26 @@ test "a person signs in at a provider that signs with each of them, and the API 
         }
     }
 }
+
+test "a person signs in with a passkey of ML-DSA" {
+    provide {
+        Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sys.Clock.Test, hyper.store.Memory(4_000_000), hyper.oauth.both_tests.SiteLive, hyper.oauth.both_tests.Site.App,
+        SignIn, hyper.passkey.InStore, hyper.passkey.Login(hyper.passkey.Config { origin: "https://app.example", algs: [.ML_DSA_44, .ML_DSA_65, .ML_DSA_87, .ES256] }), hyper.session.Sessions(.{}),
+    } {
+        for alg in [hyper.jose.Alg.ML_DSA_44, .ML_DSA_65, .ML_DSA_87] {
+            let (ada, browser, device) = (hyper.testing.Visitor {}, hyper.testing.Visitor {}, hyper.testing.Authenticator.new(alg)?)
+            ada.send(hyper.testing.get("/token"))
+            device.add(mut ada, "https://app.example")?.expect_status(204)
+            device.sign_in(mut browser, "https://app.example")?.expect_status(204)
+            browser.send(hyper.testing.get("/me")).expect_text("ada")
+        }
+    }
+}
+/// Everybody who asks for the token is ada.
+layer SignIn: hyper.App needs { hyper.App } {
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        if c.path() == "/token" { hyper.session.sign_in(mut c, "ada") }
+        hyper.App.handle(mut c)
+    }
+    ..
+}

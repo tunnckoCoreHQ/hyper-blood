@@ -8,7 +8,7 @@ Each of these plugins finds the caller of a request. A request without a credent
 
 Do not use this in production. Nobody has audited this package, nor the code of Blood under it. The page [Cryptography](cryptography.md#what-runs-where) says what AWS-LC runs and what it does not.
 
-For people in a browser, use [sessions](sessions.md).
+For people in a browser, use [sessions](sessions.md), best with [passkeys](passkeys.md).
 
 ## API keys
 

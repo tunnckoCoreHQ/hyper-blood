@@ -48,13 +48,14 @@ test "the signature of a webhook and the token of a session are the same" {
     assert blood == provide { Live } { (hyper.webhook.sign(stripe, "", 5, "body")?, hyper.webhook.sign(long, "", 5, "")?, hyper.csrf.token("id")?) }
 }
 
-test "the vectors of the RFCs, of Project Wycheproof and of jose for JavaScript, and the broken keys" {
+test "the vectors of the RFCs, of Project Wycheproof of the W3C and of jose for JavaScript, and the broken keys" {
     provide { Live, std.sys.SystemFs } {
         hyper.internal.rfc_signatures()?
         hyper.internal.wycheproof()?
         hyper.internal.javascript_tokens()?
         hyper.internal.broken_keys()?
         hyper.internal.faults()?
+        hyper.internal.passkey_vectors()?
     }
 }
 

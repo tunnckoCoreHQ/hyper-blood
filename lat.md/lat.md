@@ -11,6 +11,7 @@ The documents for users are in [[docs/index.md]]. The glossary at [[docs/referen
 - [[oauth]]: how people sign in at a provider, and how an API takes its tokens
 - [[oauth-provider]]: how the OAuth provider keeps a sign-in, and what it leaves to the app
 - [[sessions]]: how sessions, passwords, keys and webhooks find the caller
+- [[passkeys]]: how a device signs a person in, and why the app writes so little
 - [[development]]: the conventions, the checks, and the merge
 - [[openapi]]: the OpenAPI document and JSON Schema
 - [[website]]: the site, its previews, and its deploys

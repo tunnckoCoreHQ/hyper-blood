@@ -96,7 +96,7 @@ priv fn ecdsa_ok(curve: tls.Curve, xy: [u8], message: [u8], signature: [u8]) -> 
 
 /// The service writes an ECDSA signature as `r || s`, and `pkg/tls` reads DER. Both halves have at most
 /// 48 bytes, so every length fits one byte.
-priv fn ecdsa_der(r: [u8], s: [u8]) -> Vec<u8> {
+fn ecdsa_der(r: [u8], s: [u8]) -> Vec<u8> {
     let body: Vec<u8> = []
     der_int(mut body, r)
     der_int(mut body, s)
@@ -117,8 +117,8 @@ priv fn der_int(mut out: Vec<u8>, x: [u8]) {
     push_all(mut out, x[at..x.len()])
 }
 
-/// The other way round: `out` has room for both halves.
-priv fn ecdsa_raw(der: [u8], mut out: [u8]) fails { tls.BadDer } {
+/// The other way round: `out` has room for both halves. A passkey signs in this form too.
+fn ecdsa_raw(der: [u8], mut out: [u8]) fails { tls.BadDer } {
     let half = out.len() / 2
     let outer = tls.DerReader.new(der)
     let r = outer.enter(outer.expect(der, 0x30)?)?
@@ -128,4 +128,6 @@ priv fn ecdsa_raw(der: [u8], mut out: [u8]) fails { tls.BadDer } {
         if len > half { fail tls.BadDer { at: 0 } }
         let _ = std.slice.copy_bytes(mut out[i * half - len..i * half], part(der, span))
     }
+    r.finish()?
+    outer.finish()?
 }
