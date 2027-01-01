@@ -1,72 +1,110 @@
 ---
-description: How to add Hyper to a Blood project
+description: How to start an app with Hyper, and how to add it to one that you have
 ---
 
 # Install
 
-You need [Blood](https://blood-lang.org) 0.0.30 and Clang 16 or newer.
+You need [Blood](https://blood-lang.org) 0.0.30 and Clang 16 or newer. On [NixOS](#nixos), one command has both.
+
+## A new app
 
 ```sh
 blood new shelf
 cd shelf
+curl -fsSO https://nightly.hyper-blood.wgw.lol/new/main.blood
+curl -fsS https://nightly.hyper-blood.wgw.lol/new/package.blood | sed "s/APP/$(basename "$PWD")/" > package.blood
+blood pkg lock
+blood run
 ```
 
-Replace `package.blood` with this one. A package from outside gets nothing by default in Blood, so the file names each access:
+Then ask it from another terminal:
+
+```sh
+curl http://127.0.0.1:8080/books
+```
+
+```json
+[{"id":1,"title":"Dune"},{"id":2,"title":"Emma"}]
+```
+
+The page for people is at http://127.0.0.1:8080/docs, and `blood test` runs the test of the app.
+
+The two files take the place of the ones that `blood new` made. `main.blood` is [the API](api.md), and you change it from here. `package.blood` names the release of Hyper and [what it may do](#what-you-approve), so read it before you run the app. It takes the name of your folder in place of `APP`. The code is in `namespace app`, which works for an app of any name.
+
+## An app that you have
+
+```sh
+blood pkg add github:tunnckoCoreHQ/hyper-blood@v0.9.1 --path pkg/hyper
+```
+
+Blood wants a person to approve each access, so this command changes no file. It prints the lines that are missing in your `package.blood`:
+
+```text
+pkg: authority approval required (no files modified)
+  transitive dependency 'http' (via hyper -> http) requires caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    grants:   Grant { via: ["hyper", "http"], source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+  direct dependency 'hyper' requires caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    manifest: Dep { name: "hyper", source: .Git { url: "https://github.com/tunnckoCoreHQ/hyper-blood.git", tag: "v0.9.1", path: "pkg/hyper" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+```
+
+The output goes on with three more grants. Paste the line after `manifest:` into `deps`, paste each line after `grants:` into `grants`, and run `blood pkg lock`.
+
+Your own code can then name `hyper`. To name `http.Response` or `tls.Disabled` too, take the `Dep` lines of `http` and `tls` from [the file below](#what-you-approve), and delete the two grants whose `via` ends in `"http"` or `"tls"`. Blood refuses a package that is in both lists.
+
+## What you approve
+
+A package from outside gets nothing by default in Blood. This is the `package.blood` of the new app, with each access that it gives:
 
 ```rust
 Package {
-    name: "shelf"
+    name: "APP"
     version: "0.1.0"
-    entry: "shelf.main"
-    ffi: Ffi {}
+    entry: "app.main"
     deps: [
         Dep {
             name: "hyper"
             source: .Git { url: "https://github.com/tunnckoCoreHQ/hyper-blood.git", tag: "v0.9.1", path: "pkg/hyper" }
             caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
         }
-        Dep {
-            name: "hyper_awslc"
-            source: .Git { url: "https://github.com/tunnckoCoreHQ/hyper-blood.git", tag: "v0.9.1", path: "pkg/hyper_awslc" }
-            caps: [.Fs, .Random]
-            allow_ffi: true
-        }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-        Dep { name: "crypto", source: .Blood }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
     ]
     grants: [
         Grant { source: .Blood, via: ["hyper", "http", "schedule"], caps: [.Clock] }
         Grant { source: .Blood, via: ["hyper", "http", "tls.io"], caps: [.Fs, .Net] }
-        Grant { source: .Blood, via: ["hyper_awslc", "crypto.awslc"], caps: [.Random], allow_ffi: true }
-        Grant { source: .Blood, via: ["hyper_awslc", "tls.awslc"], caps: [.Fs, .Random], allow_ffi: true }
     ]
 }
 ```
 
-Then pin the exact versions in `package.lock`:
-
-```sh
-blood pkg lock
-```
-
-`blood pkg add github:tunnckoCoreHQ/hyper-blood --path pkg/hyper --tag v0.9.1` prints the same lines for a project that you already have. It changes no file, because each access needs your approval. Put the line after `manifest:` into `deps`, and the lines after `grants:` into `grants`.
-
 Blood checks the whole package, so every app allows all that `hyper` can do. `.Env` is for [the configuration](config.md) and [the command line](cli.md), `.Stdio` for the command line and for [the reason of a failed start](server.md#when-the-start-fails), `.Process` for the signals that stop the server, and `.Scheduler` for the [workers](server.md#slow-operations). The package `hyper` has no C code.
 
-The first two grants are for what Blood's `http` brings. The `Dep` lines for `http`, `crypto` and `tls` are for your own code: Blood refuses a name such as `http.Response` without them.
+The `Dep` lines for `http` and `tls` are for your own code: Blood refuses a name such as `http.Response` without them. The two grants are for what Blood's `http` brings.
 
-`hyper_awslc` brings [AWS-LC for the cryptography and TLS](cryptography.md), which is C code. The first build downloads it, and there is none for musl. To go without it, leave out the line `ffi: Ffi {}`, its `Dep` and its two grants, and write `hyper.Unaudited` where these pages write `hyper_awslc.Live`.
+## AWS-LC
 
-## The first run
+A new app speaks plain HTTP, and signs nothing. Add AWS-LC when it gets HTTPS, a sign-in, webhooks or tokens, or calls another service over HTTPS. [The page on the cryptography](cryptography.md) says what needs it. It is C code, and the first build downloads it. There is none for musl.
 
-Put the code of [`examples/shelf/main.blood`](https://github.com/tunnckoCoreHQ/hyper-blood/blob/master/examples/shelf/main.blood) into `main.blood`, then test it and start it:
+Add the line `ffi: Ffi {}` below `entry`, add these lines to `deps` and `grants`, and run `blood pkg lock`:
 
-```sh
-blood test
-blood run shelf.main -- serve
-curl http://127.0.0.1:8080/books
+```rust
+deps: [
+    Dep {
+        name: "hyper_awslc"
+        source: .Git { url: "https://github.com/tunnckoCoreHQ/hyper-blood.git", tag: "v0.9.1", path: "pkg/hyper_awslc" }
+        caps: [.Fs, .Random]
+        allow_ffi: true
+    }
+    Dep { name: "crypto", source: .Blood }
+]
+grants: [
+    Grant { source: .Blood, via: ["hyper_awslc", "crypto.awslc"], caps: [.Random], allow_ffi: true }
+    Grant { source: .Blood, via: ["hyper_awslc", "tls.awslc"], caps: [.Fs, .Random], allow_ffi: true }
+]
 ```
+
+`main` then provides `hyper_awslc.Live`, as the other pages show. The line for `crypto` is for your own code, when it names `crypto.Crypto`.
+
+To go without the C code, add only that line, and write `hyper.Unaudited` where the pages write `hyper_awslc.Live`.
 
 ## The packages beside it
 

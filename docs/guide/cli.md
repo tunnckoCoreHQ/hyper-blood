@@ -12,7 +12,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
 }
 ```
 
-The commands of an API can call a server over HTTPS, so the program needs [a layer for TLS](cryptography.md).
+The commands of an API can call a server over HTTPS, so the program needs [a layer for TLS](cryptography.md). An app that speaks plain HTTP only can take `tls.Disabled` in place of `hyper_awslc.Live`, and then needs no [AWS-LC](install.md#aws-lc).
 
 | Command | What it does |
 | --- | --- |

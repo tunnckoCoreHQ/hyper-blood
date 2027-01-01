@@ -45,7 +45,7 @@ Random numbers come from the operating system in both cases. During TLS and for 
 
 ## What AWS-LC needs
 
-- **C code.** `hyper_awslc` is [a package of its own](install.md). Your `package.blood` allows its C code with `allow_ffi: true`, two grants and the line `ffi: Ffi {}`.
+- **C code.** `hyper_awslc` is [a package of its own](install.md#aws-lc). Your `package.blood` allows its C code with `allow_ffi: true`, two grants and the line `ffi: Ffi {}`.
 - **A download.** The first build fetches an archive of 3 MB for the target from `anoma.ly`, and checks its SHA-256. `blood pkg fetch` does the same in advance. After that, a build works offline. Without the archive, an offline build stops with an error, and never takes other cryptography in its place. `blood test` needs the archive too, because Blood links it into every program of a package that lists `hyper_awslc`.
 - **Its licenses.** Your program then contains AWS-LC and the reference code of Argon2. Their licenses are in the archive, in the folder `licenses`.
 - **A known target.** There is an archive for Linux with glibc, macOS, and Windows on x86-64. There is none for musl, such as on Alpine, and a build for it stops.

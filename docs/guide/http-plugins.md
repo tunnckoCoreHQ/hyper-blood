@@ -209,7 +209,7 @@ The query, the body, the headers and the real path are never written, because th
 
 ## Traces and metrics
 
-They are in a package of their own, `hyper_otel`, so an app without traces does not fetch OpenTelemetry. Add these lines to the `package.blood` of [Install](install.md), then run `blood pkg lock`:
+They are in a package of their own, `hyper_otel`, so an app without traces does not fetch OpenTelemetry. Add these lines to your [`package.blood`](install.md#what-you-approve), then run `blood pkg lock`:
 
 ```rust
 deps: [
