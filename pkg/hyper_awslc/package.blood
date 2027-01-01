@@ -1,7 +1,7 @@
 /// `hyper_awslc`: the cryptography and the TLS of AWS-LC. A package of its own, so that an app without it does not approve C code.
 Package {
     name: "hyper_awslc"
-    version: "0.9.0"
+    version: "0.9.1"
     caps: [.Fs, .Random]
     // For the tests, which provide the layer.
     ffi: Ffi {}
