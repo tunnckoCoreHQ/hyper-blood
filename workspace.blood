@@ -2,9 +2,9 @@ Workspace {
     members: ["pkg/*", "examples/*", "bench/*"]
     // The only place that names the version of Blood. The flake and CI read it from here, with the
     // checksum of the release for Linux on x86-64 and the commit of its tag. `tools/move-blood.sh` writes the three.
-    // sha256: 9b79537d6096747979ea1d63d92a14aacd4a041ab8e1b4c6e8e74329ab421083
-    // commit: e81cbcb1b714fe58b5f7105029795fb684385674
-    toolchain: "0.0.29"
+    // sha256: 634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab
+    // commit: c28f09053cb2fdabfd3bd6ee6aa8222ad3614309
+    toolchain: "0.0.30"
     grants: [
         Grant { source: .Blood, via: ["http", "tls.io"], caps: [.Fs, .Net] }
     ]
