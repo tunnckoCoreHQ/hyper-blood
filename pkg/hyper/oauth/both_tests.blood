@@ -1,5 +1,4 @@
 /// The client of `hyper.oauth.client` signs people in at `hyper.oauth.provider`, in one process. Each side has tests with answers that somebody wrote by hand. Here the two have to agree.
-/// The tests of `hyper_noble` run the same sign-in with its algorithms, so the parts are public.
 namespace hyper.oauth.both_tests
 
 pub const ISS: str = "https://id.example"
@@ -76,6 +75,32 @@ test "the client signs in at the provider, refreshes, and signs out, however it 
             sign_in_and_out(pushed)?
         } }
     }
+}
+
+test "a provider signs with each algorithm, and the API takes its tokens" {
+    for alg in [hyper.jose.Alg.EdDSA, .ES384, .ES256K, .ML_DSA_44, .ML_DSA_65, .ML_DSA_87] {
+        let (key, own) = provide { hyper.Unaudited, std.sys.Random.Live } { (hyper.jose.generate_jwk(alg)?, hyper.jose.generate_jwk(alg)?) }
+        let set = hyper.jose.KeySet.new()
+        set.add(hyper.jose.Key.from_jwk(own)?)
+        provide {
+            hyper.Unaudited, std.sys.Random.Live, std.sys.Stdio.Null, std.sys.Clock.Test, std.Log.Null, hyper.store.Memory(4_000_000), http.Client.Stub(.empty()), SiteLive, Site.App, People,
+            hyper.oauth.provider.Clients.Fixed([registered(.PrivateKeyJwt, set.to_json())]), hyper.oauth.provider.Keys.Live([key.clone()], ""),
+            hyper.oauth.provider.Provider(hyper.oauth.provider.Config { issuer: ISS.clone(), resources: ["https://app.example"], require_pushed: true }), ToProvider,
+        } {
+            names_what_is_there()
+            provide {
+                SiteLive, Site.App, hyper.oauth.client.Accounts.Direct, hyper.oauth.client.Login(signing_in(.PrivateKeyJwt, own, alg)), hyper.session.Sessions(.{}),
+                hyper.oauth.IssuerKeys(hyper.oauth.Issuer { issuer: ISS.clone() }), hyper.oauth.resource.Tokens.Jwt(ISS, "https://app.example", false),
+                hyper.oauth.resource.Guard(hyper.oauth.resource.Config { resource: "https://app.example", authorization_servers: [ISS.clone()] }),
+            } { sign_in_and_out(true)? }
+        }
+    }
+}
+
+/// The metadata of the provider names the algorithms that it can check.
+pub fn names_what_is_there() needs { hyper.App, hyper.Crypto, std.test.Asserts } {
+    let metadata = hyper.testing.get("/.well-known/oauth-authorization-server").send().text()
+    for a in [hyper.jose.Alg.ES256, .RS256, .PS512] { assert metadata.contains("\"${a.name()}\"") == a.is_there() }
 }
 
 /// Ada signs in at the app, calls the API with her tokens, and signs out. `pushed` says whether the client pushes its request first.

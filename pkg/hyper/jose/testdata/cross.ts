@@ -2,7 +2,7 @@
 //
 //   bun add jose                                  in a folder outside the repo, with this file
 //   bun cross.ts make > jose.json                 keys and tokens from JavaScript, for the tests
-//   blood test --show-output -k "for jose" | bun cross.ts check jose.json
+//   blood test --show-output -k "for jose for JavaScript" | bun cross.ts check jose.json
 import * as jose from "jose"
 
 const algs = ["HS256", "HS384", "HS512", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "EdDSA"]
@@ -38,7 +38,8 @@ if (command === "check") {
     if (payload.sub !== "ada") throw new Error(`${alg}: wrong sub`)
     seen.push(alg!)
   }
-  const missing = algs.filter((a) => seen.filter((x) => x === a).length < 2)
-  if (missing.length > 0) throw new Error(`no token of both layers for ${missing}`)
-  console.log(`jose accepts ${seen.length} tokens, ${algs.length} algorithms with each of the two layers`)
+  // Only AWS-LC has RSA, and the others come from both names.
+  const missing = algs.filter((a) => seen.filter((x) => x === a).length < (/^[RP]S/.test(a) ? 1 : 2))
+  if (missing.length > 0) throw new Error(`a token is missing for ${missing}`)
+  console.log(`jose accepts ${seen.length} tokens with all ${algs.length} algorithms`)
 }

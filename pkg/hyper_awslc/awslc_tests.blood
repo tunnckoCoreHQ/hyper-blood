@@ -4,19 +4,18 @@ namespace hyper_awslc
 test "a token of one layer is good for the other, and a changed one is not" {
     let blood = provide { hyper.Unaudited, std.sys.SystemFs } { hyper.internal.tokens_of_all()? }
     let aws = provide { Live, std.sys.SystemFs } { hyper.internal.tokens_of_all()? }
-    assert blood.len() == 12 && aws.len() == 12
-    for i in 0..blood.len() {
-        let (alg, jwk, of_blood) = blood[i]
-        let (_, _, of_aws) = aws[i]
-        // AWS-LC takes a random number for each signature with `PS*` and `ES*`.
-        assert (of_blood == of_aws) == !(alg.starts_with("PS") || alg.starts_with("ES"))
+    assert blood.len() == 6 && aws.len() == 12
+    for (alg, jwk, of_aws) in aws {
+        let .Some((_, _, of_blood)) = blood.find({ x => x.0 == alg }) else { provide { Live } { takes(jwk, of_aws)? }; continue }
+        // AWS-LC takes a random number for each signature with `ES256` and `ES384`.
+        assert (of_blood == of_aws) == !alg.starts_with("ES")
         provide { hyper.Unaudited } { takes(jwk, of_aws)? }
         provide { Live } { takes(jwk, of_blood)? }
     }
 }
 
 /// The token is good, and not with another payload, another signature or the signature of another token.
-fn takes(jwk: str, token: str) needs { crypto.Crypto, std.test.Asserts } fails { hyper.jose.Error } {
+fn takes(jwk: str, token: str) needs { hyper.Crypto, std.test.Asserts } fails { hyper.jose.Error } {
     let key = hyper.jose.Key.from_jwk(jwk)?
     assert (try hyper.jose.verify(key, token)).is_ok()
     let cut = token.split(".")
@@ -44,8 +43,8 @@ test "a password hash of one layer is good for the other" {
 test "the signature of a webhook and the token of a session are the same" {
     let stripe = hyper.webhook.Source { name: "s", scheme: .Stripe, secrets: ["a secret of the service"] }
     let long = hyper.webhook.Source { name: "l", scheme: .Hmac { header: "X", prefix: "", sha512: true, base64: false }, secrets: ["a secret of the service"] }
-    let blood = provide { hyper.Unaudited } { (hyper.webhook.sign(stripe, "", 5, "body")?, hyper.webhook.sign(long, "", 5, "")?, hyper.csrf.token("id")?) }
-    assert blood == provide { Live } { (hyper.webhook.sign(stripe, "", 5, "body")?, hyper.webhook.sign(long, "", 5, "")?, hyper.csrf.token("id")?) }
+    let blood = provide { hyper.Unaudited } { (hyper.webhook.sign(stripe, "", 5, "body"), hyper.webhook.sign(long, "", 5, ""), hyper.csrf.token("id")) }
+    assert blood == provide { Live } { (hyper.webhook.sign(stripe, "", 5, "body"), hyper.webhook.sign(long, "", 5, ""), hyper.csrf.token("id")) }
 }
 
 test "the vectors of the RFCs, of Project Wycheproof of the W3C and of jose for JavaScript, and the broken keys" {
@@ -54,15 +53,52 @@ test "the vectors of the RFCs, of Project Wycheproof of the W3C and of jose for 
         hyper.internal.wycheproof()?
         hyper.internal.javascript_tokens()?
         hyper.internal.broken_keys()?
-        hyper.internal.faults()?
         hyper.internal.passkey_vectors()?
+        hyper.jose.noble_tests.public_examples()?
     }
 }
 
 test "the generated keys of one layer are good for the other" {
-    for alg in [hyper.jose.Alg.ES256, hyper.jose.Alg.ES384, hyper.jose.Alg.EdDSA] {
+    for alg in [hyper.jose.Alg.ES256, .ES384, .EdDSA, .ES256K, .ML_DSA_44, .ML_DSA_65, .ML_DSA_87] {
         let (blood, aws) = (provide { hyper.Unaudited, std.sys.Random.Live } { hyper.jose.generate_jwk(alg)? }, provide { Live, std.sys.Random.Live } { hyper.jose.generate_jwk(alg)? })
         provide { hyper.Unaudited } { hyper.jose.Signer.wipe(hyper.jose.Signer.from_jwk(aws)?) }
         provide { Live } { hyper.jose.Signer.wipe(hyper.jose.Signer.from_jwk(blood)?) }
+    }
+}
+
+test "the tokens of ES256K and ML-DSA of one layer are good for the other" {
+    let (blood, aws) = (provide { hyper.Unaudited, std.sys.Random.Live } { hyper.jose.noble_tests.new_tokens()? }, provide { Live, std.sys.Random.Live } { hyper.jose.noble_tests.new_tokens()? })
+    assert blood.len() == 4 && aws.len() == 4
+    for (jwk, token) in blood { provide { Live } { hyper.jose.noble_tests.takes(jwk, token)? } }
+    for (jwk, token) in aws { provide { hyper.Unaudited } { hyper.jose.noble_tests.takes(jwk, token)? } }
+}
+
+test "the presets for a sign-in start, and a passkey can have RSA" {
+    provide { Live, std.sys.Random.Live } { hyper.internal.client_configs()? }
+    let algs: [hyper.jose.Alg; 3] = [.RS256, .ES256, .ML_DSA_44]
+    provide {
+        Live, std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, std.sys.SystemFs, hyper.store.Memory(4_000_000), hyper.passkey.PagesLive, hyper.passkey.Pages.App, hyper.passkey.InStore, hyper.passkey.Doors,
+        hyper.passkey.Login(hyper.passkey.Config { origin: hyper.passkey.AT, algs: algs.to_vec() }), hyper.session.Sessions(.{}),
+    } { hyper.internal.passkey_people(algs.to_vec())? }
+}
+
+test "a provider signs with RSA, and the API takes its tokens" {
+    for (name, jwk, _) in provide { Live, std.sys.SystemFs } { hyper.internal.tokens_of_all()? } {
+        if name != "RS256" && name != "PS512" { continue }
+        let alg = hyper.jose.Alg.parse(name) ?? .HS256
+        let set = hyper.jose.KeySet.new()
+        set.add(hyper.jose.Key.from_jwk(jwk)?)
+        provide {
+            Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sys.Clock.Test, std.Log.Null, hyper.store.Memory(4_000_000), http.Client.Stub(.empty()), hyper.oauth.both_tests.SiteLive, hyper.oauth.both_tests.Site.App, hyper.oauth.both_tests.People,
+            hyper.oauth.provider.Clients.Fixed([hyper.oauth.both_tests.registered(.PrivateKeyJwt, set.to_json())]), hyper.oauth.provider.Keys.Live([jwk.clone()], ""),
+            hyper.oauth.provider.Provider(hyper.oauth.provider.Config { issuer: hyper.oauth.both_tests.ISS.clone(), resources: ["https://app.example"], require_pushed: true }), hyper.oauth.both_tests.ToProvider,
+        } {
+            hyper.oauth.both_tests.names_what_is_there()
+            provide {
+                hyper.oauth.both_tests.SiteLive, hyper.oauth.both_tests.Site.App, hyper.oauth.client.Accounts.Direct, hyper.oauth.client.Login(hyper.oauth.both_tests.signing_in(.PrivateKeyJwt, jwk, alg)), hyper.session.Sessions(.{}),
+                hyper.oauth.IssuerKeys(hyper.oauth.Issuer { issuer: hyper.oauth.both_tests.ISS.clone() }), hyper.oauth.resource.Tokens.Jwt(hyper.oauth.both_tests.ISS, "https://app.example", false),
+                hyper.oauth.resource.Guard(hyper.oauth.resource.Config { resource: "https://app.example", authorization_servers: [hyper.oauth.both_tests.ISS.clone()] }),
+            } { hyper.oauth.both_tests.sign_in_and_out(true)? }
+        }
     }
 }

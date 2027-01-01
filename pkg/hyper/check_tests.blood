@@ -51,7 +51,8 @@ test "several children refuse a plugin whose store is in the memory of one" {
 }
 
 test "an order that cannot work is refused, and every reason comes at once" {
-    let google = hyper.oauth.client.google("id", "secret", "https://app.example/auth/google/callback")
+    // Without C code there is no RSA, which Google signs with.
+    let google = hyper.oauth.client.Client { id_token_alg: .ES256, ..hyper.oauth.client.google("id", "secret", "https://app.example/auth/google/callback") }
     provide { hyper.Unaudited, std.sys.Host, std.Log.Null, http.Client.Stub(.empty()), hyper.store.Memory(1_000_000), QuietLive, Quiet.App, hyper.oauth.client.Accounts.Direct } {
         provide { hyper.oauth.client.Login(google.clone()), hyper.session.Sessions(.{}) } { assert wrong() == "" }
         let why = "hyper.oauth.client.Login needs hyper.session.Sessions: put it after hyper.oauth.client.Login in `provide`"

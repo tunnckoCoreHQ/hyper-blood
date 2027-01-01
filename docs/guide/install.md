@@ -68,18 +68,16 @@ The page for people is at http://127.0.0.1:8080/docs. [Define an API](api.md) go
 A new app speaks plain HTTP, and signs nothing. Add AWS-LC when it gets HTTPS, a sign-in, webhooks or tokens, or calls another service over HTTPS. [The page on the cryptography](cryptography.md) says what needs it. It is C code, which `--allow-ffi` allows, and the first build downloads it. There is none for musl.
 
 ```sh
-blood pkg add crypto.awslc --caps Random --allow-ffi
 blood pkg add tls.awslc --caps Fs,Random --allow-ffi
+blood pkg add github:tunnckoCoreHQ/noble-blood@v0.5.1 --path pkg/awslc --name noble_blood.awslc --allow-ffi
 blood pkg add github:tunnckoCoreHQ/hyper-blood@v0.9.1 --path pkg/hyper_awslc --caps Fs,Random --allow-ffi
 ```
 
+These commands need a release of Hyper after 0.9.1. Until it is there, take `https://github.com/tunnckoCoreHQ/hyper-blood.git --branch master` in place of `github:tunnckoCoreHQ/hyper-blood@v0.9.1`, here and for `hyper`.
+
 `main` then provides `hyper_awslc.Live`, as the other pages show. When a function other than `main` or a test provides it, add the line `ffi: Ffi {}` below `entry` in `package.blood`.
 
-Add `crypto` when your own code names `crypto.Crypto`. To go without the C code, add only `crypto`, and write `hyper.Unaudited` where the pages write `hyper_awslc.Live`.
-
-```sh
-blood pkg add crypto
-```
+To go without the C code, run none of these commands, and write `hyper.Unaudited` where the pages write `hyper_awslc.Live`. It has [no RSA](cryptography.md#without-rsa).
 
 ## The packages beside it
 
@@ -133,15 +131,6 @@ blood pkg add github:tunnckoCoreHQ/hyper-blood@v0.9.1 --path pkg/hyper_peers --c
 
 This package needs one line that no command writes. Your `main` provides the C library itself, so add `ffi: Ffi {}` below `entry` in `package.blood`.
 
-### Post-quantum tokens
-
-[More algorithms](cryptography.md#post-quantum-tokens), with noble-blood. Run the three commands for [AWS-LC](#aws-lc) first. It needs a release of Hyper after 0.9.1.
-
-```sh
-blood pkg add github:tunnckoCoreHQ/noble-blood@v0.4.2 --path pkg/awslc --name noble_blood.awslc --allow-ffi
-blood pkg add github:tunnckoCoreHQ/hyper-blood@v0.9.1 --path pkg/hyper_noble --caps Fs,Random --allow-ffi
-```
-
 ## Updates
 
 Each release is a tag, and the [releases on GitHub](https://github.com/tunnckoCoreHQ/hyper-blood/releases) list them. To update, write the new tag into the line of `hyper` in `package.blood` and into the lines of the packages beside it, then run `blood pkg lock`. Blood refuses two commits of one repo.
@@ -181,6 +170,6 @@ Package {
 }
 ```
 
-Blood checks the whole package, so every app allows all that `hyper` can do. `.Env` is for [the configuration](config.md) and [the command line](cli.md), `.Stdio` for the command line and for [the reason of a failed start](server.md#when-the-start-fails), `.Process` for the signals that stop the server, and `.Scheduler` for the [workers](server.md#slow-operations). The package `hyper` has no C code.
+Blood checks the whole package, so every app allows all that `hyper` can do. `.Env` is for [the configuration](config.md) and [the command line](cli.md), `.Stdio` for the command line and for [the reason of a failed start](server.md#when-the-start-fails), `.Process` for the signals that stop the server, and `.Scheduler` for the [workers](server.md#slow-operations). The package `hyper` has no C code. It brings packages of noble-blood along, which have no rights, so Blood asks nothing for them.
 
 Your own code can name each package in `deps`, such as `http.Response` or `tls.Disabled`.

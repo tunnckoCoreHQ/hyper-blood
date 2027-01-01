@@ -6,7 +6,7 @@ namespace hyper.passkey
 const MAX_ID: u64 = 1023
 
 /// The site, as the browser has to name it.
-struct Site { rp_id: str, origins: Vec<str> }
+struct Site { rp_id: str, origins: Vec<str>, algs: Vec<hyper.jose.Alg> = [] }
 
 /// What the browser wrote into `clientDataJSON`, checked but for the challenge, which only the store knows.
 fn challenge_of(site: Site, client: [u8], ceremony: str) -> str fails { Bad } {
@@ -80,13 +80,27 @@ fn made_of(site: Site, attestation: [u8], algs: Vec<hyper.jose.Alg>) -> Made fai
 }
 
 /// Whether the key signed this answer (§7.2, steps 20 and 21).
-fn is_signed(key: hyper.jose.Key, data: [u8], client: [u8], signature: [u8]) -> bool needs { crypto.Crypto } {
+fn is_signed(key: hyper.jose.Key, data: [u8], client: [u8], signature: [u8]) -> bool needs { hyper.Crypto } {
     let signed = data.to_vec()
-    for b in std.crypto.sha256(client) { signed.push(b) }
+    for b in noble_blood.core.hash<noble_blood.hashes.Sha256>(client) { signed.push(b) }
     if !(key.alg() is .ES256) { return key.verify_bytes(signed.view_of(), signature) }
-    // WebAuthn writes an ECDSA signature as DER, and JOSE as two numbers of 32 bytes.
-    let raw: [u8; 64] = [0; 64]
-    (try hyper.unaudited.ecdsa_raw(signature, mut raw)).is_ok() && key.verify_bytes(signed.view_of(), raw)
+    match try raw_signature(signature) { .Ok(raw) => key.verify_bytes(signed.view_of(), raw), .Err(_) => false }
+}
+
+/// WebAuthn writes an ECDSA signature as DER, and JOSE as two numbers of 32 bytes.
+priv fn raw_signature(der: [u8]) -> [u8; 64] fails { tls.BadDer } {
+    let out: [u8; 64] = [0; 64]
+    let outer = tls.DerReader.new(der)
+    let numbers = outer.enter(outer.expect(der, 0x30)?)?
+    for end in [32u64, 64] {
+        let span = tls.der_uint(der, numbers.next(der)?)?
+        let (from, len) = (span.off.to_u64(), span.len.to_u64())
+        if len > 32 { fail tls.BadDer { at: 0 } }
+        let _ = std.slice.copy_bytes(mut out[end - len..end], der[from..from + len])
+    }
+    numbers.finish()?
+    outer.finish()?
+    out
 }
 
 /// Whether a counter of `now` fits after `before`. An authenticator without one says zero each time. A number that does not grow

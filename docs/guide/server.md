@@ -93,7 +93,7 @@ error: store: `/data/shop.db`: sqlite: i/o error
 An error of ours that stays bare can say its reason with `hyper.stopped`, and an error of yours too when it has the trait `hyper.StartError`:
 
 ```rust
-fn signer_of(jwk: str) -> hyper.jose.Signer needs { crypto.Crypto, std.sys.Stdio } fails { hyper.jose.Error } {
+fn signer_of(jwk: str) -> hyper.jose.Signer needs { hyper.Crypto, std.sys.Stdio } fails { hyper.jose.Error } {
     hyper.jose.Signer.from_jwk(jwk) catch { e => fail hyper.stopped(e) }
 }
 ```

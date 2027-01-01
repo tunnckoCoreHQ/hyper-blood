@@ -29,7 +29,7 @@ struct Shown { wish: Wish, subject: str, auth_time: i64, ticket: str = "", devic
 priv const TICKET_MS: u64 = 1_800_000
 priv const MAX_TEXT: u64 = 2048
 
-priv fn authorize(s: Site, mut c: hyper.Ctx) -> http.Response needs { crypto.Crypto, Parts } fails { hyper.oauth.Error, hyper.store.Unavailable, std.os.Errno } {
+priv fn authorize(s: Site, mut c: hyper.Ctx) -> http.Response needs { hyper.Crypto, Parts } fails { hyper.oauth.Error, hyper.store.Unavailable, std.os.Errno } {
     let f = if c.method() is .Post { form(c)? } else { query(c)? }
     limit_starts(s, c)?
 
@@ -135,7 +135,7 @@ priv fn hinted(s: Site, client: Client, token: str) -> str needs { Keys } fails 
 
 /// Goes as far as it can: to the sign-in, to the consent page, or back with a code. `ticket` is
 /// what the browser came back with from the sign-in, or `""` at the start.
-priv fn proceed(s: Site, mut c: hyper.Ctx, client: Client, w: Wish, ticket: str) -> http.Response needs { crypto.Crypto, Parts } fails { hyper.oauth.Error, hyper.store.Unavailable, std.os.Errno } {
+priv fn proceed(s: Site, mut c: hyper.Ctx, client: Client, w: Wish, ticket: str) -> http.Response needs { hyper.Crypto, Parts } fails { hyper.oauth.Error, hyper.store.Unavailable, std.os.Errno } {
     let silent: bool = w.prompt.contains("none")
     let returned: bool = !ticket.is_empty()
 
@@ -191,7 +191,7 @@ priv fn ask_sign_in(s: Site, mut c: hyper.Ctx, client: Client, w: Wish, ticket: 
 }
 
 /// The browser comes back from the sign-in.
-priv fn resume(s: Site, mut c: hyper.Ctx) -> http.Response needs { crypto.Crypto, Parts } fails { hyper.oauth.Error, hyper.store.Unavailable, std.os.Errno } {
+priv fn resume(s: Site, mut c: hyper.Ctx) -> http.Response needs { hyper.Crypto, Parts } fails { hyper.oauth.Error, hyper.store.Unavailable, std.os.Errno } {
     let ticket = query(c)?.need("ticket")?
     let old = hyper.oauth.Error.new("invalid_request", "This sign-in took too long or is over. Start again at the app.")
     let w = hyper.store.look<Wish>(SIGN_IN, ticket)? ?? fail old
@@ -234,7 +234,7 @@ priv fn ask_consent(s: Site, mut c: hyper.Ctx, client: Client, w: Wish, login: L
     Accounts.page(mut c, Page.Consent { ask })
 }
 
-priv fn consent(s: Site, mut c: hyper.Ctx) -> http.Response needs { crypto.Crypto, Parts } fails { hyper.oauth.Error, hyper.store.Unavailable, std.os.Errno } {
+priv fn consent(s: Site, mut c: hyper.Ctx) -> http.Response needs { hyper.Crypto, Parts } fails { hyper.oauth.Error, hyper.store.Unavailable, std.os.Errno } {
     same_site(s, c)?
     let f = form(c)?
     let ticket = f.need("ticket")?
@@ -278,7 +278,7 @@ priv fn same_site(s: Site, c: hyper.Ctx) fails { hyper.oauth.Error } {
     if hyper.csrf.crosses(c, [s.origin.clone()]) { fail hyper.oauth.invalid_request("The answer comes from another site.") }
 }
 
-priv fn grant_of(s: Site, client: Client, w: Wish, login: Login) -> Grant needs { crypto.Crypto } fails { hyper.oauth.Error } {
+priv fn grant_of(s: Site, client: Client, w: Wish, login: Login) -> Grant needs { hyper.Crypto } fails { hyper.oauth.Error } {
     Grant {
         client: client.id.clone(), subject: login.subject.clone(), sub: subject_for(s, client, login.subject)?, scope: w.scope.clone(),
         resources: w.resources.clone(), auth_time: login.auth_time, acr: login.acr.clone(), amr: login.amr.clone(), nonce: w.nonce.clone(),
@@ -286,7 +286,7 @@ priv fn grant_of(s: Site, client: Client, w: Wish, login: Login) -> Grant needs 
     }
 }
 
-priv fn finish(s: Site, client: Client, w: Wish, login: Login) -> http.Response needs { crypto.Crypto, Parts } fails { hyper.oauth.Error, hyper.store.Unavailable, std.os.Errno } {
+priv fn finish(s: Site, client: Client, w: Wish, login: Login) -> http.Response needs { hyper.Crypto, Parts } fails { hyper.oauth.Error, hyper.store.Unavailable, std.os.Errno } {
     let code = issue_code(grant_of(s, client, w, login)?)?
     back(s, w.redirect_uri, w.state, [("code", code)])
 }

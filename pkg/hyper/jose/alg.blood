@@ -1,7 +1,7 @@
 /// `hyper.jose`: signed JSON (JWS, JWK, JWKS, JWT). A key is bound to one algorithm when it's made, so the
 /// header of a token can never choose how a key is used.
 ///
-/// Every signature runs on the layer of `crypto.Crypto` that the app provides.
+/// Every signature runs on [[hyper.Crypto]], which the app provides.
 namespace hyper.jose
 
 /// A signature algorithm of RFC 7518, RFC 8037, RFC 8812 and RFC 9964. `none` has no value here.
@@ -44,9 +44,6 @@ pub fn Alg.kty(a: Alg) -> Kty {
     }
 }
 
-/// Whether `crypto.Crypto` of Blood has no operation for it, so that only `hyper_noble.Live` runs it.
-pub fn Alg.is_extra(a: Alg) -> bool { a.kty() is .Secp256k1 | .Akp }
-
 /// Whether the key that verifies is also the key that signs.
 pub fn Alg.is_symmetric(a: Alg) -> bool { a.kty() is .Oct }
 
@@ -55,8 +52,14 @@ priv fn is_pss(a: Alg) -> bool { a is .PS256 | .PS384 | .PS512 }
 /// The bytes of the tag of `HS*`.
 priv fn hash_len(a: Alg) -> u64 { match a { .HS384 => 48, .HS512 => 64, _ => 32 } }
 
-priv fn rsa_padding(a: Alg) -> crypto.rsa.Padding { if is_pss(a) { .Pss } else { .Pkcs1v15 } }
-priv fn rsa_digest(a: Alg) -> crypto.rsa.Digest { match a { .RS384 | .PS384 => .Sha384, .RS512 | .PS512 => .Sha512, _ => .Sha256 } }
+priv fn rsa_padding(a: Alg) -> noble_blood.rsa.Padding { if is_pss(a) { .Pss } else { .Pkcs1 } }
+priv fn rsa_hash(a: Alg) -> noble_blood.rsa.Hash { match a { .RS384 | .PS384 => .Sha384, .RS512 | .PS512 => .Sha512, _ => .Sha256 } }
+
+/// Whether the cryptography that `main` provides has this algorithm. Only RSA can be missing, with [[hyper.Unaudited]].
+pub fn Alg.is_there(a: Alg) -> bool needs { hyper.Crypto } { !(a.kty() is .Rsa) || noble_blood.core.supports(noble_blood.rsa.algorithm(rsa_padding(a), rsa_hash(a))) }
+
+/// What a key or a token gets when [[Alg.is_there]] says no.
+pub fn Alg.missing(a: Alg) -> Error { bad_key("the cryptography that main provides has no ${a.name()}") }
 
 /// Why a key or a token is refused.
 @derive(Eq, Show)

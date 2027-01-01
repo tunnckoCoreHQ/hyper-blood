@@ -22,7 +22,7 @@ test "the proofs of RFC 9449 are right for their own request only" {
 }
 
 /// A proof with any header, signed with the key of `s`.
-priv fn forged(s: hyper.jose.Signer, header: str) -> str needs { crypto.Crypto, std.sys.Clock } fails { hyper.jose.Error } {
+priv fn forged(s: hyper.jose.Signer, header: str) -> str needs { hyper.Crypto, std.sys.Clock } fails { hyper.jose.Error } {
     let out = "${hyper.jose.b64(header)}.${hyper.jose.b64("{\"jti\":\"1\",\"htm\":\"GET\",\"htu\":\"https://a.example/\",\"iat\":${hyper.jose.now()}}")}"
     "$out.${hyper.jose.b64(s.sign_bytes(out)?.view_of())}"
 }

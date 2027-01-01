@@ -3,14 +3,14 @@ namespace hyper.jose
 priv const SECRET: str = "0123456789abcdef0123456789abcdef"
 priv const NOW: i64 = 1_700_000_000
 
-priv fn token_of(payload: str, typ: str = "JWT") -> str needs { crypto.Crypto } fails { Error } {
+priv fn token_of(payload: str, typ: str = "JWT") -> str needs { hyper.Crypto } fails { Error } {
     let s = Signer.secret(.HS256, SECRET)?
     defer Signer.wipe(move s)
     sign(s, payload, typ)?
 }
 
 /// Signs any header, also one that [[sign]] would never write.
-priv fn forged(header: str, payload: str) -> str needs { crypto.Crypto } fails { Error } {
+priv fn forged(header: str, payload: str) -> str needs { hyper.Crypto } fails { Error } {
     let out = "${b64(header)}.${b64(payload)}"
     let s = Signer.secret(.HS256, SECRET)?
     defer Signer.wipe(move s)
@@ -20,7 +20,7 @@ priv fn forged(header: str, payload: str) -> str needs { crypto.Crypto } fails {
 
 priv fn anyone() -> Expect { Expect { issuer: .None, audience: .None } }
 
-priv fn checked(payload: str, want: Expect, typ: str = "JWT") -> Claims needs { crypto.Crypto } fails { Error } {
+priv fn checked(payload: str, want: Expect, typ: str = "JWT") -> Claims needs { hyper.Crypto } fails { Error } {
     verify_jwt(Key.secret(.HS256, SECRET)?, token_of(payload, typ)?, want, NOW)?
 }
 
@@ -203,7 +203,7 @@ test "no input traps the parsers" (seed: u64) {
     }
 }
 
-priv fn hostile(mut t: std.Tape) needs { crypto.Crypto } fails { Error } {
+priv fn hostile(mut t: std.Tape) needs { hyper.Crypto } fails { Error } {
     let k = Key.secret(.HS256, SECRET)?
     let bytes = std.bytes.of_str(token_of("{\"exp\":1800000000,\"aud\":[\"a\"],\"iat\":1.5e3}")?)
     for _ in 0..t.pick(6) + 1 {
@@ -228,12 +228,16 @@ priv fn hostile(mut t: std.Tape) needs { crypto.Crypto } fails { Error } {
     let _ = try verify_jwt(k, forge, anyone(), NOW)
 }
 
-test "an Ed25519 key of small order is refused, in every spelling" {
+test "no signature fits an Ed25519 key of small order, in every spelling" {
+    // With `R` as the neutral point and `S` as zero, a verifier that takes such a key finds this good for many messages.
+    let sig: [u8; 64] = [0; 64]
+    sig[0] = 1
     let p = "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
     for y in ["01${std.text.repeat("00", 31)}", "ec${std.text.repeat("ff", 30)}7f", std.text.repeat("00", 32), "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05", "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a", "${p}7f"] {
         let x = std.enc.hex_decode_vec(y)?
-        assert (try Key.ed25519(x)).is_err()
-        x[31] = x[31] | 0x80
-        assert (try Key.ed25519(x)).is_err()
+        for _ in 0..2 {
+            for n in 0u8..16 { assert !provide { hyper.Unaudited } { Key.ed25519(x)?.verify_bytes([n], sig) } }
+            x[31] = x[31] ^ 0x80
+        }
     }
 }

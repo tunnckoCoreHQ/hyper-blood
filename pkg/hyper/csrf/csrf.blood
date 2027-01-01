@@ -24,8 +24,8 @@ pub enum Refused {
 }
 
 /// The token of the session with this id.
-pub fn token(session_id: str) -> str needs { crypto.Crypto } fails { crypto.Error } {
-    std.enc.base64_str(crypto.Crypto.hmac_sha256(session_id, "hyper csrf v1")?, .UrlNoPad)
+pub fn token(session_id: str) -> str needs { hyper.Crypto } {
+    std.enc.base64_str(noble_blood.hashes.hmac<noble_blood.hashes.Sha256>(session_id, "hyper csrf v1"), .UrlNoPad)
 }
 
 /// Whether the request may change something.
@@ -48,13 +48,12 @@ pub fn crosses(c: hyper.Ctx, trusted_origins: Vec<str>) -> bool {
 }
 
 /// Refuses an unsafe request of a session that another site sent, or that has no token.
-pub fn check(c: hyper.Ctx, session_id: str, config: Config) needs { crypto.Crypto } fails { Refused } {
+pub fn check(c: hyper.Ctx, session_id: str, config: Config) needs { hyper.Crypto } fails { Refused } {
     if !is_unsafe(c) { return }
     if crosses(c, config.trusted_origins) { fail .CrossSite }
     if !config.token { return }
     let given = c.header(config.header) ?? form_field(c, config.field) ?? ""
-    let want = token(session_id) catch { _ => fail .BadToken }
-    if !hyper.auth.same(given, want) { fail .BadToken }
+    if !hyper.auth.same(given, token(session_id)) { fail .BadToken }
 }
 
 priv fn form_field(c: hyper.Ctx, name: str) -> Option<str> {

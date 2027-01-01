@@ -8,7 +8,7 @@ priv const PUSHED_TICKET: str = "oauth-open:pushed"
 
 fn is_pushed(request_uri: str) -> bool { request_uri.starts_with(PUSHED) }
 
-fn push(s: Site, c: hyper.Ctx) -> http.Response needs { crypto.Crypto, Parts } fails { hyper.oauth.Error, hyper.store.Unavailable, std.os.Errno } {
+fn push(s: Site, c: hyper.Ctx) -> http.Response needs { hyper.Crypto, Parts } fails { hyper.oauth.Error, hyper.store.Unavailable, std.os.Errno } {
     let f = form(c)?
     let client = authenticate(s, c, f)?
     if client.auth is .None { limit_starts(s, c)? }

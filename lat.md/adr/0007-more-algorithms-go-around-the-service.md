@@ -1,12 +1,14 @@
 # More algorithms go around the service
 
+Replaced by [[0008-noble-blood-has-the-cryptography]], which takes noble-blood into the library itself. The files that this page names are gone.
+
 `ES256K` and `ML-DSA-*` come from noble-blood, in a layer around `crypto.Crypto`. An app writes `hyper_noble.Live` in place of `hyper_awslc.Live`, and no function of the library needs a second service.
 
 ## What was decided
 
-Blood's service `crypto.Crypto` has no operation for these algorithms. [[pkg/hyper/jose/extra.blood]] sends them through its operations for RSA, with the name of the algorithm in front of the key.
+Blood's service `crypto.Crypto` has no operation for these algorithms. `pkg/hyper/jose/extra.blood` sends them through its operations for RSA, with the name of the algorithm in front of the key.
 
-- The layer `hyper_noble.Signatures` in [[pkg/hyper_noble/noble.blood]] knows these names, runs the algorithm with noble-blood, and hands all else to the layer inside. [[pkg/hyper/unaudited/signatures.blood]] goes around the service in the same way.
+- The layer `hyper_noble.Signatures` in `pkg/hyper_noble/noble.blood` knows these names, runs the algorithm with noble-blood, and hands all else to the layer inside. `pkg/hyper/unaudited/signatures.blood` goes around the service in the same way.
 - **Every other layer refuses them.** The contract of the service wants `InvalidKey` for a private key that is no PKCS#8 of RSA, and for an exponent below 65537. A name is no PKCS#8, and the exponent is empty. The tests hold `hyper_awslc.Live`, `hyper.Unaudited` and `crypto.Unaudited` to that.
 - So `hyper` has no new package and no new right. An app that does not write `hyper_noble` fetches nothing of noble-blood.
 - When Blood's service has these algorithms, `extra.blood` and the layer go, and no app changes.

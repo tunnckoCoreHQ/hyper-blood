@@ -19,7 +19,7 @@ priv struct ProofClaims {
 
 /// The value of the header `DPoP` for one request. `access` is the access token that the request
 /// carries, and `nonce` the last `DPoP-Nonce` of that server.
-pub fn proof(key: hyper.jose.Signer, method: str, url: str, access: str = "", nonce: str = "") -> str needs { crypto.Crypto, std.sys.Clock, std.sys.Random } fails { hyper.jose.Error, std.os.Errno } {
+pub fn proof(key: hyper.jose.Signer, method: str, url: str, access: str = "", nonce: str = "") -> str needs { hyper.Crypto, std.sys.Clock, std.sys.Random } fails { hyper.jose.Error, std.os.Errno } {
     let claims = ProofClaims {
         jti: random_text(16)?, htm: method.clone(), htu: plain_url(url), iat: hyper.jose.now(),
         ath: if access.is_empty() { "" } else { digest(access) }, nonce: nonce.clone(),
@@ -44,7 +44,7 @@ priv fn bad_proof(why: str) -> Error { Error.new("invalid_dpop_proof", why) }
 /// Checks a proof for the request `method` to `url` at `now` (RFC 9449 §4.3). `access` is the access
 /// token of the request, or `""` at a token endpoint. It does not know whether the proof was used
 /// before: [[use_proof]] does.
-pub fn read_proof(proof: str, method: str, url: str, access: str, now: i64) -> Proof needs { crypto.Crypto } fails { Error } {
+pub fn read_proof(proof: str, method: str, url: str, access: str, now: i64) -> Proof needs { hyper.Crypto } fails { Error } {
     let head = hyper.jose.peek(proof) catch { _ => fail bad_proof("the proof is malformed") }
     if std.text.ascii_lower_str(head.typ) != "dpop+jwt" { fail bad_proof("the type is not dpop+jwt") }
     if !DPOP_ALGS.any({ a => a == head.alg.name() }) { fail bad_proof("the algorithm is not supported") }

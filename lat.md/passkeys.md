@@ -45,4 +45,4 @@ The tests of [[pkg/hyper/passkey/passkey_tests.blood]] run with the software dev
 - Five of the vectors are refused, for a reason each: two from a page in a frame, and three with an algorithm that nobody here asks for.
 - The script `take.ts` takes the vectors out of the source of the standard.
 - The script of the page was tried in Chromium with its virtual device. CI does not run that.
-- The tests of [[pkg/hyper_noble/noble_tests.blood]] sign in with each `ML-DSA`.
+- One test signs in with each algorithm that a passkey can have, also with each `ML-DSA`.

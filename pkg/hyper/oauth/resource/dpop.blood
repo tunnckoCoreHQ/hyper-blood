@@ -6,14 +6,14 @@ namespace hyper.oauth.resource
 ///
 /// `resource` is the address of the API that clients see: a proof names the address of its request, and
 /// behind a proxy the app does not know that address.
-pub layer Dpop(resource: str): hyper.App needs { crypto.Crypto, hyper.App, Tokens, hyper.store.Store, std.sys.Clock, std.sys.Stdio } fails { hyper.BadConfig } {
+pub layer Dpop(resource: str): hyper.App needs { hyper.Crypto, hyper.App, Tokens, hyper.store.Store, std.sys.Clock, std.sys.Stdio } fails { hyper.BadConfig } {
     let origin: str = origin_of(resource)?
 
     fn spec() -> hyper.Spec {
         let s = hyper.App.spec()
         s.is_here("hyper.oauth.resource.Dpop")
         hyper.store.note_memory(mut s, "hyper.oauth.resource.Dpop")
-        s.add_challenge(hyper.Challenge { scheme: "DPoP", params: [("algs", std.text.join(std.slice.to_vec(hyper.oauth.DPOP_ALGS), " "))] })
+        s.add_challenge(hyper.Challenge { scheme: "DPoP", params: [("algs", std.text.join([a.clone() for a in hyper.oauth.DPOP_ALGS if (hyper.jose.Alg.parse(a) ?? .ES256).is_there()], " "))] })
         s.add_failure(hyper.store.DOWN)
         s
     }

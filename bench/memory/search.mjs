@@ -1,13 +1,12 @@
 // Starts the program of `main.blood` with a new key for each algorithm, and searches its memory each time that it
 // stops. It prints the name and the place of a leak, never a value. The page lat.md/jose.md says how it works.
 import { spawn } from "node:child_process"
-import { createHash, createHmac, generateKeyPairSync, randomBytes } from "node:crypto"
+import { createHash, generateKeyPairSync, randomBytes } from "node:crypto"
 import { closeSync, openSync, readFileSync, readSync } from "node:fs"
 
 const JWK_LEN = 8192
 
 const hash = (name, ...parts) => parts.reduce((h, part) => h.update(part), createHash(name)).digest()
-const hmac = (key, ...parts) => parts.reduce((h, part) => h.update(part), createHmac("sha256", key)).digest()
 const decode = (text) => Buffer.from(text, "base64url")
 const reversed = (bytes) => Buffer.from(bytes).reverse()
 
@@ -23,42 +22,18 @@ const power = (base, exponent, m) => {
 // The values that give a key away. `held` are the ones that a signer keeps, with the number of their copies, and
 // `signed` makes the ones between the steps of a signature.
 
-// A signer holds the numbers of its PKCS#8, each without zeros in front. The values between the steps have the names of
-// `rsa_crt_sign` in `pkg/hyper/unaudited/taken.blood`. AWS-LC blinds with a random number that nobody knows, so for it only
-// the ones without `r` say something, in its Montgomery form too, which is one word shorter.
+// noble-blood holds each number of an RSA key with the length of `n`. AWS-LC blinds with a random number that nobody knows,
+// so only the values without it say something, here in its Montgomery form too.
 function rsa(jwk) {
-  const [n, e, d, p, q, dp, dq, qi] = ["n", "e", "d", "p", "q", "dp", "dq", "qi"].map((name) => number(decode(jwk[name])))
-  const len = 256, half = 136, r2 = 1n << BigInt(2 * 8 * half), limb = 1n << 64n
-  const inverse = (m) => {
-    let x = 1n
-    for (let i = 0; i < 6; i++) x = mod(x * (2n - m * x), limb)
-    return mod(-x, limb)
-  }
-  const held = Object.fromEntries(Object.entries({ d, p, q, dp, dq, qi }).map(([name, x]) => [name, bytes(x, Math.ceil(x.toString(16).length / 2))]))
-  const made = { rrp: bytes(r2 % p, half), rrq: bytes(r2 % q, half) }
-  const short = (x, m) => bytes((x << 1024n) % m, 128)
-  const packed = Buffer.concat([bytes(BigInt(len), 2), bytes(n, len), bytes(e, 8), ...[d, p, q, dp, dq, qi].map((x) => bytes(x, len)), ...Object.values(made), bytes(inverse(p), 8), bytes(inverse(q), 8)])
+  const [n, d, p, q, dp, dq, qi] = ["n", "d", "p", "q", "dp", "dq", "qi"].map((name) => number(decode(jwk[name])))
+  const len = 256, half = 128
+  const held = Object.fromEntries(Object.entries({ d, p, q, dp, dq, qi }).map(([name, x]) => [name, bytes(x, len)]))
+  const short = (x, m) => bytes((x << 1024n) % m, half)
   const signed = (input, signature) => {
-    const digest = hash("sha256", input)
-    const em = bytes(power(number(signature), e, n), len)
-    const seed = hash("sha256", "hyper.jose rsa blind seed", packed, digest)
-    const prk = hmac(seed, hash("sha256", packed, em))
-    const expand = (label, size) => {
-      let last = Buffer.alloc(0), out = last
-      for (let i = 1; out.length < size; i++) out = Buffer.concat([out, (last = hmac(prk, last, label, Buffer.from([i])))])
-      return number(out.subarray(0, size))
-    }
-    const r = expand("rsa blind r n\0", len + 16) % n
-    const blind = (number(em) * power(r, e, n)) % n
-    const [m1, m2] = [power(blind, dp, p), power(blind, dq, q)]
-    const s = power(number(em), d, n)
+    const s = number(signature)
     return {
-      ...made, "1 / q in Montgomery form": short(qi, p), "s mod p in Montgomery form": short(s % p, p), "s mod q in Montgomery form": short(s % q, q),
-      seed, prk, r: bytes(r, len), r_p: bytes(r % p, half), r_q: bytes(r % q, half),
-      m_blind: bytes(blind, len), cp: bytes(blind % p, half), cq: bytes(blind % q, half),
-      m1: bytes(m1, half), m2: bytes(m2, half), s_blind: bytes((s * r) % n, len),
+      "1 / q in Montgomery form": short(qi, p), "s mod p in Montgomery form": short(s % p, p), "s mod q in Montgomery form": short(s % q, q),
       "s mod p": bytes(s % p, half), "s mod q": bytes(s % q, half),
-      "blinded dp": bytes(dp + expand("rsa blind b dp", 8) * (p - 1n), half), "blinded dq": bytes(dq + expand("rsa blind b dq", 8) * (q - 1n), half),
     }
   }
   return { held, copies: 1, signed }
@@ -109,16 +84,16 @@ function shared(jwk) {
 
 const pair = (type, options, alg) => () => ({ ...generateKeyPairSync(type, options).privateKey.export({ format: "jwk" }), alg })
 
-// The layers of `main.blood`, and `noble` for the algorithms that only that one has. `leaves` names the ones that leave parts of a key on the stack.
+// The names of `main.blood`. Without AWS-LC there is no RSA.
 const layers = ["awslc", "unaudited"]
 const algorithms = {
   HS256: { make: () => ({ kty: "oct", k: randomBytes(40).toString("base64url"), alg: "HS256" }), values: shared },
-  RS256: { make: pair("rsa", { modulusLength: 2048 }, "RS256"), values: rsa },
-  PS256: { make: pair("rsa", { modulusLength: 2048 }, "PS256"), values: rsa },
-  ES256: { make: pair("ec", { namedCurve: "P-256" }, "ES256"), values: ecdsa(0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n), leaves: layers },
-  EdDSA: { make: pair("ed25519", {}, "EdDSA"), values: ed25519, leaves: ["unaudited"] },
-  ES256K: { make: pair("ec", { namedCurve: "secp256k1" }, "ES256K"), values: ecdsa(0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n), only: ["noble"] },
-  "ML-DSA-65": { make: pair("ml-dsa-65", {}, "ML-DSA-65"), values: mlDsa(6, 5), only: ["noble"] },
+  RS256: { make: pair("rsa", { modulusLength: 2048 }, "RS256"), values: rsa, only: ["awslc"] },
+  PS256: { make: pair("rsa", { modulusLength: 2048 }, "PS256"), values: rsa, only: ["awslc"] },
+  ES256: { make: pair("ec", { namedCurve: "P-256" }, "ES256"), values: ecdsa(0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n) },
+  EdDSA: { make: pair("ed25519", {}, "EdDSA"), values: ed25519 },
+  ES256K: { make: pair("ec", { namedCurve: "secp256k1" }, "ES256K"), values: ecdsa(0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n) },
+  "ML-DSA-65": { make: pair("ml-dsa-65", {}, "ML-DSA-65"), values: mlDsa(6, 5) },
 }
 
 // Eight equal bytes are no secret.
@@ -173,12 +148,11 @@ function search(pid, stack, values) {
 const isStopped = (pid) => readFileSync(`/proc/${pid}/stat`, "latin1").split(") ").at(-1).startsWith("T")
 
 async function run(program, layer, name) {
-  const { make, values, leaves = [] } = algorithms[name]
-  const known = leaves.includes(layer)
+  const { make, values } = algorithms[name]
   const jwk = make(), { held, copies, signed } = values(jwk)
   const text = {}
   for (const member of ["k", "priv", "d", "p", "q", "dp", "dq", "qi"]) if (jwk[member]) text[`base64url of ${member}`] = Buffer.from(jwk[member])
-  const failures = [], left = new Set()
+  const failures = []
   let steps = 0
 
   const child = spawn(program, [layer], { env: {}, stdio: ["pipe", "pipe", "inherit"] })
@@ -197,10 +171,7 @@ async function run(program, layer, name) {
       for (const value in text) for (const [place, found] of Object.entries({ stack, heap })) if (!found[value]) failures.push(`the search did not find the planted ${value} on the ${place}`)
       continue
     }
-    for (const value in stack) {
-      if (known && !(value in text)) left.add(value)
-      else failures.push(`after ${step}, ${stack[value]} bytes of "${value}" are on the stack`)
-    }
+    for (const value in stack) failures.push(`after ${step}, ${stack[value]} bytes of "${value}" are on the stack`)
     // What the signer holds has to be there, else the search sees nothing. More of it is another copy.
     for (const value in { ...held, ...heap }) {
       const wanted = value in held && step !== "Signer.wipe" ? copies * sizeOf(held[value]) : 0
@@ -208,12 +179,11 @@ async function run(program, layer, name) {
     }
   }
   if ((await ended) !== 0 || steps !== 5) failures.push("the program failed")
-  return { name: `${name} with ${layer}`, failures, left: [...left] }
+  return { name: `${name} with ${layer}`, failures }
 }
 
 const program = process.argv[2]
-for (const { name, failures, left } of await Promise.all(Object.entries(algorithms).flatMap(([name, { only = layers }]) => only.map((layer) => run(program, layer, name))))) {
-  if (left.length > 0) console.log(`note  ${name}: the layer left parts of these on the stack: ${left.join(", ")}`)
+for (const { name, failures } of await Promise.all(Object.entries(algorithms).flatMap(([name, { only = layers }]) => only.map((layer) => run(program, layer, name))))) {
   for (const failure of failures) console.log(`FAIL  ${name}: ${failure}`)
   if (failures.length === 0) console.log(`ok    ${name}`)
   else process.exitCode = 1

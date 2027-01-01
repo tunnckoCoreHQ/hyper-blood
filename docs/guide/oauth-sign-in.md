@@ -56,7 +56,7 @@ These fields change one of the calls or your own client, such as `Client { keep_
 | --- | --- |
 | `auth` | `.SecretBasic` (default), `.SecretPost`, `.PrivateKeyJwt` with `key_jwk`, or `.None` for a public client |
 | `scopes` | What to ask for. The default is `openid profile email` |
-| `id_token_alg` | The algorithm that the client is registered with. The default is `RS256` |
+| `id_token_alg` | The algorithm that the client is registered with. The default is `RS256`, which [needs AWS-LC](cryptography.md#without-rsa) |
 | `max_age` | The person signed in at the provider at most this many seconds ago |
 | `acr` | One of these authentication classes was used |
 | `userinfo` | Asks the UserInfo endpoint too |

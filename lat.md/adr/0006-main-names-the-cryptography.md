@@ -1,5 +1,7 @@
 # Main names the cryptography
 
+[[0008-noble-blood-has-the-cryptography]] replaces what this page says about the services that our packages ask for, and about the algorithms that Blood's own layer does not have. One name in `main`, a package of its own for AWS-LC, and the functions with `_tls` stay as decided here.
+
 An app writes one name in `provide` for all cryptography and TLS: `hyper_awslc.Live` for AWS-LC, or `hyper.Unaudited` for Blood's own code. The library never picks one by itself.
 
 ## What was decided
@@ -8,7 +10,7 @@ Our packages ask for the services `crypto.Crypto` and `tls.Tls` of Blood whereve
 
 - `hyper_awslc.Live` is one name for the four layers of `crypto.awslc` and `tls.awslc`. [[pkg/hyper_awslc/awslc.blood]] holds nothing else, because Blood can put several layers under one name.
 - It is a package of its own. Blood checks a whole package, so as a part of `hyper` it would make every app allow C code, and no app could be built for musl.
-- `hyper.Unaudited` in [[pkg/hyper/unaudited.blood]] is the same for Blood's own layers. Its name says what it is, so nobody takes it by accident. Tests use it, because it needs no download in a package without `hyper_awslc`. Blood links the C code of a package into every program that lists it, so the examples need the archive for their tests too.
+- `hyper.Unaudited` in `pkg/hyper/crypto.blood` is the same for Blood's own layers. Its name says what it is, so nobody takes it by accident. Tests use it, because it needs no download in a package without `hyper_awslc`. Blood links the C code of a package into every program that lists it, so the examples need the archive for their tests too.
 - The docs show `hyper_awslc.Live` first.
 
 ## What else was tried
@@ -31,7 +33,7 @@ The command line is different: `hyper.cli.run` calls a server of any address, so
 
 Blood's `crypto.Unaudited` answers `Unsupported` for RSA and ECDSA, because Blood wants no such code of its own there. `hyper.Unaudited` has to sign and check with every algorithm, for tests and for musl.
 
-- The layer [[pkg/hyper/unaudited/signatures.blood]] goes around `crypto.Unaudited` and adds them from `pkg/tls`, which has this code for its certificates.
+- The layer `pkg/hyper/unaudited/signatures.blood` goes around `crypto.Unaudited` and adds them from `pkg/tls`, which has this code for its certificates.
 - So [[jose]] knows only the service, and no algorithm goes past the choice of `main`. An app with `hyper_awslc.Live` runs nothing of that layer.
 - With `crypto.Unaudited` alone, or a layer that an app writes, a key with a missing algorithm is refused and the reason names the algorithm. Falling back to other code would take the choice away from `main`.
 - To leave RSA out of `hyper.Unaudited` would delete the copied RSA code. But then a test of a sign-in with `RS256` would need the archive of AWS-LC, and an app for musl could have no such sign-in.

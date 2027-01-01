@@ -12,8 +12,10 @@ pub struct Key {
     priv kid: str,
     /// The secret, `n`, the uncompressed point, the Ed25519 key, or the `pub` of ML-DSA.
     priv a: Vec<u8>,
-    /// `e` of RSA.
+    /// `e` of RSA, or the point of an EC key in the compressed form, which noble-blood takes.
     priv b: Vec<u8> = [],
+    /// The same RSA key for noble-blood, because reading one takes longer than a check with it.
+    priv rsa: Option<noble_blood.rsa.PublicKey> = .None,
 }
 
 impl std.Show for Key {
@@ -39,29 +41,26 @@ pub fn Key.secret(alg: Alg, secret: [u8], kid: str = "") -> Key fails { Error } 
     Key { alg, kid: kid.clone(), a: std.slice.to_vec(secret) }
 }
 
-/// An RSA key of 2048 to 4096 bits, from its big-endian modulus and exponent (65537 or more).
+/// An RSA key of 2048 to 8192 bits, from its big-endian modulus and exponent (65537 or more).
 pub fn Key.rsa(alg: Alg, n: [u8], e: [u8], kid: str = "") -> Key fails { Error } {
     if !(alg.kty() is .Rsa) { fail bad_key("${alg.name()} takes no RSA key") }
-    if n.len() > 512 || !tls.rsa_key_ok(n, e) { fail bad_key("an RSA key needs 2048 to 4096 bits and an exponent of 65537 or more") }
-    if is_roca(n) { fail bad_key("the RSA key comes from the broken generator of CVE-2017-15361") }
-    Key { alg, kid: kid.clone(), a: std.slice.to_vec(n), b: std.slice.to_vec(e) }
+    let rsa = noble_blood.rsa.PublicKey.from_numbers(n, e) catch { _ => fail bad_key("an RSA key needs 2048 to 8192 bits and an exponent of 65537 or more, and must not come from the broken generator of CVE-2017-15361") }
+    Key { alg, kid: kid.clone(), a: rsa.modulus().to_vec(), b: rsa.exponent().to_vec(), rsa: .Some(rsa) }
 }
 
-/// A point of P-256 for `ES256`, of P-384 for `ES384`, or of secp256k1 for `ES256K`. A point that isn't on the curve is refused. Only the
-/// layer knows secp256k1, so there the refusal is that no signature fits the key.
+/// A point of P-256 for `ES256`, of P-384 for `ES384`, or of secp256k1 for `ES256K`. A point that isn't on the curve is refused.
 pub fn Key.ec(alg: Alg, x: [u8], y: [u8], kid: str = "") -> Key fails { Error } {
-    let (curve, half): (Option<tls.Curve>, u64) = match alg {
-        .ES256 => (.Some(.P256), 32),
-        .ES384 => (.Some(.P384), 48),
-        .ES256K => (.None, 32),
-        _ => fail bad_key("${alg.name()} takes no EC key"),
-    }
+    let half: u64 = match alg { .ES256 | .ES256K => 32, .ES384 => 48, _ => fail bad_key("${alg.name()} takes no EC key") }
     if x.len() != half || y.len() != half { fail bad_key("a coordinate has the wrong length") }
     let point: Vec<u8> = [0x04]
     push_all(mut point, x)
     push_all(mut point, y)
-    if curve is .Some(c) && !tls.ec_point_valid(c, point.view_of()) { fail bad_key("the point is not on the curve") }
-    Key { alg, kid: kid.clone(), a: point }
+    let short: Option<Vec<u8>> = match alg {
+        .ES256 => match noble_blood.curves.p256_compressed_public_key(point.view_of()) { .Some(p) => .Some(p.to_vec()), .None => .None },
+        .ES384 => match noble_blood.curves.p384_compressed_public_key(point.view_of()) { .Some(p) => .Some(p.to_vec()), .None => .None },
+        _ => match noble_blood.curves.secp256k1_compressed_public_key(point.view_of()) { .Some(p) => .Some(p.to_vec()), .None => .None },
+    }
+    Key { alg, kid: kid.clone(), a: point, b: short ?? fail bad_key("the point is not on the curve") }
 }
 
 /// The public key of `ML-DSA-44`, `ML-DSA-65` or `ML-DSA-87`, as FIPS 204 writes it.
@@ -71,67 +70,34 @@ pub fn Key.ml_dsa(alg: Alg, public: [u8], kid: str = "") -> Key fails { Error } 
     Key { alg, kid: kid.clone(), a: std.slice.to_vec(public) }
 }
 
+/// A key for `EdDSA`. No signature fits one of the weak keys of small order.
 pub fn Key.ed25519(x: [u8], kid: str = "") -> Key fails { Error } {
     if x.len() != 32 { fail bad_key("an Ed25519 key has 32 bytes") }
-    if is_weak_point(x) { fail bad_key("the Ed25519 key is one of the weak ones") }
     Key { alg: .EdDSA, kid: kid.clone(), a: std.slice.to_vec(x) }
 }
 
-/// Whether `x` is a point of small order, for which a signature fits many messages, or no canonical encoding.
-priv fn is_weak_point(x: [u8]) -> bool requires x.len == 32 {
-    let y: [u8; 32] = [0; 32]
-    let _ = std.slice.copy_bytes(mut y, x)
-    y[31] = y[31] & 0x7f
-    if y[0] >= 0xed && y[31] == 0x7f && y[1..31].all({ b => b == 0xff }) { return true }
-    WEAK_Y.any({ w => std.enc.hex_str(y) == w })
-}
-
-/// The `y` of the points of order 1, 2, 4 and 8.
-priv const WEAK_Y: [str; 5] = [
-    "0100000000000000000000000000000000000000000000000000000000000000",
-    "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
-    "0000000000000000000000000000000000000000000000000000000000000000",
-    "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
-    "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
-]
-
-/// What a key or a token with `alg` gets when the layer of the app does not have it, such as Blood's `crypto.Unaudited` alone.
-priv fn no_layer(alg: Alg) -> Error { bad_key("the cryptography that main provides has no ${alg.name()}") }
-
-/// The tag of `HS256`, `HS384` or `HS512`.
-priv fn hmac(alg: Alg, key: [u8], data: [u8]) -> Vec<u8> needs { crypto.Crypto } fails { crypto.Error } {
-    match alg {
-        .HS384 => crypto.Crypto.hmac_sha384(key, data)?.to_vec(),
-        .HS512 => crypto.Crypto.hmac_sha512(key, data)?.to_vec(),
-        _ => crypto.Crypto.hmac_sha256(key, data)?.to_vec(),
-    }
-}
-
 /// Whether `sig` signs `data`. The algorithm is the one of the key and nothing else.
-pub fn Key.verify_bytes(k: Key, data: [u8], sig: [u8]) -> bool needs { crypto.Crypto } { k.check(data, sig) ?? false }
+pub fn Key.verify_bytes(k: Key, data: [u8], sig: [u8]) -> bool needs { hyper.Crypto } { k.check(data, sig) ?? false }
 
-/// The same, and it fails when the layer of the app cannot say it.
-fn Key.check(k: Key, data: [u8], sig: [u8]) -> bool needs { crypto.Crypto } fails { crypto.Error } {
-    let key = k.a.view_of()
-    match k.alg.kty() {
-        .Oct => {
-            let n = hash_len(k.alg)
-            if key.len() < n || sig.len() != n { return false }
-            let tag = hmac(k.alg, key, data)?
-            let same = std.crypto.ct_eq(tag, sig)
-            std.crypto.Wipe.wipe_in_place(mut tag)
-            same
+/// The same, and it fails when the cryptography of the app does not have the algorithm.
+fn Key.check(k: Key, data: [u8], sig: [u8]) -> bool needs { hyper.Crypto } fails { Error } {
+    let (key, short) = (k.a.view_of(), k.b.view_of())
+    match k.alg {
+        .HS256 => noble_blood.hashes.verify_hmac<noble_blood.hashes.Sha256>(key, data, sig),
+        .HS384 => noble_blood.hashes.verify_hmac<noble_blood.hashes.Sha384>(key, data, sig),
+        .HS512 => noble_blood.hashes.verify_hmac<noble_blood.hashes.Sha512>(key, data, sig),
+        .EdDSA => noble_blood.core.verify<noble_blood.curves.Ed25519>(key, data, sig),
+        .ES256 => noble_blood.core.verify<noble_blood.curves.P256Ecdsa>(short, data, sig),
+        .ES384 => noble_blood.core.verify<noble_blood.curves.P384Ecdsa>(short, data, sig),
+        // RFC 8812 allows both forms of `s`, and noble-blood checks the low one.
+        .ES256K => match noble_blood.curves.secp256k1_low_s(sig) { .Some(low) => noble_blood.core.verify<noble_blood.curves.Secp256k1Ecdsa>(short, data, low), .None => false },
+        .ML_DSA_44 => noble_blood.core.verify<noble_blood.pq.MlDsa44>(key, data, sig),
+        .ML_DSA_65 => noble_blood.core.verify<noble_blood.pq.MlDsa65>(key, data, sig),
+        .ML_DSA_87 => noble_blood.core.verify<noble_blood.pq.MlDsa87>(key, data, sig),
+        .RS256 | .RS384 | .RS512 | .PS256 | .PS384 | .PS512 => {
+            let .Some(rsa) = k.rsa else { return false }
+            rsa.verify(rsa_padding(k.alg), rsa_hash(k.alg), data, sig) catch { _ => fail k.alg.missing() }
         },
-        .Rsa => crypto.Crypto.rsa_verify(key, k.b.view_of(), rsa_padding(k.alg), rsa_digest(k.alg), data, sig)?,
-        .P256 => sig.len() == 64 && crypto.p256.PublicKey.from_uncompressed(key)?.verify(data, crypto.p256.Signature.from_bytes(sig)?)?,
-        .P384 => sig.len() == 96 && crypto.p384.PublicKey.from_uncompressed(key)?.verify(data, crypto.p384.Signature.from_bytes(sig)?)?,
-        .Ed25519 => {
-            if key.len() != 32 || sig.len() != 64 { return false }
-            let s: [u8; 64] = [0; 64]
-            let _ = std.slice.copy_bytes(mut s, sig)
-            crypto.Crypto.ed25519_verify(tls.array32(key), data, s)
-        },
-        .Secp256k1 | .Akp => extra_verify(k.alg, key, data, sig)?,
     }
 }
 
@@ -248,7 +214,7 @@ priv fn spki_key(alg: Alg, der: [u8], kid: str) -> Key fails { Error, tls.BadDer
     let algorithm = fields.enter(fields.expect(der, 0x30)?)?
     let oid_item = algorithm.expect(der, 0x06)?
     let oid = span_of(der, tls.der_oid(der, oid_item)?)
-    // The other curves show by their points. Only the layer can check a point of this one.
+    // The others show by the length of their points, or by a point that is not on the curve.
     let curve = if alg is .ES256K { span_of(der, tls.der_oid(der, algorithm.expect(der, 0x06)?)?) } else { OID_SECP256K1[..] }
     let bits = tls.der_bits(der, fields.expect(der, 0x03)?)?
     fields.finish()?
@@ -303,9 +269,7 @@ priv fn key_core(k: Key) -> str {
 
 /// The SHA-256 thumbprint of RFC 7638, in base64url: a `kid` that follows from the key.
 pub fn Key.thumbprint(k: Key) -> str {
-    let digest: [u8; 32] = [0; 32]
-    tls.hash_into(.Sha256, key_core(k), mut digest)
-    b64(digest)
+    b64(std.crypto.sha256(key_core(k)))
 }
 
 /// The public JWK. A shared secret is refused, because it has no public part.
@@ -327,6 +291,11 @@ pub struct KeySet { priv keys: Vec<Key> = [] }
 pub fn KeySet.new() -> KeySet { KeySet {} }
 pub fn KeySet.len(s: KeySet) -> u64 { s.keys.len() }
 pub fn KeySet.add(mut s: KeySet, move k: Key) { s.keys.push(k) }
+/// An algorithm of the set that the cryptography of `main` does not have.
+pub fn KeySet.first_missing(s: KeySet) -> Option<Alg> needs { hyper.Crypto } {
+    for k in s.keys { if !k.alg.is_there() { return .Some(k.alg) } }
+    .None
+}
 pub fn KeySet.wipe(mut s: KeySet) {
     for k in mut s.keys { k.wipe() }
 }
@@ -388,25 +357,4 @@ pub fn KeySet.pick(s: KeySet, alg: Alg, kid: str) -> Option<view Key> {
         at = i
     }
     if found == 1 { s.keys.get_view(at) } else { .None }
-}
-
-/// Whether `n` has the fingerprint of the broken generator of CVE-2017-15361 (ROCA): modulo each
-/// small prime it's a power of 65537. The private key of such a modulus can be computed.
-priv fn is_roca(n: [u8]) -> bool {
-    let primes: [u64; 38] = [
-        3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71,
-        73, 79, 83, 89, 97, 101, 103, 107, 109, 113, 127, 131, 137, 139, 149, 151, 157, 163, 167,
-    ]
-    for p in primes {
-        let rest: u64 = 0
-        for b in n { rest = (rest * 256 + b.to_u64()) % p }
-        let power: u64 = 1
-        let hit: bool = false
-        for _ in 0..p {
-            if power == rest { hit = true }
-            power = power * 65537 % p
-        }
-        if !hit { return false }
-    }
-    true
 }

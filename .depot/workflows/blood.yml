@@ -11,8 +11,8 @@ name: blood
 #            something from the new release, so it can only read.
 #   land     opens the pull request, turns on auto-merge, approves it, and waits
 #            until it is merged. It makes the move again itself, and takes only
-#            what needs the new Blood from `verify`: the lock, the RSA code,
-#            and the rewrite. It refuses a rewrite that is not a small change
+#            what needs the new Blood from `verify`: the lock and the
+#            rewrite. It refuses a rewrite that is not a small change
 #            to Blood code.
 #   report   one issue about a move that failed, closed when a later run passes.
 #
@@ -51,7 +51,6 @@ jobs:
     timeout-minutes: 30
     outputs:
       lock: ${{ steps.files.outputs.lock }}
-      rsa: ${{ steps.files.outputs.rsa }}
       rewrite: ${{ steps.files.outputs.rewrite }}
       failure: ${{ steps.failure.outputs.failure }}
     steps:
@@ -96,7 +95,6 @@ jobs:
           VERSION: ${{ needs.find.outputs.version }}
           NOBLE: ${{ needs.find.outputs.noble }}
           LOCK: ${{ needs.verify.outputs.lock }}
-          RSA: ${{ needs.verify.outputs.rsa }}
           REWRITE: ${{ needs.verify.outputs.rewrite }}
         run: bash .depot/run.sh bash .depot/blood.sh open
       - name: Approve the pull request

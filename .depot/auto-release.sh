@@ -59,8 +59,10 @@ open() {
   sed -i -E "s/^( *version: )\"$escaped\"/\1\"$VERSION\"/" pkg/*/package.blood
   sed -i -E "s/(tag: \"|hyper-blood@)v$escaped\b/\1v$VERSION/g" README.md docs/guide/*.md
   # The install page names the noble-blood of the release, and not the one that `master` moved to since.
-  noble=$(sed -n 's/.*noble-blood\.git", [a-z]*: "\([^"]*\)".*/\1/p' pkg/hyper_noble/package.blood | head -n 1)
-  sed -i "s/noble-blood@[^ ]*/noble-blood@$noble/" docs/guide/install.md
+  noble=$(sed -n 's/.*noble-blood\.git", [a-z]*: "\([^"]*\)".*/\1/p' pkg/hyper/package.blood | head -n 1)
+  sed -i "s/noble-blood@[^ ]*/noble-blood@$noble/" docs/guide/*.md
+  # This release has what the page had to say about the time before it.
+  sed -i '/^These commands need a release of Hyper after /,+1d' docs/guide/install.md
   mapfile -t files < <(git diff --name-only)
   if [ -n "$HELD" ]; then
     holds="**This release waits for $HELD.** The label \`do not merge\` holds it. The next run after that issue is closed takes the label away and releases."

@@ -24,7 +24,7 @@ layer Says(key: str, value: str): hyper.App needs { hyper.App } {
 }
 
 /// Every plugin that reads a setting, around an app that says `key: value`. Gives the reason when the app does not start, and otherwise the ids of the operations that got a failure.
-fn start(plugin: str, key: str, value: str) -> str needs { crypto.Crypto, hyper.App, hyper.store.Store, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+fn start(plugin: str, key: str, value: str) -> str needs { hyper.Crypto, hyper.App, hyper.store.Store, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     let github = hyper.webhook.Source { name: "github", scheme: .GitHub, secrets: ["0123456789abcdef"] }
     try {
         provide { Says(key, value) } {

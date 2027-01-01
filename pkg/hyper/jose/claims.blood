@@ -37,12 +37,12 @@ pub struct Expect {
 }
 
 /// Checks the signature with `k`, and then the claims at `now`, in seconds since 1970.
-pub fn verify_jwt(k: Key, token: str, want: Expect, now: i64) -> Claims needs { crypto.Crypto } fails { Error } {
+pub fn verify_jwt(k: Key, token: str, want: Expect, now: i64) -> Claims needs { hyper.Crypto } fails { Error } {
     verify(k, token)?.claims(want, now)?
 }
 
 /// [[verify_jwt]] with the key of the set that fits the token.
-pub fn KeySet.verify_jwt(s: KeySet, token: str, want: Expect, now: i64) -> Claims needs { crypto.Crypto } fails { Error } {
+pub fn KeySet.verify_jwt(s: KeySet, token: str, want: Expect, now: i64) -> Claims needs { hyper.Crypto } fails { Error } {
     s.verify(token)?.claims(want, now)?
 }
 

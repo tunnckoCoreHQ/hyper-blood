@@ -45,7 +45,7 @@ priv fn new_user_code() -> str needs { std.sys.Random } fails { std.os.Errno } {
     out
 }
 
-fn start_device(s: Site, c: hyper.Ctx) -> http.Response needs { crypto.Crypto, Parts } fails { hyper.oauth.Error, hyper.store.Unavailable, std.os.Errno } {
+fn start_device(s: Site, c: hyper.Ctx) -> http.Response needs { hyper.Crypto, Parts } fails { hyper.oauth.Error, hyper.store.Unavailable, std.os.Errno } {
     let f = form(c)?
     let client = authenticate(s, c, f)?
     limit_starts(s, c)?
@@ -103,7 +103,7 @@ fn enter_code(s: Site, mut c: hyper.Ctx) -> http.Response needs { Parts } fails 
 }
 
 /// Writes the answer of the person for the device.
-fn answer_device(s: Site, mut c: hyper.Ctx, client: Client, shown: Shown, login: Login, allow: bool) -> http.Response needs { crypto.Crypto, Parts } fails { hyper.oauth.Error, hyper.store.Unavailable } {
+fn answer_device(s: Site, mut c: hyper.Ctx, client: Client, shown: Shown, login: Login, allow: bool) -> http.Response needs { hyper.Crypto, Parts } fails { hyper.oauth.Error, hyper.store.Unavailable } {
     let old = hyper.oauth.invalid_request("This code is over. Start again on the device.")
     let .Some(kept) = hyper.store.Store.get(shown.device)? else { fail old }
     let read = try std.json.decode<Device>(kept)

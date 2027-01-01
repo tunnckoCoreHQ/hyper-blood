@@ -29,7 +29,7 @@ struct Settings { @hyper.Schema(format: "secret") session_key: str, port: u16 = 
 
 pub shareable service Tokens { fn issue(claims: str) -> str fails { hyper.jose.Error } }
 /// The layer of the guide about JOSE.
-pub layer Tokens.Live(jwks: Vec<str>): Tokens needs { crypto.Crypto, std.sys.Stdio } fails { hyper.jose.Error } {
+pub layer Tokens.Live(jwks: Vec<str>): Tokens needs { hyper.Crypto, std.sys.Stdio } fails { hyper.jose.Error } {
     let keys: std.sync.Shared<std.sync.Mutex<hyper.jose.Signers>> = hyper.jose.Signers.load(jwks)?
     defer hyper.jose.Signers.wipe(move keys)
     fn issue(claims: str) -> str fails { hyper.jose.Error } { hyper.jose.Signers.sign(keys, claims)? }

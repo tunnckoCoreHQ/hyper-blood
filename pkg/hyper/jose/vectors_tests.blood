@@ -19,14 +19,15 @@ priv fn data(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std
 }
 
 /// The tests of `hyper_awslc` call it too.
-pub fn hyper.internal.rfc_signatures() needs { crypto.Crypto, std.sys.Fs, std.test.Asserts } fails { Error, std.json.Bad, std.sys.IoError, std.Malformed } {
+pub fn hyper.internal.rfc_signatures() needs { hyper.Crypto, std.sys.Fs, std.test.Asserts } fails { Error, std.json.Bad, std.sys.IoError, std.Malformed } {
     let file: RfcFile = std.json.decode(data("rfc.json")?)?
     assert file.jws.len() == 7
     for c in file.jws {
         let alg = Alg.parse(c.alg)
         let k = Key.from_jwk(c.jwk, alg)?
         let r = try verify(k, c.jws)
-        assert r.is_ok()
+        assert r.is_ok() == k.alg().is_there()
+        if !k.alg().is_there() { continue }
         if c.alg == "HS256" || c.alg == "EdDSA" || c.alg == "RS256" {
             // These are the same in every implementation, so signing gives the RFC's bytes.
             let s = Signer.from_jwk(c.jwk, alg)?
@@ -84,7 +85,7 @@ priv fn differs(id: str) -> bool {
     false
 }
 
-priv fn group_accepts(g: WycheGroup, token: str) -> bool needs { crypto.Crypto } {
+priv fn group_accepts(g: WycheGroup, token: str) -> bool needs { hyper.Crypto } {
     let set = KeySet.new()
     for jwk in g.keys {
         let r = try Key.from_jwk(jwk)
@@ -100,14 +101,16 @@ priv fn group_accepts(g: WycheGroup, token: str) -> bool needs { crypto.Crypto }
 }
 
 /// The tests of `hyper_awslc` call it too.
-pub fn hyper.internal.wycheproof() needs { crypto.Crypto, std.sys.Fs, std.test.Asserts } fails { Error, std.json.Bad, std.sys.IoError, std.Malformed } {
+pub fn hyper.internal.wycheproof() needs { hyper.Crypto, std.sys.Fs, std.test.Asserts } fails { Error, std.json.Bad, std.sys.IoError, std.Malformed } {
     let groups: Vec<WycheGroup> = std.json.decode(data("wycheproof.json")?)?
     let count: u64 = 0
     let wrong: Vec<str> = []
     for g in groups {
         for t in g.tests {
             count += 1
-            let want = t.ok != differs(t.id)
+            // A token of an algorithm that is not there is never good.
+            let there = (try peek(t.jws)).ok().map({ move h => h.alg }) ?? .HS256
+            let want = t.ok != differs(t.id) && there.is_there()
             if group_accepts(g, t.jws) != want { wrong.push(t.id.clone()) }
         }
     }
@@ -119,11 +122,12 @@ test "the JWS and JWK sets of Project Wycheproof" {
 }
 
 /// The tests of `hyper_awslc` call it too.
-pub fn hyper.internal.javascript_tokens() needs { crypto.Crypto, std.sys.Fs, std.test.Asserts } fails { Error, std.json.Bad, std.sys.IoError, std.Malformed } {
+pub fn hyper.internal.javascript_tokens() needs { hyper.Crypto, std.sys.Fs, std.test.Asserts } fails { Error, std.json.Bad, std.sys.IoError, std.Malformed } {
     let cases: Vec<JsCase> = std.json.decode(data("jose.json")?)?
     assert cases.len() == 12
     for c in cases {
         let k = Key.from_jwk(c.jwk)?
+        if !k.alg().is_there() { assert (try verify(k, c.jws)) is .Err(.BadKey { .. }); continue }
         let claims = verify_jwt(k, c.jws, Expect { issuer: .Some("https://js.example"), audience: .Some("api") }, 1_800_000_000)?
         assert claims.sub == "ada"
         assert claims.scopes() == ["a", "b"]
@@ -144,7 +148,7 @@ test "tokens for jose for JavaScript" {
 }
 
 /// A signer that must not come to life.
-priv fn refused_signer(jwk: str, alg: Option<Alg> = .None) needs { crypto.Crypto } fails { Error } {
+priv fn refused_signer(jwk: str, alg: Option<Alg> = .None) needs { hyper.Crypto } fails { Error } {
     Signer.wipe(Signer.from_jwk(jwk, alg)?)
 }
 
@@ -156,7 +160,7 @@ priv fn damaged(jwk: str, member: str) -> str fails { std.NotFound } {
 }
 
 /// The tests of `hyper_awslc` call it too.
-pub fn hyper.internal.broken_keys() needs { crypto.Crypto, std.sys.Fs, std.test.Asserts } fails { Error, std.json.Bad, std.sys.IoError, std.Malformed, std.NotFound } {
+pub fn hyper.internal.broken_keys() needs { hyper.Crypto, std.sys.Fs, std.test.Asserts } fails { Error, std.json.Bad, std.sys.IoError, std.Malformed, std.NotFound } {
     let cases: Vec<JsCase> = std.json.decode(data("jose.json")?)?
     for c in cases {
         if c.alg == "RS256" || c.alg == "PS256" {
@@ -186,39 +190,12 @@ test "a broken or a weak key never signs" {
     provide { hyper.Unaudited, std.sys.SystemFs } { hyper.internal.broken_keys()? }
 }
 
-/// The service gets the key with one wrong byte, past the checks of a signer. The tests of `hyper_awslc` call it too.
-pub fn hyper.internal.faults() needs { crypto.Crypto, std.sys.Fs, std.test.Asserts } fails { Error, std.json.Bad, std.sys.IoError, std.Malformed } {
-    let cases: Vec<JsCase> = std.json.decode(data("jose.json")?)?
-    let p = read_jwk(cases[3].jwk, "sign")?
-    let der = rsa_pkcs8(p, Key.from_jwk(cases[3].jwk)?)?
-    for padding in [crypto.rsa.Padding.Pkcs1v15, crypto.rsa.Padding.Pss] {
-        assert (try crypto.Crypto.rsa_sign(der.view_of(), padding, .Sha256, "data")).is_ok()
-        // `dp`, `dq` and `qi` are the last three numbers.
-        for name in ["dp", "dq", "qi"] {
-            let value = jwk_bytes(p, name)?
-            let at: u64 = 0
-            for i in 0..der.len() - value.len() + 1 { if der[i..i + value.len()].eq(value.view_of()) { at = i + value.len() - 1 } }
-            assert at > 0
-            der[at] ^= 2
-            assert (try crypto.Crypto.rsa_sign(der.view_of(), padding, .Sha256, "data")) is .Err(.InvalidKey)
-            der[at] ^= 2
-        }
-        for cut in [0u64, 1, 4, 9, 30, 300, der.len() - 1] { assert (try crypto.Crypto.rsa_sign(der[0..cut], padding, .Sha256, "data")) is .Err(.InvalidKey) }
-    }
-    let longer = der.clone()
-    longer.push(0)
-    assert (try crypto.Crypto.rsa_public_key(longer.view_of())) is .Err(.InvalidKey)
-}
-test "a fault in the private key gives no signature" {
-    provide { hyper.Unaudited, std.sys.SystemFs } { hyper.internal.faults()? }
-}
-
-test "a layer without the algorithm says so, and lets nothing through" {
-    provide { crypto.Unaudited, std.sys.SystemFs } {
+test "without RSA, a key and a token say so, and nothing gets through" {
+    provide { hyper.Unaudited, std.sys.SystemFs } {
         let cases: Vec<JsCase> = std.json.decode(data("jose.json")?)?
         for c in cases {
             let (made, read) = (try refused_signer(c.jwk), try verify(Key.from_jwk(c.jwk)?, c.jws))
-            if c.alg.starts_with("HS") || c.alg == "EdDSA" {
+            if !c.alg.starts_with("RS") && !c.alg.starts_with("PS") {
                 assert made.is_ok() && read.is_ok()
             } else {
                 let why = "the cryptography that main provides has no ${c.alg}"
@@ -230,16 +207,33 @@ test "a layer without the algorithm says so, and lets nothing through" {
     }
 }
 
+test "a key for RSA stops the start where there is none" {
+    let cases: Vec<JsCase> = provide { std.sys.SystemFs } { std.json.decode(data("jose.json")?)? }
+    provide { hyper.Unaudited, std.sys.Stdio.Null, std.sys.Clock.Fixed } {
+        for c in cases {
+            let key = Key.from_jwk(c.jwk)?
+            let there = key.alg().is_there()
+            assert there == !(c.alg.starts_with("RS") || c.alg.starts_with("PS"))
+            let set = KeySet.new()
+            set.add(key)
+            let fixed: Result<(), Error> = try { provide { Keys.Fixed(set.clone()) } { } }
+            assert fixed.is_ok() == there
+            assert match try Signers.load([c.jwk.clone()]) { .Ok(held) => { Signers.wipe(move held); true }, .Err(_) => false } == there
+        }
+    }
+}
+
 test "ES512 is refused, as a key and as a token" {
     for alg in ["ES512", "ES256k", "ML-DSA", "RS1"] { assert (try peek("${b64("{\"alg\":\"$alg\"}")}.e30.AA")) is .Err(.UnsupportedAlg) }
     for crv in ["P-521", "secp256k1"] { assert (try Key.from_jwk("{\"kty\":\"EC\",\"crv\":\"$crv\",\"x\":\"AA\",\"y\":\"AA\"}")) is .Err(.BadKey { .. }) }
 }
 
-/// A token of each key of `jose.json`, with its key. The tests of `hyper_awslc` call it too.
-pub fn hyper.internal.tokens_of_all() -> Vec<(str, str, str)> needs { crypto.Crypto, std.sys.Fs } fails { Error, std.json.Bad, std.sys.IoError, std.Malformed } {
+/// A token of each key of `jose.json` that `main` has the algorithm for, with its key. The tests of `hyper_awslc` call it too.
+pub fn hyper.internal.tokens_of_all() -> Vec<(str, str, str)> needs { hyper.Crypto, std.sys.Fs } fails { Error, std.json.Bad, std.sys.IoError, std.Malformed } {
     let cases: Vec<JsCase> = std.json.decode(data("jose.json")?)?
     let out: Vec<(str, str, str)> = []
     for c in cases {
+        if !Key.from_jwk(c.jwk)?.alg().is_there() { continue }
         let s = Signer.from_jwk(c.jwk)?
         defer Signer.wipe(move s)
         out.push((c.alg.clone(), c.jwk.clone(), sign(s, r#"{"iss":"https://blood.example","aud":"api","sub":"ada","exp":4000000000}"#)?))

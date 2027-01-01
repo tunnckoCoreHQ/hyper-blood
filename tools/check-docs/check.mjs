@@ -149,7 +149,7 @@ git("tag", `v${/^ *version: "(.+)"/m.exec(readFileSync(join(root, "pkg/hyper/pac
 
 // The commands as the pages have them. Only the addresses are others: this checkout, and the noble-blood
 // that it has. The page names the one of the last release, and the script auto-release.sh writes the next.
-const noble = /noble-blood\.git", \w+: "(.+?)"/.exec(readFileSync(join(root, "pkg/hyper_noble/package.blood"), "utf8"))[1]
+const noble = /noble-blood\.git", \w+: "(.+?)"/.exec(readFileSync(join(root, "pkg/hyper/package.blood"), "utf8"))[1]
 const local = (text) => text.replace(/github:tunnckoCoreHQ\/hyper-blood@(\S+)/g, `file://${lib} --tag $1`).replace(/noble-blood@\S+/g, `noble-blood@${noble}`)
 const runBlock = (cwd, b) => {
   const r = run(cwd, "bash", "-ec", local(b.code.join("\n")))
