@@ -61,7 +61,8 @@ blood pkg add schedule --caps Clock
 blood pkg add tls --caps Fs
 blood pkg add tls.io --caps Fs,Net
 blood pkg add http --caps Clock,Fs,Net,Process,Random,Scheduler
-blood pkg add github:tunnckoCoreHQ/hyper-blood@v0.9.1 --path pkg/hyper --caps Clock,Env,Fs,Net,Process,Random,Scheduler,Stdio
+blood pkg add github:tunnckoCoreHQ/hyper-blood@v0.9.1 --path pkg/hyper \
+  --caps Clock,Env,Fs,Net,Process,Random,Scheduler,Stdio
 ```
 
 Put the example above into `main.blood`, below the line `namespace shelf`. Then `blood run -- serve` starts the server, and http://127.0.0.1:8080/docs shows the API.

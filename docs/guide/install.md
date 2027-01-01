@@ -13,7 +13,8 @@ blood pkg add schedule --caps Clock
 blood pkg add tls --caps Fs
 blood pkg add tls.io --caps Fs,Net
 blood pkg add http --caps Clock,Fs,Net,Process,Random,Scheduler
-blood pkg add github:tunnckoCoreHQ/hyper-blood@v0.9.1 --path pkg/hyper --caps Clock,Env,Fs,Net,Process,Random,Scheduler,Stdio
+blood pkg add github:tunnckoCoreHQ/hyper-blood@v0.9.1 --path pkg/hyper \
+  --caps Clock,Env,Fs,Net,Process,Random,Scheduler,Stdio
 ```
 
 For an app that you have, leave out the first two lines. Each command writes `package.blood` and `package.lock`, and `--caps` names [what the package may do](#what-you-approve).
