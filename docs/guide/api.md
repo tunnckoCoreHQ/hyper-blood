@@ -70,7 +70,7 @@ pub struct Item {
 }
 ```
 
-`pattern` compiles its expression on each check. On a busy route, use a function with a matcher in a `const`, which Blood compiles at build time. Your code then names `regex`, so add `Dep { name: "regex", source: .Blood }` to the `deps` of your `package.blood`:
+`pattern` compiles its expression on each check. On a busy route, use a function with a matcher in a `const`, which Blood compiles at build time. Your code then names `regex`, so add it with `blood pkg add regex`:
 
 ```rust
 const SKU: Option<regex.Matcher> = sku()
@@ -261,7 +261,7 @@ layer Badge: hyper.App needs { hyper.App } {
 
 `hyper.client_ip(c)` is the IP address of the caller, or `""` when it is unknown. It never reads a header by default, because any client can send `X-Forwarded-For`.
 
-`hyper_peers.SocketPeers` reads the address from the socket. It asks the C library, so it is in [a package of its own](install.md#the-packages-beside-it), and the package of your app needs the line `ffi: Ffi {}` beside its `name`:
+`hyper_peers.SocketPeers` reads the address from the socket. It asks the C library, so it is in [a package of its own](install.md#the-address-of-the-caller), and the `package.blood` of your app needs the line `ffi: Ffi {}`:
 
 ```rust
 provide { std.sys.Host, std.os.Libc, BooksInMemory, Books.App, hyper_peers.SocketPeers } { hyper.serve(8080)? }

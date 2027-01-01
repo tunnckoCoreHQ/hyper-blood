@@ -228,7 +228,8 @@ const notes: Record<string, string> = {
 const blood = /^ *toolchain: "(.+)"/m.exec(workspace)?.[1];
 // The commands for a new app, which `tools/check-docs` runs.
 const install = /^```sh\n(blood new [^]*?)\n```$/m.exec(guide)?.[1];
-if (!install) throw new Error("docs/guide/install.md has no commands for a new app.");
+const firstApp = /^```rust\n(namespace [^]*?)\n```$/m.exec(guide)?.[1];
+if (!install || !firstApp) throw new Error("docs/guide/install.md has no commands or no code for a new app.");
 ---
 
 <PageLayout
@@ -413,10 +414,17 @@ if (!install) throw new Error("docs/guide/install.md has no commands for a new a
           You need <a class={link} href="https://blood-lang.org">Blood</a> {blood} and Clang 16 or newer. It is tested on Linux only.
         </p>
         <p class="mt-4 max-w-[58ch] leading-relaxed text-muted-foreground text-pretty">
-          The app then answers at <code class="font-mono text-[0.9em] text-foreground">127.0.0.1:8080/books</code>. Blood gives a package from outside no access by default, and the fetched <code class="font-mono text-[0.9em] text-foreground">package.blood</code> names each one. <a class={link} href="/docs/guide/install">The install page</a> says what you approve, and how to add Hyper to an app that you have.
+          Put the code into <code class="font-mono text-[0.9em] text-foreground">main.blood</code> and run <code class="font-mono text-[0.9em] text-foreground">blood run</code>. The app then answers at <code class="font-mono text-[0.9em] text-foreground">127.0.0.1:8080/books</code>.
+        </p>
+        <p class="mt-4 max-w-[58ch] leading-relaxed text-muted-foreground text-pretty">
+          Blood gives a package from outside no access by default, and <code class="font-mono text-[0.9em] text-foreground">--caps</code> names each right. For an app that you have, leave out the first two lines. <a class={link} href="/docs/guide/install">The install page</a> says what the rights are for, and has the commands for AWS-LC, SQLite, Redis and the rest.
         </p>
       </div>
-      <Code class="landing-code self-start" code={install} lang="sh" theme={theme} />
+      <div class="min-w-0">
+        <Code class="landing-code" code={install} lang="sh" theme={theme} />
+        <p class="mt-6 mb-2 font-mono text-sm text-muted-foreground">main.blood</p>
+        <Code class="landing-code" code={firstApp} lang="rust" theme={theme} />
+      </div>
     </div>
     <p class={`${wrap} mt-16 leading-relaxed text-muted-foreground text-pretty`}>
       <span class="block max-w-[68ch]"><a class={link} href="https://github.com/pontusab/hyper">Hyper</a> by Pontus Abrahamsson and Midday Labs is the framework that this one follows: its features, its safe defaults and the behavior in its tests. This is an independent rebuild for another language, and it shares no code with it.</span>

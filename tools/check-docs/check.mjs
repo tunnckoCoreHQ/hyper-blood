@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-// Checks each Blood block in docs/guide and the README, and runs the commands of the install page,
-// in projects outside this repo.
+// Runs the install commands of the docs, and checks each Blood block in docs/guide and the README, in
+// a project outside this repo.
 //
-//   node tools/check-docs/check.mjs     KEEP=1 prints the folder of the projects
+//   node tools/check-docs/check.mjs     KEEP=1 prints the folder of the project
 //
-// The project of the blocks is the one that docs/guide/install.md describes, with this checkout in
-// place of GitHub. So the check also fails when a new user would have to guess a line of `package.blood`.
+// The project is the one that the commands of docs/guide/install.md make, with this checkout in place
+// of GitHub. So the check also fails when a new user would have to guess a command.
 // A block is a part of a program: `names.blood` has the names that it does not write itself.
 
 import { execFileSync, spawn, spawnSync } from "node:child_process"
@@ -20,7 +20,7 @@ const here = import.meta.dirname
 const root = resolve(here, "../..")
 // The folder stays, so the next run has the store of this one. `tools/free-store.sh` deletes it.
 const out = join(process.env.XDG_CACHE_HOME ?? join(homedir(), ".cache"), `hyper-blood/docs-${createHash("sha256").update(root).digest("hex").slice(0, 8)}`)
-const app = join(out, "app")
+const app = join(out, "shelf")
 const lib = join(out, "lib")
 
 const guide = join(root, "docs/guide")
@@ -121,23 +121,24 @@ for (const page of ["README.md", "docs/guide/install.md"]) {
   if (!readFileSync(join(root, page), "utf8").includes(` ${pinned} and Clang`)) fail(`${page}: the page does not name Blood ${pinned}, which workspace.blood pins`)
 }
 
-const isManifest = (b) => /^(Package|deps:)/.test(b.code[0])
-const starter = (name) => readFileSync(join(root, "site/public/new", name), "utf8")
 const block = (page, lang, start) => every.find((b) => b.page.endsWith(page) && b.lang === lang && b.code[0].startsWith(start)) ?? fail(`${page} has no block that starts with "${start}"`)
 const manifest = block("/install.md", "rust", "Package {")
-if (`${manifest.code.join("\n")}\n` !== starter("package.blood")) fail(`docs/guide/install.md:${manifest.line}: this is not site/public/new/package.blood, which the page fetches`)
+const firstApp = block("/install.md", "rust", "namespace shelf")
+const commands = block("/install.md", "sh", "blood new ")
+if (block("README.md", "sh", "blood new ").code.join("\n") !== commands.code.join("\n")) fail("README.md: the install commands are not the ones of docs/guide/install.md")
 
-// What the pages add to it: AWS-LC and the packages beside hyper (install.md), and traces (http-plugins.md).
-const added = { deps: [], grants: [] }
-for (const { code } of blocks.filter((b) => b.code[0] === "deps: [")) {
-  const end = code.indexOf("]")
-  added.deps.push(...code.slice(1, end))
-  if (code[end + 1] === "grants: [") added.grants.push(...code.slice(end + 2, -1))
+// The project has a store of its own, so the next run finds it.
+const env = { ...process.env, BLOOD_PKG_ALLOW_LOCAL: "1", BLOOD_DB: join(out, "store") }
+const run = (cwd, command, ...args) => {
+  const r = spawnSync(command, args, { cwd, encoding: "utf8", maxBuffer: 1 << 28, env })
+  if (r.error) fail(`${command}: ${r.error.message}`)
+  return { ok: r.status === 0, text: r.stdout + r.stderr }
 }
 
 // The library as a Git repo, because Blood checks the access of a package that it fetches only.
 rmSync(lib, { recursive: true, force: true })
-mkdirSync(join(app, "blocks"), { recursive: true })
+rmSync(app, { recursive: true, force: true })
+mkdirSync(out, { recursive: true })
 for (const x of ["pkg", "examples", "workspace.blood", "package.lock"]) cpSync(join(root, x), join(lib, x), { recursive: true })
 const git = (...args) => execFileSync("git", ["-C", lib, "-c", "user.name=docs", "-c", "user.email=docs@localhost", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", ...args], { stdio: "pipe" })
 git("init", "-q", "-b", "master")
@@ -146,76 +147,30 @@ git("commit", "-qm", "docs")
 // The pages install the release of this version, so a page with another tag fails here.
 git("tag", `v${/^ *version: "(.+)"/m.exec(readFileSync(join(root, "pkg/hyper/package.blood"), "utf8"))[1]}`)
 
-const local = (text) => text.replaceAll("https://github.com/tunnckoCoreHQ/hyper-blood.git", `file://${lib}`)
-writeFileSync(
-  join(app, "package.blood"),
-  local(
-    manifest.code.join("\n")
-      .replace("APP", "shelf")
-      .replace("app.main", "shelf.main")
-      // The text of the pages adds the line for C code (install.md), a log (http-plugins.md), and `regex` (api.md).
-      .replace("    deps: [\n", () => `    ffi: Ffi {}\n    deps: [\n${added.deps.join("\n")}\n        Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }\n        Dep { name: "regex", source: .Blood }\n`)
-      .replace("    grants: [\n", () => `    grants: [\n${added.grants.join("\n")}\n`),
-  ),
-)
-cpSync(join(root, "examples/shelf/main.blood"), join(app, "main.blood"))
-rmSync(join(app, "package.lock"), { force: true })
-
-const files = new Map()
-rmSync(join(app, "blocks"), { recursive: true, force: true })
-mkdirSync(join(app, "blocks"))
-for (const [i, block] of blocks.entries()) {
-  // `run.sh blood` in examples/clients builds the client that the page describes.
-  if (isManifest(block) || block.code[0].includes("books.Client")) continue
-  const { text, start } = program(block, i)
-  files.set(`blocks/b${i}.blood`, { block, start })
-  writeFileSync(join(app, `blocks/b${i}.blood`), text)
+// The commands as the pages have them. Only the addresses are others: this checkout, and the noble-blood
+// that it has. The page names the one of the last release, and the script auto-release.sh writes the next.
+const noble = /noble-blood\.git", \w+: "(.+?)"/.exec(readFileSync(join(root, "pkg/hyper_noble/package.blood"), "utf8"))[1]
+const local = (text) => text.replace(/github:tunnckoCoreHQ\/hyper-blood@(\S+)/g, `file://${lib} --tag $1`).replace(/noble-blood@\S+/g, `noble-blood@${noble}`)
+const runBlock = (cwd, b) => {
+  const r = run(cwd, "bash", "-ec", local(b.code.join("\n")))
+  if (!r.ok) fail(`${b.page}:${b.line}: a command fails\n${r.text}`)
 }
-
-// Each project has a store of its own, so the next run finds it.
-const envOf = (store) => ({ ...process.env, BLOOD_PKG_ALLOW_LOCAL: "1", BLOOD_DB: join(out, store) })
-const run = (cwd, store, command, ...args) => {
-  const r = spawnSync(command, args, { cwd, encoding: "utf8", maxBuffer: 1 << 28, env: envOf(store) })
-  if (r.error) fail(`${command}: ${r.error.message}`)
-  return { ok: r.status === 0, text: r.stdout + r.stderr }
-}
-const blood = (...args) => run(app, "store", "blood", ...args)
 if (process.env.KEEP) console.log(out)
-const lock = blood("pkg", "lock")
-if (!lock.ok) fail(`docs/guide/install.md:${manifest.line}: blood pkg lock refuses this package.blood\n${lock.text}`)
-const check = blood("check", "--all-errors")
-if (!check.ok) {
-  fail(check.text.replace(/blocks\/b\d+\.blood(?::(\d+))?/g, (path, line) => {
-    const { block, start } = files.get(path.replace(/:.*/, ""))
-    const at = Number(line) - start
-    return line && at >= 0 && at < block.code.length ? `${block.page}:${block.line + at}` : `${block.page}:${block.line} (tools/check-docs/names.blood)`
-  }))
-}
-console.log(`checked ${files.size} blocks and the package.blood of the install page`)
+runBlock(out, commands)
+const packageFile = join(app, "package.blood")
+const plain = (text) => text.replaceAll(`file://${lib}`, "https://github.com/tunnckoCoreHQ/hyper-blood.git").replace(/[\s,]/g, "")
+if (plain(readFileSync(packageFile, "utf8")) !== plain(manifest.code.join("\n"))) fail(`docs/guide/install.md:${manifest.line}: the commands write another package.blood\n${readFileSync(packageFile, "utf8")}`)
 
-// The commands for a new app, as the page has them. Only the addresses are others: the files of this
-// checkout, a free port, and a folder with a dash, because the name is the choice of the user.
-const commands = block("/install.md", "sh", "blood new ")
-const shown = commands.code.join("\n")
-if (block("README.md", "sh", "blood new ").code.join("\n") !== shown) fail("README.md: the commands for a new app are not the ones of docs/guide/install.md")
+// The first app, until it answers on a free port.
 const port = await new Promise((done) => {
   const server = createServer().listen(0, "127.0.0.1", () => {
     const { port } = server.address()
     server.close(() => done(port))
   })
 })
-const fetched = join(out, "new")
-mkdirSync(fetched, { recursive: true })
-for (const name of ["main.blood", "package.blood"]) writeFileSync(join(fetched, name), local(starter(name)).replace("8080", port))
-const started = join(out, "my-shelf")
-rmSync(started, { recursive: true, force: true })
-const steps = shown.replaceAll("shelf", "my-shelf").replace(/https:\/\/(nightly\.)?hyper-blood\.wgw\.lol\/new/g, `file://${fetched}`).split("\n")
-const last = steps.pop()
-if (last !== "blood run") fail(`docs/guide/install.md:${commands.line}: the last command is not "blood run"`)
-const setup = run(out, "store-new", "bash", "-ec", `set -o pipefail\n${steps.join("\n")}`)
-if (!setup.ok) fail(`docs/guide/install.md:${commands.line}: a command for a new app fails\n${setup.text}`)
-
-const server = spawn("blood", ["run"], { cwd: started, env: envOf("store-new"), detached: true, stdio: ["ignore", "pipe", "pipe"] })
+writeFileSync(join(app, "main.blood"), `${firstApp.code.join("\n").replace("8080", port)}\n`)
+block("/install.md", "sh", "blood run")
+const server = spawn("blood", ["run"], { cwd: app, env, detached: true, stdio: ["ignore", "pipe", "pipe"] })
 let log = ""
 server.stdout.on("data", (x) => (log += x))
 server.stderr.on("data", (x) => (log += x))
@@ -227,26 +182,41 @@ for (const end = Date.now() + 180_000; !got && server.exitCode === null && Date.
   if (r.status === 0) got = r.stdout
 }
 if (server.exitCode === null) process.kill(-server.pid, "SIGTERM")
-if (got !== answer) fail(`docs/guide/install.md:${ask.line}: the new app answers "${got}", and the page shows "${answer}"\n${log}`)
+if (got !== answer) fail(`docs/guide/install.md:${ask.line}: the first app answers "${got}", and the page shows "${answer}"\n${log}`)
 
 // The example of the README is for the same project.
 const example = block("README.md", "rust", "/// A book on the shelf.")
-writeFileSync(join(started, "main.blood"), `namespace app\n\n${example.code.join("\n")}\n`)
-const readme = run(started, "store-new", "blood", "check")
+writeFileSync(join(app, "main.blood"), `namespace shelf\n\n${example.code.join("\n")}\n`)
+const readme = run(app, "blood", "check")
 if (!readme.ok) fail(`README.md:${example.line}: the example does not compile in the new app\n${readme.text}`)
 
-// An app that exists: what Blood prints is what the page shows, and the lines work where the page says to paste them.
-const add = block("/install.md", "sh", "blood pkg add ")
-const printed = block("/install.md", "text", "pkg: ")
-const old = join(out, "old")
-rmSync(old, { recursive: true, force: true })
-run(out, "store-old", "blood", "new", "old")
-const words = add.code[0].replace(/github:tunnckoCoreHQ\/hyper-blood@(\S+)/, `file://${lib} --tag $1`).split(" ").slice(1)
-const refused = run(old, "store-old", "blood", ...words).text
-if (!refused.startsWith(`${local(printed.code.join("\n"))}\n`)) fail(`docs/guide/install.md:${printed.line}: blood pkg add prints something else\n${refused}`)
-const lines = (key) => [...refused.matchAll(new RegExp(`^ +${key}: +(.+)$`, "gm"))].map((m) => m[1]).join("\n")
-const before = readFileSync(join(old, "package.blood"), "utf8")
-writeFileSync(join(old, "package.blood"), before.replace(/\}\s*$/, () => `    deps: [\n${lines("manifest")}\n]\n    grants: [\n${lines("grants")}\n]\n}\n`))
-const pasted = run(old, "store-old", "blood", "pkg", "lock")
-if (!pasted.ok) fail(`docs/guide/install.md:${add.line}: blood refuses the lines that it printed\n${pasted.text}`)
-console.log("ran the commands of the install page for a new app and for an app that exists")
+// The packages beside hyper, in the order of the page. What a page adds inside a sentence, such as
+// `blood pkg add regex`, is a command too.
+const more = every.filter((b) => b.lang === "sh" && b.code[0].startsWith("blood pkg add "))
+for (const b of more) runBlock(app, b)
+for (const page of pages) {
+  for (const [, command] of readFileSync(join(root, page), "utf8").matchAll(/`(blood pkg add [^`\n]+)`/g)) runBlock(app, { page, line: 1, code: [command] })
+}
+// The page adds this line for a `main` that provides the C library.
+writeFileSync(packageFile, readFileSync(packageFile, "utf8").replace(/^ *entry: .*$/m, "$&\n    ffi: Ffi {}"))
+cpSync(join(root, "examples/shelf/main.blood"), join(app, "main.blood"))
+
+const files = new Map()
+mkdirSync(join(app, "blocks"))
+for (const [i, block] of blocks.entries()) {
+  // `run.sh blood` in examples/clients builds the client that the page describes.
+  if (block === manifest || block === firstApp || block.code[0].includes("books.Client")) continue
+  const { text, start } = program(block, i)
+  files.set(`blocks/b${i}.blood`, { block, start })
+  writeFileSync(join(app, `blocks/b${i}.blood`), text)
+}
+
+const check = run(app, "blood", "check", "--all-errors")
+if (!check.ok) {
+  fail(check.text.replace(/blocks\/b\d+\.blood(?::(\d+))?/g, (path, line) => {
+    const { block, start } = files.get(path.replace(/:.*/, ""))
+    const at = Number(line) - start
+    return line && at >= 0 && at < block.code.length ? `${block.page}:${block.line + at}` : `${block.page}:${block.line} (tools/check-docs/names.blood)`
+  }))
+}
+console.log(`ran the install commands of ${more.length + 1} blocks and the first app, and checked ${files.size} blocks`)

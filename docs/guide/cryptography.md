@@ -45,11 +45,11 @@ With `hyper_noble.Live`, the table holds as it is for `hyper_awslc.Live`. Only t
 
 Take `hyper.Unaudited` and not `crypto.Unaudited` of Blood. That one has no RSA and no ECDSA, so a key with such an algorithm is refused with `the cryptography that main provides has no RS256`.
 
-Random numbers come from the operating system in both cases. During TLS and for a signature with `RS*`, `PS*` or `ES*`, AWS-LC takes them from its own generator, which the operating system seeds. That is why `hyper_awslc` and both of its grants ask for `.Random`.
+Random numbers come from the operating system in both cases. During TLS and for a signature with `RS*`, `PS*` or `ES*`, AWS-LC takes them from its own generator, which the operating system seeds. That is why `hyper_awslc` and the two packages of Blood that it uses ask for `.Random`.
 
 ## What AWS-LC needs
 
-- **C code.** `hyper_awslc` is [a package of its own](install.md#aws-lc). Your `package.blood` allows its C code with `allow_ffi: true`, two grants and the line `ffi: Ffi {}`.
+- **C code.** `hyper_awslc` is [a package of its own](install.md#aws-lc). You allow its C code with `--allow-ffi`, for it and for the two packages of Blood that it uses.
 - **A download.** The first build fetches an archive of 3 MB for the target from `anoma.ly`, and checks its SHA-256. `blood pkg fetch` does the same in advance. After that, a build works offline. Without the archive, an offline build stops with an error, and never takes other cryptography in its place. `blood test` needs the archive too, because Blood links it into every program of a package that lists `hyper_awslc`.
 - **Its licenses.** Your program then contains AWS-LC and the reference code of Argon2. Their licenses are in the archive, in the folder `licenses`.
 - **A known target.** There is an archive for Linux with glibc, macOS, and Windows on x86-64. There is none for musl, such as on Alpine, and a build for it stops.
@@ -78,21 +78,7 @@ pub fn main() needs { std.sys.Host } fails { std.sys.IoError, http.RouteConflict
 
 Nobody has audited noble-blood. It signs twice, or checks the signature, before one leaves it, because a wrong one can give the key away.
 
-Add these lines below [the ones of `hyper_awslc`](install.md#aws-lc), which stay:
-
-```rust
-deps: [
-    Dep {
-        name: "hyper_noble"
-        source: .Git { url: "https://github.com/tunnckoCoreHQ/hyper-blood.git", tag: "v0.9.1", path: "pkg/hyper_noble" }
-        caps: [.Fs, .Random]
-        allow_ffi: true
-    }
-]
-grants: [
-    Grant { source: .Git { url: "https://github.com/tunnckoCoreHQ/noble-blood.git", path: "pkg/awslc" }, via: ["hyper_noble", "noble_blood.awslc"], allow_ffi: true }
-]
-```
+[Two more commands](install.md#post-quantum-tokens) add `hyper_noble` to an app that has `hyper_awslc`.
 
 ## What it costs
 

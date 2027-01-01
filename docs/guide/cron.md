@@ -4,7 +4,7 @@ description: Jobs that run at a time, in one of many processes
 
 # Cron
 
-`hyper_cron` is [a package of its own](install.md#the-packages-beside-it) that runs jobs beside the server. With a shared [store](store.md), each tick runs in one process, also when ten processes have the same jobs.
+`hyper_cron` is [a package of its own](install.md#cron-jobs) that runs jobs beside the server. With a shared [store](store.md), each tick runs in one process, also when ten processes have the same jobs.
 
 A layer of `hyper_cron.Jobs` says what the jobs are and what they do:
 

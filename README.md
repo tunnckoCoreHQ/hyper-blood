@@ -57,17 +57,17 @@ You need Blood 0.0.30 and Clang 16 or newer. It is tested on Linux only. On NixO
 ```sh
 blood new shelf
 cd shelf
-curl -fsSO https://nightly.hyper-blood.wgw.lol/new/main.blood
-curl -fsS https://nightly.hyper-blood.wgw.lol/new/package.blood | sed "s/APP/$(basename "$PWD")/" > package.blood
-blood pkg lock
-blood run
+blood pkg add schedule --caps Clock
+blood pkg add tls --caps Fs
+blood pkg add tls.io --caps Fs,Net
+blood pkg add http --caps Clock,Fs,Net,Process,Random,Scheduler
+blood pkg add github:tunnckoCoreHQ/hyper-blood@v0.9.1 --path pkg/hyper \
+  --caps Clock,Env,Fs,Net,Process,Random,Scheduler,Stdio
 ```
 
-The app answers at http://127.0.0.1:8080/books. The fetched `package.blood` pins a release and names [each access that the library gets](docs/guide/install.md#what-you-approve), because Blood gives a package from outside nothing by default. The name of the app is the name of your folder.
+Put the example above into `main.blood`, below the line `namespace shelf`. Then `blood run -- serve` starts the server, and http://127.0.0.1:8080/docs shows the API.
 
-For the example above, put it into `main.blood` below the line `namespace app`, and run `blood run -- serve`.
-
-For [an app that you have](docs/guide/install.md#an-app-that-you-have), `blood pkg add github:tunnckoCoreHQ/hyper-blood@v0.9.1 --path pkg/hyper` prints the lines to approve, and you paste them.
+For an app that you have, leave out the first two lines. Blood gives a package from outside nothing by default, so `--caps` names [each right that a package gets](docs/guide/install.md#what-you-approve). [The packages beside it](docs/guide/install.md#the-packages-beside-it), such as the ones for SQLite, Redis and AWS-LC, install in the same way.
 
 [`examples/shelf`](examples/shelf/main.blood) is a larger version with tests. On a laptop with 12 threads, its first build took 13 seconds with `--dev`, and a build after one change took 2 seconds. The release binary has 7.3 MB, of which 2.8 MB are AWS-LC, and uses 6.5 MB of memory while it serves. [`examples/shelf_file`](examples/shelf_file/main.blood) keeps the books in a file. In [`examples/shelf_mcp`](examples/shelf_mcp/README.md) an AI agent changes a draft of the shelf over MCP, and a person merges it.
 
