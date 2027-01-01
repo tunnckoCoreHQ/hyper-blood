@@ -2,16 +2,16 @@
 // not export. It copies whole definitions and changes only names: the namespace, and the prefix
 // `tls.` for what `pkg/tls` does export. Run it after `blood pkg fetch`, from the root of the repo:
 //
-//   bun pkg/hyper/jose/rsa/take.ts          writes the file again
-//   bun pkg/hyper/jose/rsa/take.ts check    fails when the file is not what the script writes
+//   bun pkg/hyper/unaudited/take.ts          writes the file again
+//   bun pkg/hyper/unaudited/take.ts check    fails when the file is not what the script writes
 import { execFileSync } from "node:child_process"
 import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
-const roots = ["rsa_private_validate", "rsa_crt_sign", "rsa_ct_pub_modpow_into", "rsa_exponent", "rsa_digest_info", "rsa_secret_len", "rsa_push_slot"]
-const exported = ["rsa_key_ok", "hkdf_extract", "hkdf_expand", "HashAlg", "Sha2", "BadSignature"]
+const roots = ["rsa_ct_rr", "rsa_ct_mul_big", "mont_eq", "rsa_pss_em_into", "rsa_crt_sign", "rsa_ct_pub_modpow_into", "rsa_exponent", "rsa_digest_info", "rsa_secret_len", "rsa_push_slot", "rsa_push_be64"]
+const exported = ["rsa_key_ok", "hkdf_extract", "hkdf_expand", "hash_into", "HashAlg", "Sha2", "BadSignature"]
 const files = ["bytes", "ct", "mont", "rsa", "rsa_sign", "types"]
-const target = "pkg/hyper/jose/rsa/taken.blood"
+const target = "pkg/hyper/unaudited/taken.blood"
 
 // Blood says where the package is, because a release can move the cache.
 const { cache_path: dir, source } = JSON.parse(execFileSync("blood", ["--json", "pkg", "info", "tls"], { encoding: "utf8" }))
@@ -74,7 +74,7 @@ const license = `/// The private RSA operation of Blood's \`pkg/tls\`, UNAUDITED
 /// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 /// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 /// SOFTWARE.
-namespace hyper.jose.rsa
+namespace hyper.unaudited
 `
 const names = new RegExp(`(?<![\\w.])(${exported.join("|")})\\b`, "g")
 const body = [...defs].filter(([name]) => wanted.has(name)).map(([, text]) => text.replace(names, "tls.$1"))

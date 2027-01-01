@@ -30,17 +30,18 @@ An app that uses none of the parts below provides neither. The compiler says whe
 | --- | --- | --- |
 | [Sessions](sessions.md), their CSRF token | AWS-LC | Blood |
 | [Webhooks](webhooks.md) | AWS-LC | Blood |
-| Tokens with `HS256`, `HS384`, `HS512` | AWS-LC | Blood |
-| Tokens with `EdDSA` | AWS-LC | Blood |
+| [Tokens](jose.md) with every algorithm: `HS*`, `RS*`, `PS*`, `ES256`, `ES384`, `EdDSA` | AWS-LC | Blood |
+| The ID tokens of [a sign-in](oauth-sign-in.md), such as with Google, Microsoft or Apple | AWS-LC | Blood |
 | [Password hashes](sign-in.md#passwords-in-a-database) | The reference code of Argon2 | Blood |
 | TLS of [the server](server.md#https), the proxy, sign-in, traces, Redis and the command line | AWS-LC | Blood |
-| **Tokens with `RS256`, `RS384`, `RS512`, `PS256`, `PS384`, `PS512`, `ES256`, `ES384`** | **Blood** | Blood |
 | Plain hashes such as SHA-256, and the comparison of secrets | Blood | Blood |
-| Reading keys, certificates, tokens and JSON | Blood | Blood |
+| Reading keys, certificates, tokens and JSON, and the first checks of a public key | Blood | Blood |
 
-`hyper.jose` calls Blood's own code for RSA and ECDSA. Most providers sign their ID tokens with `RS256`, so [a sign-in with Google or Microsoft](oauth-sign-in.md) and [the keys of an issuer](jwt.md) still depend on code that nobody has audited. Between two apps of your own, take `EdDSA`.
+So with `hyper_awslc.Live`, no signature runs on Blood's own code. Nobody has audited the code around it: Blood's bindings to AWS-LC, and the code of Blood and Hyper that reads a token and decides what it may do.
 
-Random numbers come from the operating system in both cases. During TLS, AWS-LC takes them from its own generator, which the operating system seeds. That is why `hyper_awslc` and both of its grants ask for `.Random`.
+Take `hyper.Unaudited` and not `crypto.Unaudited` of Blood. That one has no RSA and no ECDSA, so a key with such an algorithm is refused with `the cryptography that main provides has no RS256`.
+
+Random numbers come from the operating system in both cases. During TLS and for a signature with `RS*`, `PS*` or `ES*`, AWS-LC takes them from its own generator, which the operating system seeds. That is why `hyper_awslc` and both of its grants ask for `.Random`.
 
 ## What AWS-LC needs
 
@@ -59,12 +60,16 @@ These numbers are from a laptop with 12 threads, and an app that was built in re
 | --- | --- | --- |
 | `HS256`, sign and verify one token | 0.7 and 0.9 µs | 0.4 and 0.6 µs |
 | `EdDSA`, sign and verify one token | 15 and 34 µs | 17 and 35 µs |
+| `RS256`, sign and verify one token | 950 and 16 µs | 2,740 and 22 µs |
+| `PS256`, sign and verify one token | 950 and 16 µs | 2,740 and 22 µs |
+| `ES256`, sign and verify one token | 13 and 43 µs | 24 and 52 µs |
+| Loading one RSA key that signs | 1.3 ms | 55 ms |
 | One password hash | 18 ms | 20 ms |
 | HTTPS requests per second, open connections | 47k | 49k to 53k |
 | HTTPS requests per second, a new connection each | 4.8k | 6k |
 | The program | 6.5 MB | 3.7 MB |
 
-So AWS-LC is not the faster one here. The reason to take it is that many people have read it.
+AWS-LC is the faster one for RSA and ECDSA, and not for the rest. The reason to take it is that many people have read it.
 
 ## In a test
 

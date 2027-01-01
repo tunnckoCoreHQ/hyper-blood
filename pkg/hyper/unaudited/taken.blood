@@ -23,7 +23,7 @@
 /// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 /// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 /// SOFTWARE.
-namespace hyper.jose.rsa
+namespace hyper.unaudited
 
 @inline
 priv fn be64(d: [u8], at: u64) -> u64 requires at + 8 <= d.len {
@@ -148,13 +148,6 @@ priv fn mont_eq(a: [u64], b: [u64], k: u64) -> bool requires a.len >= k && b.len
     let diff: u64 = 0
     for i in 0..k { diff = diff | (a[i] ^ b[i]) }
     std.crypto.ct_is_zero_u64(diff) == 1
-}
-
-/// Whether `a[0..k] < b[0..k]`, scanning all `k` limbs with branchless borrows.
-priv fn mont_less(a: [u64], b: [u64], k: u64) -> bool requires a.len >= k && b.len >= k {
-    let borrow: u64 = 0
-    for i in 0..k { borrow = mont_sbb(a[i], b[i], borrow).hi }
-    std.crypto.ct_is_zero_u64(borrow ^ 1) == 1
 }
 
 /// Clears `x` and loads the big-endian unsigned magnitude `be` into `x`, least-significant limb first.
@@ -454,29 +447,12 @@ priv fn rsa_mont_pow(mut acc: [u64], x: [u64], exp: u64, n: [u64], n0inv: u64, m
     }
 }
 
-priv const RSA_PRIVATE_MIN_LEN: u64 = 256
-
-priv const RSA_PRIVATE_MAX_LEN: u64 = 512
-
-priv const RSA_PRIVATE_MIN_E: u64 = 65537
-
-priv const RSA_PRIVATE_MAX_E_BITS: u64 = 33
-
 priv const RSA_CT_LIMBS: u64 = 66
 
 priv const RSA_BLIND_MAX_TRIES: u64 = 2
 
 @inline
 priv fn rsa_ct_wipe(mut a: [u64; 66]) { std.mem.volatile_zero_slice(mut a) }
-
-priv fn rsa_ct_is_zero(a: [u64; 66], limbs: u64) -> bool { mont_is_zero(a, limbs) == 1 } // ctgrind:allow(rsa_ct_is_zero)
-
-priv fn rsa_ct_is_one(a: [u64; 66]) -> bool {
-    let x: u64 = a[0] ^ 1
-    let y: u64 = 0
-    for i in 1..RSA_CT_LIMBS { y = y | a[i] }
-    std.crypto.ct_is_zero_u64(x | y) == 1
-}
 
 /// Subtracts one from `a` over `limbs` limbs; answers the borrow out (0 unless `a` was zero).
 priv fn rsa_ct_minus_one(mut a: [u64; 66], limbs: u64) -> u64 {
@@ -538,11 +514,6 @@ priv fn rsa_ct_rr(mut out: [u64; 66], n: [u64; 66], k: u64) {
     x[0] = 1
     for _: u64 in 0..128 * k { mont_double_mod(mut x, n, mut t, k) }
     for i in 0..RSA_CT_LIMBS { out[i] = x[i] }
-}
-
-/// out = a^exp mod n over the `64 * k` bits of `exp`; see [[rsa_ct_exp_mod_bits]].
-priv fn rsa_ct_exp_mod(mut out: [u64; 66], base_plain: [u64; 66], exp: [u64; 66], n: [u64; 66], k: u64, rr: [u64; 66], n0inv: u64) {
-    rsa_ct_exp_mod_bits(mut out, base_plain, exp, 64 * k, n, k, rr, n0inv)
 }
 
 /// Extracts `width` bits (`1..=4`) of `exp` starting at bit index `lo`, scanning no secret indices.
@@ -724,16 +695,6 @@ priv fn rsa_ct_sub_mod(mut out: [u64; 66], a: [u64; 66], b: [u64; 66], n: [u64; 
 /// Fixed public CRT limb width for a `k`-byte RSA modulus (`k` in 256..=512).
 priv fn rsa_crt_limbs(k: u64) -> u64 { ((k + 7) / 8) / 2 + 1 }
 
-/// Whether the `k`-limb little-endian integer `a` is strictly greater than `2^shift`, scanning
-/// all `k` limbs without secret-dependent early exits (`shift` and `k` are public).
-priv fn rsa_gt_pow2(a: [u64; 66], k: u64, shift: u64) -> bool {
-    let w: u64 = shift / 64
-    if w >= k { return false }
-    let thresh: [u64; 66] = [0; 66]
-    thresh[w] = 1u64 << (shift % 64)
-    mont_less(thresh, a, k)
-}
-
 /// Total packed length of an RSA `ServerKey.secret` for a `k`-byte modulus.
 priv fn rsa_secret_len(k: u64) -> u64 { 10 + 7 * k + 16 * rsa_crt_limbs(k) + 16 }
 
@@ -790,224 +751,6 @@ priv fn rsa_ct_less_bit(a: [u64; 66], b: [u64; 66], k: u64) -> u64 {
     let borrow: u64 = 0
     for i in 0..k { borrow = mont_sbb(a[i], b[i], borrow).hi }
     borrow
-}
-
-/// Miller-Rabin probable-prime test over the constant-time ladder, run once per private-key load.
-/// Starts with the twelve small public prime bases `2..37` (deterministic for all `x < 2^64`, so
-/// `k == 1` runs 12 rounds). For public `k >= 2`, runs 28 additional rounds (40 total) whose bases
-/// are `(be64(SHA-256("blood.tls.rsa.mr.v1" || counter_be64 || x_limbs_be64)) >> 1) + 2` in
-/// `[2, 2^63 + 1]`, rejecting composites that fool the fixed bases (such as `psi_12`) while
-/// remaining a probable-prime test. Constant time with respect to `x` for a fixed public limb
-/// width `k`: every loop runs a fixed count over `k` and `s_cap = min(64 * k, 128)` (factors with
-/// `v_2(x - 1) >= 128` are rejected branchlessly; probability `< 2^-128` for random primes), a
-/// base `>= x - 1` is swapped for one (which always passes) with no division, and every verdict
-/// folds into a mask read once at the end.
-priv fn rsa_ct_probable_prime(x: [u64; 66], k: u64, rr: [u64; 66], n0inv: u64) -> bool {
-    let one: [u64; 66] = [0; 66]
-    let xm1: [u64; 66] = [0; 66]
-    let exp: [u64; 66] = [0; 66]
-    let shifted: [u64; 66] = [0; 66]
-    let base: [u64; 66] = [0; 66]
-    let out: [u64; 66] = [0; 66]
-    let xm: [u64; 66] = [0; 66]
-    let sq: [u64; 66] = [0; 66]
-    let pm1m: [u64; 66] = [0; 66]
-    defer rsa_ct_wipe(mut one)
-    defer rsa_ct_wipe(mut xm1)
-    defer rsa_ct_wipe(mut exp)
-    defer rsa_ct_wipe(mut shifted)
-    defer rsa_ct_wipe(mut base)
-    defer rsa_ct_wipe(mut out)
-    defer rsa_ct_wipe(mut xm)
-    defer rsa_ct_wipe(mut sq)
-    defer rsa_ct_wipe(mut pm1m)
-    one[0] = 1
-    for i in 0..RSA_CT_LIMBS {
-        xm1[i] = x[i]
-        exp[i] = x[i]
-    }
-    let sub_ok: u64 = (rsa_ct_minus_one(mut xm1, k) | rsa_ct_minus_one(mut exp, k)) ^ 1
-    let bits: u64 = 64 * k
-    let s_cap: u64 = if bits < 128 { bits } else { 128 }
-    let s: u64 = 0
-    let still_even: u64 = 1
-    for _ in 0..s_cap {
-        still_even = still_even & ((exp[0] & 1) ^ 1)
-        let carry: u64 = 0
-        for j in 0..k {
-            let idx: u64 = k - 1 - j
-            shifted[idx] = (exp[idx] >> 1) | (carry << 63)
-            carry = exp[idx] & 1
-        }
-        mont_copy_if(still_even, mut exp, shifted, k)
-        s = s.wrapping_add(still_even)
-    }
-    let s_ok: u64 = (std.crypto.ct_is_zero_u64(s) ^ 1) & (std.crypto.ct_is_zero_u64(s ^ s_cap) ^ 1) & (exp[0] & 1)
-    rsa_ct_mul_mod(mut pm1m, xm1, rr, x, k, n0inv)
-    let bases: [u64; 12] = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37]
-    let rounds: u64 = if k >= 2 { 40 } else { 12 }
-    let word: [u8; 8] = [0; 8]
-    let digest: [u8; 32] = [0; 32]
-    defer zeroize_bytes(mut word)
-    defer zeroize_bytes(mut digest)
-    let all_ok: u64 = 1
-    for bi in 0..rounds {
-        for i in 0..RSA_CT_LIMBS { base[i] = 0 }
-        if bi < 12 {
-            base[0] = bases[bi]
-        } else {
-            let h: tls.Sha2 = tls.Sha2.new(tls.HashAlg.Sha256)
-            h.update("blood.tls.rsa.mr.v1")
-            std.bytes.store_u64_be_slice(mut word, 0, bi - 12)
-            h.update(word[0..8])
-            for i in 0..k {
-                std.bytes.store_u64_be_slice(mut word, 0, x[i])
-                h.update(word[0..8])
-            }
-            h.finish_into_wipe(mut digest)
-            tls.internal.disarm_sha2(move h)
-            base[0] = (be64(digest, 0) >> 1) + 2
-        }
-        let skip: u64 = rsa_ct_less_bit(base, xm1, k) ^ 1
-        mont_copy_if(skip, mut base, one, k)
-        rsa_ct_exp_mod(mut out, base, exp, x, k, rr, n0inv)
-        let pass: u64 = rsa_ct_eq_bit(out, one, k) | rsa_ct_eq_bit(out, xm1, k)
-        rsa_ct_mul_mod(mut xm, out, rr, x, k, n0inv)
-        let witness: u64 = 0
-        for j in 1..s_cap {
-            rsa_ct_mul_mod(mut sq, xm, xm, x, k, n0inv)
-            for i in 0..k { xm[i] = sq[i] }
-            let in_range: u64 = mont_sbb(j, s, 0).hi
-            witness = witness | (in_range & rsa_ct_eq_bit(xm, pm1m, k))
-        }
-        all_ok = all_ok & (skip | pass | witness)
-    }
-    (all_ok & s_ok & sub_ok) == 1
-}
-
-/// Validates every RSA private component and CRT relation, appending the big-endian cached
-/// CRT Montgomery parameters (`rrp`, `rrq`, `n0p`, `n0q`) to `mont_cache` on success.
-priv fn rsa_private_validate(
-    n: [u8], e: [u8], d: [u8], p: [u8], q: [u8], dp: [u8], dq: [u8], q_inv: [u8],
-    mut mont_cache: std.bytes.Bytes,
-) -> bool {
-    if n.len < RSA_PRIVATE_MIN_LEN || n.len > RSA_PRIVATE_MAX_LEN || n[0] == 0 || n[n.len - 1] & 1 == 0 { return false }
-    let nbits: u64 = rsa_bits(n)
-    if nbits < 2048 || nbits > 4096 { return false }
-    if e.len == 0 || e.len > 5 || e[0] == 0 { return false }
-    let ev: u64 = be_uint(e, 0, e.len)
-    if ev & 1 == 0 || ev < RSA_PRIVATE_MIN_E || ev >> RSA_PRIVATE_MAX_E_BITS != 0 { return false }
-    if d.len == 0 || d[0] == 0 || p.len == 0 || p[0] == 0 || q.len == 0 || q[0] == 0 || dp.len == 0 || dp[0] == 0 || dq.len == 0 || dq[0] == 0 || q_inv.len == 0 || q_inv[0] == 0 { return false }
-    if d.len > n.len || p.len > n.len || q.len > n.len || dp.len > p.len || dq.len > q.len || q_inv.len > p.len { return false }
-    let half: u64 = nbits / 2
-    let pbits: u64 = rsa_bits(p)
-    let qbits: u64 = rsa_bits(q)
-    if pbits.wrapping_sub(half - 16) > 32 { return false }
-    if qbits.wrapping_sub(half - 16) > 32 { return false }
-    if (p[p.len - 1] & 1) == 0 || (q[q.len - 1] & 1) == 0 { return false }
-
-    let kn_limbs: u64 = (n.len + 7) / 8
-    let k_crt: u64 = rsa_crt_limbs(n.len)
-    if 2 * k_crt > RSA_CT_LIMBS { return false }
-    let pl: u64 = (p.len + 7) / 8
-    let ql: u64 = (q.len + 7) / 8
-    if pl > k_crt || ql > k_crt || pl + ql > RSA_CT_LIMBS { return false }
-
-    let na: [u64; 66] = [0; 66]
-    let da: [u64; 66] = [0; 66]
-    let pa: [u64; 66] = [0; 66]
-    let qa: [u64; 66] = [0; 66]
-    let dpa: [u64; 66] = [0; 66]
-    let dqa: [u64; 66] = [0; 66]
-    let qia: [u64; 66] = [0; 66]
-    let p1: [u64; 66] = [0; 66]
-    let q1: [u64; 66] = [0; 66]
-    let t1: [u64; 66] = [0; 66]
-    let t2: [u64; 66] = [0; 66]
-    let rem: [u64; 66] = [0; 66]
-    let rrp: [u64; 66] = [0; 66]
-    let rrq: [u64; 66] = [0; 66]
-    defer rsa_ct_wipe(mut na)
-    defer rsa_ct_wipe(mut da)
-    defer rsa_ct_wipe(mut pa)
-    defer rsa_ct_wipe(mut qa)
-    defer rsa_ct_wipe(mut dpa)
-    defer rsa_ct_wipe(mut dqa)
-    defer rsa_ct_wipe(mut qia)
-    defer rsa_ct_wipe(mut p1)
-    defer rsa_ct_wipe(mut q1)
-    defer rsa_ct_wipe(mut t1)
-    defer rsa_ct_wipe(mut t2)
-    defer rsa_ct_wipe(mut rem)
-    defer rsa_ct_wipe(mut rrp)
-    defer rsa_ct_wipe(mut rrq)
-    mont_load_be(mut na, n)
-    mont_load_be(mut da, d)
-    mont_load_be(mut pa, p)
-    mont_load_be(mut qa, q)
-    mont_load_be(mut dpa, dp)
-    mont_load_be(mut dqa, dq)
-    mont_load_be(mut qia, q_inv)
-
-    if rsa_ct_is_zero(da, RSA_CT_LIMBS) || !mont_less(da, na, RSA_CT_LIMBS) { return false } // ctgrind:allow(rsa_validate_zero_d)
-    if rsa_ct_is_zero(dpa, RSA_CT_LIMBS) || !mont_less(dpa, pa, RSA_CT_LIMBS) { return false } // ctgrind:allow(rsa_validate_zero_dp)
-    if rsa_ct_is_zero(dqa, RSA_CT_LIMBS) || !mont_less(dqa, qa, RSA_CT_LIMBS) { return false } // ctgrind:allow(rsa_validate_zero_dq)
-    if rsa_ct_is_zero(qia, RSA_CT_LIMBS) || !mont_less(qia, pa, RSA_CT_LIMBS) { return false } // ctgrind:allow(rsa_validate_zero_qinv)
-    // FIPS 186-5: require |p - q| > 2^(nbits / 2 - 100) branchlessly (also rejects p == q).
-    let borrow: u64 = mont_sub_into(mut t1, pa, qa, k_crt)
-    let _ = mont_sub_into(mut t2, qa, pa, k_crt)
-    mont_copy_if(borrow, mut t1, t2, k_crt)
-    if !rsa_gt_pow2(t1, k_crt, half - 100) { return false }
-
-    // p * q == n.
-    rsa_ct_mul_big(mut t1, pa, qa, k_crt, k_crt)
-    if !mont_eq(t1, na, RSA_CT_LIMBS) { return false }
-
-    // p - 1 and q - 1.
-    for i in 0..RSA_CT_LIMBS { p1[i] = pa[i]; q1[i] = qa[i] }
-    if rsa_ct_minus_one(mut p1, RSA_CT_LIMBS) != 0 { return false }
-    if rsa_ct_minus_one(mut q1, RSA_CT_LIMBS) != 0 { return false }
-    if rsa_ct_is_zero(p1, RSA_CT_LIMBS) || rsa_ct_is_zero(q1, RSA_CT_LIMBS) { return false } // ctgrind:allow(rsa_validate_zero_pq1)
-
-    // e * dp == 1 (mod p - 1).
-    rsa_ct_mul_small(mut t1, dpa, k_crt, ev)
-    if rsa_ct_minus_one(mut t1, k_crt + 1) != 0 { return false }
-    rsa_ct_mod_bits(mut rem, t1, 64 * (k_crt + 1), p1, k_crt)
-    if !rsa_ct_is_zero(rem, RSA_CT_LIMBS) { return false } // ctgrind:allow(rsa_validate_zero_edp)
-
-    // e * dq == 1 (mod q - 1).
-    rsa_ct_mul_small(mut t1, dqa, k_crt, ev)
-    if rsa_ct_minus_one(mut t1, k_crt + 1) != 0 { return false }
-    rsa_ct_mod_bits(mut rem, t1, 64 * (k_crt + 1), q1, k_crt)
-    if !rsa_ct_is_zero(rem, RSA_CT_LIMBS) { return false } // ctgrind:allow(rsa_validate_zero_edq)
-
-    // q * q_inv == 1 (mod p).
-    rsa_ct_mul_big(mut t2, qa, qia, k_crt, k_crt)
-    rsa_ct_mod_bits(mut rem, t2, 64 * (2 * k_crt), pa, k_crt)
-    if !rsa_ct_is_one(rem) { return false }
-
-    // e * d == 1 (mod p - 1) and (mod q - 1).
-    rsa_ct_mul_small(mut t1, da, kn_limbs, ev)
-    if rsa_ct_minus_one(mut t1, kn_limbs + 1) != 0 { return false }
-    rsa_ct_mod_bits(mut rem, t1, 64 * (kn_limbs + 1), p1, k_crt)
-    if !rsa_ct_is_zero(rem, RSA_CT_LIMBS) { return false } // ctgrind:allow(rsa_validate_zero_ed_p1)
-    rsa_ct_mod_bits(mut rem, t1, 64 * (kn_limbs + 1), q1, k_crt)
-    if !rsa_ct_is_zero(rem, RSA_CT_LIMBS) { return false } // ctgrind:allow(rsa_validate_zero_ed_q1)
-
-    // Both factors must be prime, not merely numerically consistent.
-    let n0p: u64 = mont_n0inv(pa[0])
-    let n0q: u64 = mont_n0inv(qa[0])
-    rsa_ct_rr(mut rrp, pa, k_crt)
-    rsa_ct_rr(mut rrq, qa, k_crt)
-    if !rsa_ct_probable_prime(pa, k_crt, rrp, n0p) { return false }
-    if !rsa_ct_probable_prime(qa, k_crt, rrq, n0q) { return false }
-
-    mont_cache.reserve(16 * k_crt + 16)
-    mont_store_be(rrp, 8 * k_crt, mut mont_cache)
-    mont_store_be(rrq, 8 * k_crt, mut mont_cache)
-    rsa_push_be64(mut mont_cache, n0p)
-    rsa_push_be64(mut mont_cache, n0q)
-    true
 }
 
 /// a^2 / R mod n using caller-owned scratch, constant time for public `k` and `a < n`.
@@ -1346,6 +1089,41 @@ priv fn rsa_crt_sign(secret: [u8], em: [u8], blind_seed: [u8; 32]) -> Vec<u8> fa
     let sig = std.bytes.Bytes.with_capacity(k)
     mont_store_be(s, k, mut sig)
     sig.into_vec()
+}
+
+/// EMSA-PSS-ENCODE (RFC 8017 §9.1.1) with `sLen = hLen` written directly into `em` (zero heap
+/// allocation, one-shot `tls.hash_into` over wiped stack scratch, in-place MGF1 XOR).
+priv fn rsa_pss_em_into(hash: tls.HashAlg, digest: [u8], salt: [u8], em_len: u64, em_bits: u64, mut em: [u8])
+    requires digest.len == hash.len() && salt.len == hash.len() && em.len == em_len
+        && em_len <= 512 && em_len >= digest.len + salt.len + 2 && 8 * em_len >= em_bits && 8 * em_len - em_bits < 8 {
+    let hlen: u64 = hash.len()
+    let db_len: u64 = em_len - hlen - 1
+    let ps_len: u64 = db_len - hlen - 1
+    let m_prime: [u8; 136] = [0; 136]
+    let seed: [u8; 68] = [0; 68]
+    let block: [u8; 64] = [0; 64]
+    defer zeroize_bytes(mut m_prime)
+    defer zeroize_bytes(mut seed)
+    defer zeroize_bytes(mut block)
+    let _ = std.slice.copy_bytes(mut m_prime[8..8 + hlen], digest)
+    let _ = std.slice.copy_bytes(mut m_prime[8 + hlen..8 + 2 * hlen], salt)
+    tls.hash_into(hash, m_prime[0..8 + 2 * hlen], mut seed[0..hlen])
+    for i in 0..ps_len { em[i] = 0 }
+    em[ps_len] = 0x01
+    let _ = std.slice.copy_bytes(mut em[ps_len + 1..db_len], salt)
+    let off: u64 = 0
+    let ctr: u32 = 0
+    while off < db_len {
+        std.bytes.store_u32_be_slice(mut seed, hlen, ctr)
+        tls.hash_into(hash, seed[0..hlen + 4], mut block[0..hlen])
+        let n: u64 = std.num.min<u64>(hlen, db_len - off)
+        for i in 0..n { em[off + i] = em[off + i] ^ block[i] }
+        off += n
+        ctr += 1
+    }
+    em[0] = em[0] & (0xff >> (8 * em_len - em_bits).to_u8())
+    let _ = std.slice.copy_bytes(mut em[db_len..db_len + hlen], seed[0..hlen])
+    em[db_len + hlen] = 0xbc
 }
 
 /// Computes `base^exp mod n` without branching on `base` (branches depend only on public `n` and

@@ -9,7 +9,7 @@
 [Site](https://hyper-blood.wgw.lol) - [Docs](https://hyper-blood.wgw.lol/docs) - [Glossary](docs/reference/glossary.md) - [Knowledge base](lat.md/lat.md)
 
 > [!WARNING]
-> **Do not use this in production.** Blood is a pre-alpha language. HMAC, Ed25519 and TLS [can run on AWS-LC](docs/guide/cryptography.md), but RSA and ECDSA tokens, and the code of Blood around that library, are unaudited. The sign-in parts of this library build on them. A runtime trap in a handler ends its process and every request that is open there. `serve` and `hyper.supervise` then [start the server again](docs/guide/server.md#when-an-operation-traps).
+> **Do not use this in production.** Blood is a pre-alpha language. Signatures, password hashes and TLS [can run on AWS-LC](docs/guide/cryptography.md), but Blood's bindings to that library, and the sign-in parts that build on them, are unaudited. A runtime trap in a handler ends its process and every request that is open there. `serve` and `hyper.supervise` then [start the server again](docs/guide/server.md#when-an-operation-traps).
 
 ```rust
 /// A book on the shelf.

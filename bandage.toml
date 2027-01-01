@@ -3,7 +3,7 @@
 # Nothing is reported in these files. What they use still counts as used.
 ignore = [
     # Copied from Blood's `tls` by `take.ts`, so it stays as Blood wrote it.
-    "pkg/hyper/jose/rsa/taken.blood",
+    "pkg/hyper/unaudited/taken.blood",
     # The same handlers as `bench/hyper`, because the benchmark compares the two frameworks.
     "bench/http/api.blood",
     # The same book API as `examples/shelf`, because each example can be read and copied alone.

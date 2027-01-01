@@ -9,4 +9,4 @@ A page is `NNNN-<slug>.md`, and this page lists it with one line. A decision tha
 - [[0003-a-child-serves]]: why the server runs in a child process, and why there is one child by default
 - [[0004-each-way-to-serve-has-its-needs]]: why there are several functions that serve, and not one with options
 - [[0005-plugins-meet-in-the-spec]]: why a plugin tells the spec what it needs, and never looks at another plugin
-- [[0006-main-names-the-cryptography]]: why an app writes one name for AWS-LC or for Blood's own cryptography, and what AWS-LC does not run
+- [[0006-main-names-the-cryptography]]: why an app writes one name for AWS-LC or for Blood's own cryptography, and what Blood's own layer does not have

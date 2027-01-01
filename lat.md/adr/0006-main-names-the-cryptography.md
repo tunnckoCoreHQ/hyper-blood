@@ -27,13 +27,22 @@ With one function, every app with `hyper.run` would provide a TLS layer that it 
 
 The command line is different: `hyper.cli.run` calls a server of any address, so it always needs `tls.Tls`.
 
-## What stays on Blood's own code
+## What Blood's own layer does not have
 
-`RS256`, `PS256`, `ES256` and their longer forms stay on the code of Blood, also with AWS-LC.
+Blood's `crypto.Unaudited` answers `Unsupported` for RSA and ECDSA, because Blood wants no such code of its own there. `hyper.Unaudited` has to sign and check with every algorithm, for tests and for musl.
+
+- The layer [[pkg/hyper/unaudited/signatures.blood]] goes around `crypto.Unaudited` and adds them from `pkg/tls`, which has this code for its certificates.
+- So [[jose]] knows only the service, and no algorithm goes past the choice of `main`. An app with `hyper_awslc.Live` runs nothing of that layer.
+- With `crypto.Unaudited` alone, or a layer that an app writes, a key with a missing algorithm is refused and the reason names the algorithm. Falling back to other code would take the choice away from `main`.
+- To leave RSA out of `hyper.Unaudited` would delete the copied RSA code. But then a test of a sign-in with `RS256` would need the archive of AWS-LC, and an app for musl could have no such sign-in.
+
+## What stays on Blood's code
+
+The service has signatures, password hashes and encryption. What is no part of it runs on the code of Blood with every layer.
 
 - We write no bindings of our own. They would be one more piece of unaudited C code, and ours to keep.
-- The service `crypto.Crypto` has RSA, P-256 and P-384 since Blood 0.0.29. They belong in [[pkg/hyper/jose/signer.blood]] and [[pkg/hyper/jose/key.blood]].
 - Plain hashes, `ct_eq` and random numbers stay on `std`. They hold no key, or they come from the operating system.
+- The first checks of a public key stay in [[pkg/hyper/jose/key.blood]], such as the size of a modulus and a point on its curve. So both layers refuse the same keys, and when the key is made.
 
 ## The warnings stay
 

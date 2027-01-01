@@ -6,4 +6,4 @@ namespace hyper
 ///     test "a caller signs in" { provide { hyper.Unaudited, hyper.store.Memory(1 << 20), Site.App } { .. } }
 ///
 /// A program takes `hyper_awslc.Live` in its place.
-pub layer Unaudited = { crypto.Unaudited, tls.Unaudited }
+pub layer Unaudited = { crypto.Unaudited, hyper.unaudited.Signatures, tls.Unaudited }

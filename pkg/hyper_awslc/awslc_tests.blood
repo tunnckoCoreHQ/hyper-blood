@@ -1,30 +1,37 @@
 /// The two layers of cryptography agree: what one makes the other checks, and both refuse the same.
 namespace hyper_awslc
 
-const ISSUED: str = "{\"sub\":\"ada\"}"
-
-/// A key of the algorithm. The parts of `EdDSA` are the ones of RFC 8037.
-fn jwk_for(alg: str) -> str {
-    if alg == "EdDSA" { return r#"{"kty":"OKP","crv":"Ed25519","d":"nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A","x":"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"}"# }
-    "{\"kty\":\"oct\",\"alg\":\"$alg\",\"k\":\"${std.enc.base64_str(std.text.repeat("k", 64), .UrlNoPad)}\"}"
-}
-
-fn issue_token(alg: str) -> str needs { crypto.Crypto } fails { hyper.jose.Error } {
-    let s = hyper.jose.Signer.from_jwk(jwk_for(alg))?
-    defer hyper.jose.Signer.wipe(move s)
-    hyper.jose.sign(s, ISSUED)?
-}
-
-fn takes_token(alg: str, token: str) -> bool needs { crypto.Crypto } fails { hyper.jose.Error } { (try hyper.jose.verify(hyper.jose.Key.from_jwk(jwk_for(alg))?, token)).is_ok() }
-
 test "a token of one layer is good for the other, and a changed one is not" {
-    for alg in ["HS256", "HS384", "HS512", "EdDSA"] {
-        let (blood, aws) = (provide { hyper.Unaudited } { issue_token(alg)? }, provide { Live } { issue_token(alg)? })
-        assert blood == aws
-        let changed = blood.replace(".eyJ", ".eyK")
-        provide { hyper.Unaudited } { assert takes_token(alg, aws)? && !takes_token(alg, changed)? }
-        provide { Live } { assert takes_token(alg, blood)? && !takes_token(alg, changed)? }
+    let blood = provide { hyper.Unaudited, std.sys.SystemFs } { hyper.internal.tokens_of_all()? }
+    let aws = provide { Live, std.sys.SystemFs } { hyper.internal.tokens_of_all()? }
+    assert blood.len() == 12 && aws.len() == 12
+    for i in 0..blood.len() {
+        let (alg, jwk, of_blood) = blood[i]
+        let (_, _, of_aws) = aws[i]
+        // AWS-LC takes a random number for each signature with `PS*` and `ES*`.
+        assert (of_blood == of_aws) == !(alg.starts_with("PS") || alg.starts_with("ES"))
+        provide { hyper.Unaudited } { takes(jwk, of_aws)? }
+        provide { Live } { takes(jwk, of_blood)? }
     }
+}
+
+/// The token is good, and not with another payload, another signature or the signature of another token.
+fn takes(jwk: str, token: str) needs { crypto.Crypto, std.test.Asserts } fails { hyper.jose.Error } {
+    let key = hyper.jose.Key.from_jwk(jwk)?
+    assert (try hyper.jose.verify(key, token)).is_ok()
+    let cut = token.split(".")
+    let sig = hyper.jose.unb64(cut[2])?
+    assert (try hyper.jose.verify(key, "${cut[0]}.${cut[1].replace("eyJ", "eyK")}.${cut[2]}")).is_err()
+    for at in [0u64, sig.len() / 2, sig.len() - 1] {
+        sig[at] ^= 1
+        assert (try hyper.jose.verify(key, "${cut[0]}.${cut[1]}.${hyper.jose.b64(sig.view_of())}")).is_err()
+        sig[at] ^= 1
+    }
+    for bad in [sig[1..sig.len()], sig[0..sig.len() - 1], "\0"] { assert !key.verify_bytes("${cut[0]}.${cut[1]}", bad) }
+}
+
+test "tokens for jose for JavaScript" {
+    provide { Live, std.sys.SystemFs } { for (_, _, token) in hyper.internal.tokens_of_all()? { let _ = dbg("token $token") } }
 }
 
 test "a password hash of one layer is good for the other" {
@@ -41,10 +48,20 @@ test "the signature of a webhook and the token of a session are the same" {
     assert blood == provide { Live } { (hyper.webhook.sign(stripe, "", 5, "body")?, hyper.webhook.sign(long, "", 5, "")?, hyper.csrf.token("id")?) }
 }
 
-test "the vectors of the RFCs, of Project Wycheproof and of jose for JavaScript" {
+test "the vectors of the RFCs, of Project Wycheproof and of jose for JavaScript, and the broken keys" {
     provide { Live, std.sys.SystemFs } {
         hyper.internal.rfc_signatures()?
         hyper.internal.wycheproof()?
         hyper.internal.javascript_tokens()?
+        hyper.internal.broken_keys()?
+        hyper.internal.faults()?
+    }
+}
+
+test "the generated keys of one layer are good for the other" {
+    for alg in [hyper.jose.Alg.ES256, hyper.jose.Alg.ES384, hyper.jose.Alg.EdDSA] {
+        let (blood, aws) = (provide { hyper.Unaudited, std.sys.Random.Live } { hyper.jose.generate_jwk(alg)? }, provide { Live, std.sys.Random.Live } { hyper.jose.generate_jwk(alg)? })
+        provide { hyper.Unaudited } { hyper.jose.Signer.wipe(hyper.jose.Signer.from_jwk(aws)?) }
+        provide { Live } { hyper.jose.Signer.wipe(hyper.jose.Signer.from_jwk(blood)?) }
     }
 }
