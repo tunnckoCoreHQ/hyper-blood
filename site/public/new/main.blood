@@ -1,0 +1,42 @@
+/// A book API. It serves `/books`, and a page for people at `/docs`.
+namespace app
+
+/// A book on the shelf.
+@derive(hyper.Schema)
+pub struct Book { pub id: u64, pub title: str }
+
+@derive(hyper.Failure, Copy)
+pub enum BookError {
+    /// There is no book with this id.
+    @hyper.Failure(status: 404) BookMissing,
+}
+
+@derive(hyper.Api)
+@hyper.api(title: "Books", version: "1.0.0")
+pub shareable service Books {
+    /// Every book.
+    @hyper.get(path: "/books")
+    fn list() -> Vec<Book>
+
+    /// One book.
+    @hyper.get(path: "/books/{id}")
+    fn get(id: u64) -> Book fails { BookError }
+}
+
+pub layer BooksLive: Books {
+    fn list() -> Vec<Book> { shelf() }
+    fn get(id: u64) -> Book fails { BookError } { shelf().find({ b => b.id == id }) ?? fail BookError.BookMissing }
+}
+
+fn shelf() -> Vec<Book> { [Book { id: 1, title: "Dune" }, Book { id: 2, title: "Emma" }] }
+
+pub fn main() fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Host, BooksLive, Books.App, hyper.openapi.Serve(hyper.openapi.Options {}) } { hyper.serve(8080)? }
+}
+
+test "a book has an address" {
+    provide { BooksLive, Books.App } {
+        assert hyper.call(.Get, "/books/1").status == 200
+        assert hyper.call(.Get, "/books/3").status == 404
+    }
+}

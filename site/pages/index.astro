@@ -4,8 +4,8 @@ import PageLayout from "blume/components/layout/PageLayout.astro";
 import data from "blume:data";
 import GuideList from "../components/GuideList.astro";
 import benchmarks from "../../docs/guide/benchmarks.md?raw";
+import guide from "../../docs/guide/install.md?raw";
 import example from "../../examples/shelf/main.blood?raw";
-import manifest from "../../pkg/hyper/package.blood?raw";
 import workspace from "../../workspace.blood?raw";
 
 const { config } = data;
@@ -225,13 +225,10 @@ const notes: Record<string, string> = {
   "`hyper.run`, `quick`": "no worker for this route",
 };
 
-const version = /^ *version: "(.+)"/m.exec(manifest)?.[1];
 const blood = /^ *toolchain: "(.+)"/m.exec(workspace)?.[1];
-if (!version) throw new Error("pkg/hyper/package.blood has no version.");
-const install = `blood new shelf && cd shelf
-blood pkg add github:tunnckoCoreHQ/hyper-blood --path pkg/hyper --tag v${version}
-# put the lines that it prints into package.blood, then:
-blood pkg lock`;
+// The commands for a new app, which `tools/check-docs` runs.
+const install = /^```sh\n(blood new [^]*?)\n```$/m.exec(guide)?.[1];
+if (!install) throw new Error("docs/guide/install.md has no commands for a new app.");
 ---
 
 <PageLayout
@@ -416,7 +413,7 @@ blood pkg lock`;
           You need <a class={link} href="https://blood-lang.org">Blood</a> {blood} and Clang 16 or newer. It is tested on Linux only.
         </p>
         <p class="mt-4 max-w-[58ch] leading-relaxed text-muted-foreground text-pretty">
-          Blood gives a package from outside no access by default, so you approve each one. <a class={link} href="/docs/guide/install">The install page</a> has the whole file and the first run.
+          The app then answers at <code class="font-mono text-[0.9em] text-foreground">127.0.0.1:8080/books</code>. Blood gives a package from outside no access by default, and the fetched <code class="font-mono text-[0.9em] text-foreground">package.blood</code> names each one. <a class={link} href="/docs/guide/install">The install page</a> says what you approve, and how to add Hyper to an app that you have.
         </p>
       </div>
       <Code class="landing-code self-start" code={install} lang="sh" theme={theme} />

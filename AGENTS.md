@@ -20,7 +20,7 @@ blood pkg fetch        # once in a new checkout
 blood check
 blood lint
 blood test
-node tools/check-docs/check.mjs   # compiles the examples of the docs
+node tools/check-docs/check.mjs   # compiles the examples of the docs, and runs the install commands
 bash bench/memory/check.sh        # a change to code that handles a key
 ```
 

@@ -20,7 +20,17 @@ The blocks are in a project outside the workspace, with the `package.blood` that
 
 The check changes no line of a block. Blood checks every `main` as the root of a program, so a rewritten `main` can fail where the one of the page works.
 
-It only compiles the blocks, and runs none of them. The blocks in other languages are not checked here, and `examples/clients` runs the clients.
+It compiles the blocks, and runs none of them. The blocks in other languages are not checked here, and `examples/clients` runs the clients.
+
+### The commands of the install page
+
+The same script runs the commands of [[docs/guide/install.md]] for a new app and for an app that exists, as the page has them, until the app answers. Only the addresses are others: this checkout, and a free port.
+
+- **The names.** The folder is `my-shelf` and not the `shelf` of the page, because the user chooses the name.
+- **The copies.** The README has the same commands, the page shows the file that it fetches, and the example of the README compiles in the new app. The check fails when one of them differs.
+- **An app that exists.** The check compares what `blood pkg add` prints with the page, pastes the lines, and locks.
+
+A package at the root of the repo would not save `--path pkg/hyper`. Blood takes the name of the package from the repo, and `hyper-blood` is no valid name. It also refuses the link `CLAUDE.md` at the root.
 
 ## The version of Blood
 

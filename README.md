@@ -35,10 +35,11 @@ pub layer BooksLive: Books {
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
-    provide { hyper_awslc.Live, BooksLive, Books.App, hyper.openapi.Serve(hyper.openapi.Options {}) } { hyper.cli.run("shelf") }
+    provide { tls.Disabled, BooksLive, Books.App, hyper.openapi.Serve(hyper.openapi.Options {}) } { hyper.cli.run("shelf") }
 }
 ```
-This one definition gives all of these, and none of them needs more code:
+
+This one definition gives all of these, and none of them needs more code. `tls.Disabled` means plain HTTP, and [AWS-LC](docs/guide/install.md#aws-lc) takes its place for HTTPS and a sign-in.
 
 | Command | What you get |
 | --- | --- |
@@ -53,11 +54,20 @@ This one definition gives all of these, and none of them needs more code:
 
 You need Blood 0.0.30 and Clang 16 or newer. It is tested on Linux only. On NixOS, `nix develop github:tunnckoCoreHQ/hyper-blood` has both.
 
-1. Make a project with `blood new shelf`.
-2. Copy the `package.blood` from the page [Install](docs/guide/install.md). It pins a release, and it names each access that the library gets, because Blood gives a package from outside nothing by default.
-3. Run `blood pkg lock`.
-4. Put the example above into `main.blood`, below the line `namespace shelf`.
-5. Run `blood run shelf.main -- serve`.
+```sh
+blood new shelf
+cd shelf
+curl -fsSO https://nightly.hyper-blood.wgw.lol/new/main.blood
+curl -fsS https://nightly.hyper-blood.wgw.lol/new/package.blood | sed "s/APP/$(basename "$PWD")/" > package.blood
+blood pkg lock
+blood run
+```
+
+The app answers at http://127.0.0.1:8080/books. The fetched `package.blood` pins a release and names [each access that the library gets](docs/guide/install.md#what-you-approve), because Blood gives a package from outside nothing by default. The name of the app is the name of your folder.
+
+For the example above, put it into `main.blood` below the line `namespace app`, and run `blood run -- serve`.
+
+For [an app that you have](docs/guide/install.md#an-app-that-you-have), `blood pkg add github:tunnckoCoreHQ/hyper-blood@v0.9.1 --path pkg/hyper` prints the lines to approve, and you paste them.
 
 [`examples/shelf`](examples/shelf/main.blood) is a larger version with tests. On a laptop with 12 threads, its first build took 13 seconds with `--dev`, and a build after one change took 2 seconds. The release binary has 7.3 MB, of which 2.8 MB are AWS-LC, and uses 6.5 MB of memory while it serves. [`examples/shelf_file`](examples/shelf_file/main.blood) keeps the books in a file. In [`examples/shelf_mcp`](examples/shelf_mcp/README.md) an AI agent changes a draft of the shelf over MCP, and a person merges it.
 

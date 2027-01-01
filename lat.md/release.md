@@ -10,6 +10,12 @@ The install page and the landing page install the tag of the version, so the pul
 
 The notes of a release start with what hyper-blood is and the warning about production. The list of the merged pull requests follows.
 
+## The files for a new app
+
+The release writes its version into `site/public/new/package.blood` too. So the domain serves the files of the last release, and a merge in between changes only the nightly site.
+
+A change to these files that the install page already needs is not on the domain before the release. The commands of the page and of the README then name `nightly.hyper-blood.wgw.lol`, which has the files after the merge. The release changes that address to the one of the domain, in the script [[.depot/auto-release.sh]].
+
 ## The automatic release
 
 [[.depot/workflows/auto-release.yml]] releases `master` every 12 hours, at 03:00 and 15:00 in Sofia. That is one hour after each run of [[.depot/workflows/blood.yml]], so a move to a new Blood is normally merged by then, and there is time for a fix when it fails.
