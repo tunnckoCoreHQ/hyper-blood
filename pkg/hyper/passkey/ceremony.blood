@@ -1,0 +1,94 @@
+/// The checks of WebAuthn Level 3, §7.1 for a new passkey and §7.2 for a sign-in. They need no store and no clock.
+// @lat: [[passkeys#The checks]]
+namespace hyper.passkey
+
+/// The longest id of a passkey (§7.1, step 25).
+const MAX_ID: u64 = 1023
+
+/// The site, as the browser has to name it.
+struct Site { rp_id: str, origins: Vec<str> }
+
+/// What the browser wrote into `clientDataJSON`, checked but for the challenge, which only the store knows.
+fn challenge_of(site: Site, client: [u8], ceremony: str) -> str fails { Bad } {
+    // §7.1, step 5: the decoding of UTF-8 drops a byte order mark.
+    let json = if client.starts_with([0xefu8, 0xbb, 0xbf]) { client[3..client.len()] } else { client }
+    let all = hyper.jose.members(json, 64) catch { _ => fail bad("the client data is no JSON object") }
+    if member(all, "type") != ceremony { fail bad("the client data is for another ceremony") }
+    if !site.origins.contains(member(all, "origin")) { fail bad("the client data names another origin") }
+    for m in all {
+        // No page of ours is in a frame of another site.
+        if (m.name == "crossOrigin" && m.raw != "false") || m.name == "topOrigin" { fail bad("the page was in a frame of another site") }
+    }
+    member(all, "challenge")
+}
+
+priv fn member(all: Vec<hyper.jose.Member>, name: str) -> str { match all.find({ m => m.name == name }) { .Some(m) => m.text() ?? "", .None => "" } }
+
+/// What an authenticator says about itself and the person (§6.1).
+@derive(Copy)
+struct Flags {
+    /// The authenticator knows who it was, by a finger, a face or a PIN.
+    verified: bool,
+    /// The passkey can be on several devices. It never changes.
+    can_sync: bool,
+    synced: bool,
+    count: u64,
+}
+
+const HEAD: u64 = 37
+
+fn flags_of(site: Site, data: [u8]) -> Flags fails { Bad } {
+    if data.len() < HEAD { fail bad("the authenticator data is cut off") }
+    if !std.crypto.sha256(site.rp_id).eq(data[0..32]) { fail bad("the passkey is for another RP ID") }
+    let bits = data[32]
+    if bits & 0x01 == 0 { fail bad("nobody was present") }
+    let count: u64 = 0
+    for b in data[33..37] { count = (count << 8) | b.to_u64() }
+    let f = Flags { verified: bits & 0x04 != 0, can_sync: bits & 0x08 != 0, synced: bits & 0x10 != 0, count }
+    if f.synced && !f.can_sync { fail bad("the passkey is synced and cannot be") }
+    f
+}
+
+/// A new passkey, as its authenticator made it.
+struct Made { id: Vec<u8>, key: hyper.jose.Key, flags: Flags }
+
+/// Reads the `attestationObject`. It goes past the attestation, which nobody asked for, and believes nothing that it says.
+fn made_of(site: Site, attestation: [u8], algs: Vec<hyper.jose.Alg>) -> Made fails { Bad } {
+    let r = Cbor {}
+    let data: Option<[u8]> = .None
+    for _ in 0..r.length(attestation, 5)? {
+        let n = r.length(attestation, 3)?
+        let name = r.take(attestation, n)?
+        if name.eq("authData") && data is .None { data = .Some(r.bytes(attestation)?) } else { r.skip(attestation)? }
+    }
+    if r.at != attestation.len() { fail bad("there is something behind the attestation") }
+    let .Some(d) = data else { fail bad("the attestation has no authenticator data") }
+
+    let flags = flags_of(site, d)?
+    if d[32] & 0x40 == 0 { fail bad("the authenticator data has no passkey") }
+    // After the head: 16 bytes for the model of the authenticator, the length of the id, the id, and the key.
+    let rest = Cbor { at: HEAD }
+    let _ = rest.take(d, 16)?
+    let size = rest.take(d, 2)?
+    let length = (size[0].to_u64() << 8) | size[1].to_u64()
+    if length == 0 || length > MAX_ID { fail bad("the id of the passkey has a wrong length") }
+    let id = rest.take(d, length)?.to_vec()
+    let key = rest.key(d, algs)?
+    if d[32] & 0x80 != 0 { rest.skip(d)? }
+    if rest.at != d.len() { fail bad("there is something behind the key") }
+    Made { id, key, flags }
+}
+
+/// Whether the key signed this answer (§7.2, steps 20 and 21).
+fn is_signed(key: hyper.jose.Key, data: [u8], client: [u8], signature: [u8]) -> bool needs { crypto.Crypto } {
+    let signed = data.to_vec()
+    for b in std.crypto.sha256(client) { signed.push(b) }
+    if !(key.alg() is .ES256) { return key.verify_bytes(signed.view_of(), signature) }
+    // WebAuthn writes an ECDSA signature as DER, and JOSE as two numbers of 32 bytes.
+    let raw: [u8; 64] = [0; 64]
+    (try hyper.unaudited.ecdsa_raw(signature, mut raw)).is_ok() && key.verify_bytes(signed.view_of(), raw)
+}
+
+/// Whether a counter of `now` fits after `before`. An authenticator without one says zero each time. A number that does not grow
+/// says that the passkey may have been copied (§6.1.1).
+fn is_count_ok(before: u64, now: u64) -> bool { (before == 0 && now == 0) || now > before }

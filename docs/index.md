@@ -32,6 +32,7 @@ Do not use this in production. Blood is a pre-alpha language. Much of [the crypt
 ## Who calls
 
 - [Sessions](guide/sessions.md): sign a person in with a cookie, protected against other sites
+- [Passkeys](guide/passkeys.md): sign in with a finger, a face or a PIN, and without a password
 - [Sign in with a provider](guide/oauth-sign-in.md): Google, GitHub, Microsoft, Apple and any OpenID provider
 - [Take the tokens of an OAuth provider](guide/oauth-api.md): protect an API, and tell clients where to sign in
 - [OAuth and OpenID provider](guide/oauth-provider.md): let your app sign people in for other apps

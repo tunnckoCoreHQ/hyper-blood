@@ -1,0 +1,60 @@
+/// An app without passwords: join with a name, add a passkey, and sign in with it from then on.
+///
+/// The passkeys are in memory here, so they are gone after a restart. `hyper_sqlite.Store` keeps them.
+namespace passkeys
+
+@derive(hyper.Schema)
+pub struct Join { @hyper.Schema(pattern: "^[a-z]{1,40}$$") pub name: str }
+
+@derive(hyper.Failure, Copy)
+pub enum JoinError {
+    /// Somebody has this name already.
+    @hyper.Failure(status: 409) NameTaken,
+}
+
+@derive(hyper.Api)
+@hyper.api(title: "Passkeys", version: "1.0.0")
+pub shareable service Site {
+    @hyper.get(path: "/", hidden: true)
+    fn home(c: hyper.Ctx) -> http.Response
+
+    /// Makes an account, and signs its person in.
+    @hyper.post(path: "/join")
+    @hyper.form(who)
+    fn join(mut c: hyper.Ctx, who: Join) -> http.Response fails { JoinError, hyper.store.Unavailable }
+
+    @hyper.post(path: "/logout", auth: true)
+    fn logout(mut c: hyper.Ctx) -> http.Response
+}
+
+const OUT: str = "<button id=sign-in data-passkey=sign-in>Sign in with a passkey</button><form method=post action=/join><input name=name placeholder=Name><button id=join>Join</button></form>"
+
+pub layer SiteLive: Site needs { hyper.store.Store } {
+    fn home(c: hyper.Ctx) -> http.Response {
+        let body = match hyper.session.signed_in(c) {
+            .Some(who) => "<p>Hello ${who.subject}</p><button id=add data-passkey=add>Add a passkey</button><form method=post action=/logout><input type=hidden name=csrf_token value=\"${hyper.session.csrf_token(c) ?? ""}\"><button id=logout>Sign out</button></form>",
+            .None => OUT,
+        }
+        http.Response.text(200, "<!doctype html><title>Passkeys</title><script src=/passkey/script.js defer></script>$body<p data-passkey=error></p>").with_content_type("text/html; charset=utf-8")
+    }
+    fn join(mut c: hyper.Ctx, who: Join) -> http.Response fails { JoinError, hyper.store.Unavailable } {
+        if !hyper.store.Store.add("name:${who.name}", "1", 0)? { fail .NameTaken }
+        hyper.session.sign_in(mut c, who.name)
+        http.Response.empty(303).with_header("Location", "/")
+    }
+    fn logout(mut c: hyper.Ctx) -> http.Response {
+        hyper.session.sign_out(mut c)
+        http.Response.empty(303).with_header("Location", "/")
+    }
+}
+
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError, http.RouteConflict, hyper.store.Unavailable, hyper.BadConfig } {
+    provide {
+        hyper_awslc.Live, hyper.store.Memory(64 * 1024 * 1024), SiteLive, Site.App, hyper.passkey.InStore,
+        hyper.passkey.Login(hyper.passkey.Config { origin: "http://localhost:8080" }),
+        hyper.session.Sessions(hyper.session.Config {}),
+    } {
+        std.sys.Stdio.eprintln("http://localhost:8080")
+        hyper.serve(8080)?
+    }
+}

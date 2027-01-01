@@ -1,0 +1,22 @@
+namespace passkeys
+
+const AT: str = "http://localhost:8080"
+
+test "ada joins, adds a passkey, and signs in with it on another browser" {
+    provide {
+        hyper.Unaudited, std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Live, hyper.store.Memory(1_000_000), SiteLive, Site.App, hyper.passkey.InStore,
+        hyper.passkey.Login(hyper.passkey.Config { origin: AT }), hyper.session.Sessions(hyper.session.Config {}),
+    } {
+        let (laptop, phone) = (hyper.testing.Visitor {}, hyper.testing.Visitor {})
+        let key = hyper.testing.Authenticator.new()?
+        laptop.send(hyper.testing.post("/join").form("name", "ada")).expect_status(303)
+        phone.send(hyper.testing.post("/join").form("name", "ada")).expect_problem(409, "name_taken")
+        key.add(mut laptop, AT)?.expect_status(204)
+
+        assert !phone.send(hyper.testing.get("/")).text().contains("Hello ada")
+        key.sign_in(mut phone, AT)?.expect_status(204)
+        assert phone.send(hyper.testing.get("/")).text().contains("Hello ada")
+        phone.send(hyper.testing.post("/logout")).expect_status(303)
+        assert !phone.send(hyper.testing.get("/")).text().contains("Hello ada")
+    }
+}

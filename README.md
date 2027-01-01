@@ -79,7 +79,7 @@ For [an app that you have](docs/guide/install.md#an-app-that-you-have), `blood p
 | [Schemas](docs/guide/api.md) | Checks on every input, with all problems in one answer |
 | [Live answers](docs/guide/live.md) | Server-sent events, streams and [WebSockets](docs/guide/sockets.md) |
 | Outputs | [OpenAPI and JSON Schema](docs/guide/openapi.md), [MCP](docs/guide/mcp.md), [clients](docs/guide/clients.md), [a CLI](docs/guide/cli.md), [llms.txt](docs/guide/llms.md) |
-| Sign-in | [Sessions](docs/guide/sessions.md), [Google, GitHub and other providers](docs/guide/oauth-sign-in.md), [JWT](docs/guide/jwt.md), [API keys and passwords](docs/guide/sign-in.md), [webhooks](docs/guide/webhooks.md), [an OAuth provider of your own](docs/guide/oauth-provider.md) |
+| Sign-in | [Sessions](docs/guide/sessions.md), [passkeys](docs/guide/passkeys.md), [Google, GitHub and other providers](docs/guide/oauth-sign-in.md), [JWT](docs/guide/jwt.md), [API keys and passwords](docs/guide/sign-in.md), [webhooks](docs/guide/webhooks.md), [an OAuth provider of your own](docs/guide/oauth-provider.md) |
 | State | [A store](docs/guide/store.md) in memory, SQLite or Redis, for [rate limits](docs/guide/rate-limit.md), [idempotency](docs/guide/idempotency.md), [a cache](docs/guide/cache.md), [a circuit breaker](docs/guide/circuit.md) and [cron jobs](docs/guide/cron.md) |
 | [HTTP plugins](docs/guide/http-plugins.md) | CORS, CSP, ETag, compression, static files, a proxy, health probes, logs, traces and metrics |
 | [Tests](docs/guide/testing.md) | Requests in memory, a check against the spec, and a fuzzer for every operation |

@@ -1,0 +1,94 @@
+/// The script of the page. It has no inline part, so a `Content-Security-Policy` with `script-src 'self'` and `connect-src 'self'` lets it run.
+namespace hyper.passkey
+
+priv const SCRIPT: str = r#"// Buttons with data-passkey="sign-in" or data-passkey="add". After it worked, the page loads again, or goes to data-next.
+// A failure is an event "passkey:error" on the button, with its code in event.detail, and a text in the element [data-passkey="error"].
+(() => {
+  const base = new URL(".", document.currentScript.src)
+  const bytes = (text) => Uint8Array.from(atob(text.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt(0))
+  const text = (buffer) => {
+    let out = ""
+    for (const b of new Uint8Array(buffer)) out += String.fromCharCode(b)
+    return btoa(out).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "")
+  }
+  const fail = (code, message) => Object.assign(new Error(message), { code })
+
+  const post = async (path, body) => {
+    const answer = await fetch(new URL(path, base), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(body),
+    })
+    if (answer.status === 204) return
+    const json = await answer.json().catch(() => ({}))
+    if (!answer.ok) throw fail(json.code ?? "passkey_failed", json.detail ?? json.title ?? "This did not work.")
+    return json
+  }
+
+  const signIn = async () => {
+    const o = await post("sign-in/start", {})
+    const c = await navigator.credentials.get({ publicKey: { ...o, challenge: bytes(o.challenge) } })
+    const r = c.response
+    await post("sign-in", {
+      id: c.id,
+      response: {
+        clientDataJSON: text(r.clientDataJSON),
+        authenticatorData: text(r.authenticatorData),
+        signature: text(r.signature),
+        userHandle: r.userHandle ? text(r.userHandle) : "",
+      },
+    })
+  }
+
+  const add = async () => {
+    const o = await post("add/start", {})
+    const c = await navigator.credentials.create({
+      publicKey: {
+        ...o,
+        challenge: bytes(o.challenge),
+        user: { ...o.user, id: bytes(o.user.id) },
+        excludeCredentials: o.excludeCredentials.map((k) => ({ ...k, id: bytes(k.id) })),
+      },
+    })
+    await post("add", {
+      response: {
+        clientDataJSON: text(c.response.clientDataJSON),
+        attestationObject: text(c.response.attestationObject),
+        transports: c.response.getTransports?.() ?? [],
+      },
+    })
+  }
+
+  const actions = { "sign-in": signIn, add }
+  const show = (message) => {
+    for (const place of document.querySelectorAll('[data-passkey="error"]')) place.textContent = message
+  }
+
+  document.addEventListener("click", async (event) => {
+    const button = event.target.closest("[data-passkey]")
+    const action = button && actions[button.dataset.passkey]
+    if (!action) return
+    event.preventDefault()
+    show("")
+    button.disabled = true
+    try {
+      if (!window.PublicKeyCredential) throw fail("passkey_unsupported", "This browser has no passkeys here.")
+      await action()
+      const next = button.dataset.next
+      if (next) location.assign(next)
+      else location.reload()
+    } catch (error) {
+      // The person closed the dialog, or waited too long. That is no failure.
+      if (error.name !== "NotAllowedError" && error.name !== "AbortError") {
+        const code = error.code && typeof error.code === "string" ? error.code : error.name === "InvalidStateError" ? "passkey_taken" : "passkey_failed"
+        const message = code === "passkey_taken" ? "This device has a passkey for this account already." : error.message
+        show(message)
+        button.dispatchEvent(new CustomEvent("passkey:error", { bubbles: true, detail: code }))
+        console.error("passkey:", code, error)
+      }
+    } finally {
+      button.disabled = false
+    }
+  })
+})()
+"#

@@ -22,6 +22,14 @@ The other ways put a second service into the code of apps.
 - **A function in the key.** Blood stores no function that needs a service.
 - **Functions of their own in the package,** such as `hyper_noble.sign`. Then the JWT plugin, the key sets and OAuth would not know the algorithms.
 
+## Blood's own code for P-256 and Ed25519 stays
+
+`hyper.Unaudited` could take these two from noble-blood, which checks its code for leaks of time. It does not.
+
+- **Ed25519:** both call the same functions of `std.crypto`, so nothing would change.
+- **P-256:** the signer of noble-blood takes about 530 µs, and the one of `pkg/tls` 24 µs. `hyper.Unaudited` is for tests and for musl.
+- `pkg/tls` stays anyway, for P-384, for RSA and for TLS, and `hyper` would need noble-blood.
+
 ## Two packages link one archive
 
 `crypto.awslc` of Blood and `noble_blood.awslc` both link AWS-LC. They name the same archive with the same checksum, so the program has it one time.

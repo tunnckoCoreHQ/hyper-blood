@@ -104,6 +104,10 @@ _Avoid_: Field, attribute
 What the store knows about one signed-in browser or visitor, under the hash of the id in its cookie.
 _Avoid_: Login, token
 
+**Passkey**:
+A key in a device of a person, which signs them in at one domain.
+_Avoid_: Credential, security key, token
+
 **Provider**:
 The server that signs a person in and issues tokens, with OAuth or OpenID Connect.
 _Avoid_: Identity provider, authorization server
