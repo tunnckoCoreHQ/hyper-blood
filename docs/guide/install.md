@@ -113,6 +113,7 @@ What needs more rights is in a package of its own, so an app approves only what 
 | Package | What it has | What it needs |
 | --- | --- | --- |
 | `hyper_awslc` | [Cryptography and TLS from AWS-LC](cryptography.md) | C code of AWS, and a download |
+| `hyper_noble` | The same, and [post-quantum tokens](cryptography.md#post-quantum-tokens) | The same, and noble-blood |
 | `hyper_peers` | [The address of the caller](api.md#the-address-of-the-caller) from the socket | The C library |
 | `hyper_sqlite` | [The store in a SQLite file](store.md#sqlite) | Blood's `bsqlite` |
 | `hyper_redis` | [The store in Redis](store.md#redis) | Blood's `redis` |

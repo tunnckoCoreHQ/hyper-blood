@@ -9,7 +9,7 @@ The folder `site` builds the landing page and the docs from `docs`. The other pa
 | Part | What it is |
 | --- | --- |
 | `pkg/hyper` | The library. The core at the top level, and one folder for each plugin and output. |
-| `pkg/hyper_awslc`, `pkg/hyper_peers`, `pkg/hyper_sqlite`, `pkg/hyper_redis`, `pkg/hyper_cron`, `pkg/hyper_otel` | What needs more rights than the library, each in a package of its own. |
+| `pkg/hyper_awslc`, `pkg/hyper_noble`, `pkg/hyper_peers`, `pkg/hyper_sqlite`, `pkg/hyper_redis`, `pkg/hyper_cron`, `pkg/hyper_otel` | What needs more rights than the library, each in a package of its own. |
 | `examples` | Small apps that run, with their tests. |
 | `bench` | The benchmark against Hyper. Its numbers are in [[docs/guide/benchmarks.md]]. |
 | `docs` | The documents for users and their agents. |
@@ -21,7 +21,7 @@ Blood checks a whole package, so an app approves the rights of code that it neve
 
 - The configuration and the command line need `.Env` and `.Stdio`. They stay, because most apps have both. The entry of the command line names each service and not `std.sys.Host`, which would add `.Tty`.
 - A fetched package may use only its own name as namespace, so the names are `hyper_sqlite` and not `hyper.sqlite`.
-- Each of these packages but `hyper_awslc` passes the rights of `hyper` on to it. Blood wants them in both manifests and in the `Dep` of the app, so that list is long also for `hyper_peers`.
+- Each of these packages but `hyper_awslc` and `hyper_noble` passes the rights of `hyper` on to it. Blood wants them in both manifests and in the `Dep` of the app, so that list is long also for `hyper_peers`.
 - The tests of the store layers are in `pkg/hyper`, because all layers pass the same ones. A `test_deps` may point back, and Blood does not fetch it for an app.
 
 ## The core

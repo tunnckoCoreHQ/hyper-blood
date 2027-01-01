@@ -1,0 +1,123 @@
+/// `ES256K` and the post-quantum `ML-DSA-44`, `ML-DSA-65` and `ML-DSA-87` for `hyper.jose`, from noble-blood.
+///
+///     provide { std.sys.Host, hyper_noble.Live, BooksInMemory, Books.App } { hyper.serve(8080)? }
+namespace hyper_noble
+
+/// All of `hyper_awslc.Live`, and the algorithms of [[Signatures]]. An app provides it in place of `hyper_awslc.Live`.
+///
+/// The code of Blood between a program and AWS-LC is **unaudited**, and so is the one that signs with these algorithms.
+pub layer Live = { hyper_awslc.Live, noble_blood.awslc.AwsLc, Signatures }
+
+/// Goes around `crypto.Crypto`, and runs the algorithms that it has no operation for. `hyper.jose` sends them through the operations
+/// for RSA, under the name of the algorithm, a colon, and the bytes of the key. All else goes to the layer inside, as it is.
+///
+/// AWS-LC checks the signatures and makes the public keys. noble-blood signs in Blood, and checks each signature before it leaves.
+// @lat: [[0007-more-algorithms-go-around-the-service]]
+pub layer Signatures: crypto.Crypto needs { crypto.Crypto, noble_blood.core.Crypto, std.sys.Random } {
+    fn rsa_verify(modulus: [u8], exponent: [u8], padding: crypto.rsa.Padding, digest: crypto.rsa.Digest, message: [u8], signature: [u8]) -> bool fails { crypto.Error } {
+        if !exponent.is_empty() { return crypto.Crypto.rsa_verify(modulus, exponent, padding, digest, message, signature)? }
+        let (name, start) = named(modulus)?
+        let key = modulus[start..modulus.len()]
+        match name {
+            .Secp256k1Ecdsa => secp256k1_verify(key, message, signature),
+            .MlDsa44 => noble_blood.core.verify<noble_blood.pq.MlDsa44>(key, message, signature),
+            .MlDsa65 => noble_blood.core.verify<noble_blood.pq.MlDsa65>(key, message, signature),
+            .MlDsa87 => noble_blood.core.verify<noble_blood.pq.MlDsa87>(key, message, signature),
+            _ => fail crypto.Error.Unsupported,
+        }
+    }
+    fn rsa_sign(pkcs8_der: [u8], padding: crypto.rsa.Padding, digest: crypto.rsa.Digest, message: [u8]) -> Vec<u8> fails { crypto.Error } {
+        if is_der(pkcs8_der) { return crypto.Crypto.rsa_sign(pkcs8_der, padding, digest, message)? }
+        let (name, start) = named(pkcs8_der)?
+        let key = pkcs8_der[start..pkcs8_der.len()]
+        match name {
+            .Secp256k1Ecdsa => sign<noble_blood.curves.Secp256k1Ecdsa>(key, message)?,
+            .MlDsa44 => sign<noble_blood.pq.MlDsa44>(key, message)?,
+            .MlDsa65 => sign<noble_blood.pq.MlDsa65>(key, message)?,
+            .MlDsa87 => sign<noble_blood.pq.MlDsa87>(key, message)?,
+            _ => fail crypto.Error.Unsupported,
+        }
+    }
+    fn rsa_public_key(pkcs8_der: [u8]) -> (Vec<u8>, Vec<u8>) fails { crypto.Error } {
+        if is_der(pkcs8_der) { return crypto.Crypto.rsa_public_key(pkcs8_der)? }
+        let (name, start) = named(pkcs8_der)?
+        let key = pkcs8_der[start..pkcs8_der.len()]
+        let public = match name {
+            .Secp256k1Ecdsa => {
+                let short = public_key<noble_blood.curves.Secp256k1Ecdsa>(key)?
+                let point = noble_blood.curves.secp256k1_uncompressed_public_key(short.view_of()) ?? fail crypto.Error.Backend
+                std.slice.to_vec(point[1..65])
+            },
+            .MlDsa44 => public_key<noble_blood.pq.MlDsa44>(key)?,
+            .MlDsa65 => public_key<noble_blood.pq.MlDsa65>(key)?,
+            .MlDsa87 => public_key<noble_blood.pq.MlDsa87>(key)?,
+            _ => fail crypto.Error.Unsupported,
+        }
+        (public, [])
+    }
+    ..
+}
+
+/// A PKCS#8 starts with the tag of a SEQUENCE, and no name does.
+priv fn is_der(key: [u8]) -> bool { key.is_empty() || key[0] == 0x30 }
+
+/// The algorithm that `hyper.jose` names in front of the key, and where the key starts.
+priv fn named(key: [u8]) -> (noble_blood.core.Algorithm, u64) fails { crypto.Error } {
+    for (name, algorithm) in [("ES256K:", noble_blood.core.Algorithm.Secp256k1Ecdsa), ("ML-DSA-44:", .MlDsa44), ("ML-DSA-65:", .MlDsa65), ("ML-DSA-87:", .MlDsa87)] {
+        if key.starts_with(name) { return (algorithm, name.len()) }
+    }
+    fail crypto.Error.InvalidKey
+}
+
+priv fn secret_key<S: noble_blood.core.Keyed>(bytes: [u8]) -> noble_blood.core.SecretKey<S> fails { crypto.Error } {
+    let own = bytes.to_vec()
+    noble_blood.core.SecretKey.from_mut<S>(mut own.view_of_mut()) catch { _ => fail crypto.Error.InvalidParams }
+}
+
+priv fn public_key<S: noble_blood.core.Signer + noble_blood.core.Keyed>(bytes: [u8]) -> Vec<u8> needs { noble_blood.core.Crypto } fails { crypto.Error } {
+    let key = secret_key<S>(bytes)?
+    defer key.wipe()
+    noble_blood.core.public_key(key)
+}
+
+/// With random bytes, as FIPS 204 and RFC 6979 §3.6 prefer it, so the same message has another signature each time.
+priv fn sign<S: noble_blood.core.Signer + noble_blood.core.Keyed>(bytes: [u8], message: [u8]) -> Vec<u8> needs { noble_blood.core.Crypto, std.sys.Random } fails { crypto.Error } {
+    let key = secret_key<S>(bytes)?
+    defer key.wipe()
+    let random = std.sys.Random.bytes(noble_blood.core.Signer.randomness_len<S>()) catch { _ => fail crypto.Error.Backend }
+    noble_blood.core.sign_with_randomness(key, message, random.view_of()) catch { _ => fail crypto.Error.Backend }
+}
+
+/// The half of the number of points of secp256k1, rounded down.
+priv const HALF_ORDER: [u8; 32] = [
+    0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0x5d, 0x57, 0x6e, 0x73, 0x57, 0xa4, 0x50, 0x1d, 0xdf, 0xe9, 0x2f, 0x46, 0x68, 0x1b, 0x20, 0xa0,
+]
+priv const ORDER: [u8; 32] = [
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe,
+    0xba, 0xae, 0xdc, 0xe6, 0xaf, 0x48, 0xa0, 0x3b, 0xbf, 0xd2, 0x5e, 0x8c, 0xd0, 0x36, 0x41, 0x41,
+]
+
+/// noble-blood refuses a high `s`, as Bitcoin does, and RFC 8812 allows it. Other libraries make one for half of their tokens, so it
+/// becomes the low one, which fits the same message.
+priv fn secp256k1_verify(public: [u8], message: [u8], signature: [u8]) -> bool needs { noble_blood.core.Crypto } {
+    let .Some(key) = noble_blood.curves.secp256k1_compressed_public_key(public) else { return false }
+    if signature.len() != 64 { return false }
+    let low = signature.to_vec()
+    if is_above(signature[32..64], HALF_ORDER) && is_above(ORDER, signature[32..64]) {
+        let borrow: i32 = 0
+        for i in 0u64..32 {
+            let d = ORDER[31 - i].to_i32() - signature[63 - i].to_i32() - borrow
+            borrow = if d < 0 { 1 } else { 0 }
+            low[63 - i] = (d + 256 * borrow).to_u8()
+        }
+    }
+    noble_blood.core.verify<noble_blood.curves.Secp256k1Ecdsa>(key, message, low.view_of())
+}
+
+priv fn is_above(a: [u8], b: [u8]) -> bool {
+    for i in 0..a.len() {
+        if a[i] != b[i] { return a[i] > b[i] }
+    }
+    false
+}

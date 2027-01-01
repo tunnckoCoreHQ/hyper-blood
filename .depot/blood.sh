@@ -1,20 +1,48 @@
 #!/usr/bin/env bash
-# The parts of blood.yml that write to GitHub. None of them runs something from the new Blood.
+# The parts of blood.yml. None of them runs something from the new Blood.
 #
+#   find                                             writes the outputs `version` and `noble`, which are empty when the
+#                                                    repo has both. Waits for noble-blood when the Blood is new
 #   pack                                             the only part for the job `verify`: writes the outputs
 #                                                    `lock`, `rsa` and `rewrite`, which `open` takes
-#   open      VERSION, LOCK, RSA, REWRITE            makes the move and lands it
+#   open      VERSION, NOBLE, LOCK, RSA, REWRITE     makes the move and lands it
 #   approve   PR, COMMIT, APPROVER_TOKEN             approves it
-#   report    VERSION, VERIFY, LAND, FAILURE
+#   report    VERSION, NOBLE, VERIFY, LAND, FAILURE
 #                                                    opens, updates, or closes the issue about a move that failed
 set -euo pipefail
 
 # What every move changes. `blood rewrite` can change more, and `take_rewrite` judges that.
-files=(README.md docs/guide/install.md package.lock pkg/hyper/unaudited/taken.blood workspace.blood)
+files=(README.md docs/guide/install.md package.lock pkg/hyper/unaudited/taken.blood pkg/hyper_noble/package.blood workspace.blood)
 body=$RUNNER_TEMP/body.md
 rewritten=$RUNNER_TEMP/rewritten.txt
 # The diff of a rewrite, in bytes, without the lines around a change.
 limit=65536
+
+find_move() {
+  local version noble blood pinned
+  version=$(bash tools/move-blood.sh next)
+  blood=$(sed -n 's/^ *toolchain: "\(.*\)".*/\1/p' workspace.blood)
+  pinned=$(sed -n 's/.*noble-blood\.git", [a-z]*: "\([^"]*\)".*/\1/p' pkg/hyper_noble/package.blood | head -n 1)
+  noble=$(bash tools/move-blood.sh noble "${version:-$blood}")
+
+  # noble-blood looks for a new Blood at the same minute, and needs about 10 minutes for its move.
+  if [ -n "$version" ]; then
+    for _ in {1..50}; do
+      if [ -n "$noble" ]; then break; fi
+      sleep 30
+      noble=$(bash tools/move-blood.sh noble "$version")
+    done
+    if [ -z "$noble" ]; then echo "::warning::noble-blood has not moved to Blood $version, so the move goes on with the one that is pinned."; fi
+  # Without a new Blood, only a release of noble-blood with other code is a reason to move. After a move to a commit, its
+  # release has the same code.
+  elif [[ $noble == tag* ]] && [ "$(gh api "repos/tunnckoCoreHQ/noble-blood/compare/$pinned...${noble#* }" --jq '[.files[].filename
+    | select(startswith("pkg/") and (endswith("/package.blood") or endswith("_tests.blood") | not))] | length')" != 0 ]; then
+    version=$blood
+  else
+    noble=
+  fi
+  printf 'version=%s\nnoble=%s\n' "$version" "$noble" | tee -a "$GITHUB_OUTPUT"
+}
 
 pack() {
   # A new file has to be in the diff too, so that `take_rewrite` sees and refuses it.
@@ -54,9 +82,17 @@ take_rewrite() {
 }
 
 open() {
-  local changed
+  local changed title old intro
+  old=$(sed -n 's/^ *toolchain: "\(.*\)".*/\1/p' workspace.blood)
+  title="chore: move to Blood $VERSION"
+  intro="[Blood $VERSION](https://github.com/anomalyco/blood/releases/tag/v$VERSION) is out, and the repo works with it"
+  if [ "$old" = "$VERSION" ]; then
+    title="chore: move to noble-blood ${NOBLE#* v}"
+    intro="[noble-blood ${NOBLE#* v}](https://github.com/tunnckoCoreHQ/noble-blood/releases/tag/${NOBLE#* }) is out, and the repo works with it"
+  fi
+
   take_rewrite
-  bash tools/move-blood.sh pin "$VERSION"
+  bash tools/move-blood.sh pin "$VERSION" "$NOBLE"
   base64 -d <<< "$LOCK" | gunzip > package.lock
   base64 -d <<< "$RSA" | gunzip > pkg/hyper/unaudited/taken.blood
 
@@ -65,13 +101,13 @@ open() {
   if [ -s "$rewritten" ]; then changed="\`blood rewrite\` changed $(sed 's/.*/`&`/' "$rewritten" | paste -sd, | sed 's/,/, /g')."; fi
 
   cat > "$body" << BODY
-[Blood $VERSION](https://github.com/anomalyco/blood/releases/tag/v$VERSION) is out, and the repo works with it. The workflow \`blood\` made this move, after every check of \`ci\` passed on it.
+$intro. The workflow \`blood\` made this move, after every check of \`ci\` passed on it.
 
-It changes the pin, the lock of the packages, the RSA code that is copied from Blood, and the version in the docs. $changed It releases nothing.
+It changes the pins of Blood and of noble-blood, the lock of the packages, the RSA code that is copied from Blood, and the version in the docs. noble-blood: ${NOBLE:-no change}. $changed It releases nothing.
 
 Do not push to this branch, because the next run writes it again.
 BODY
-  bash .depot/land.sh open blood/update "chore: move to Blood $VERSION" "$body" "${files[@]}"
+  bash .depot/land.sh open blood/update "$title" "$body" "${files[@]}"
 }
 
 report() {
@@ -88,6 +124,7 @@ report() {
   cat > "$body" << BODY
 The workflow \`blood\` tried to move this repo to [Blood $VERSION](https://github.com/anomalyco/blood/releases/tag/v$VERSION), and it failed.
 
+- **noble-blood:** ${NOBLE:-the one that is pinned, because none names this Blood yet. A package for an older Blood can fail to build. Then look at the move in [noble-blood](https://github.com/tunnckoCoreHQ/noble-blood/issues) first}
 - **Failed step:** \`${step:-the setup}\`
 - **Run:** $DEPOT_JOB_URL
 
@@ -112,6 +149,7 @@ approve() {
 }
 
 case "$1" in
+  find) find_move ;;
   pack) pack ;;
   open) open ;;
   approve) approve ;;

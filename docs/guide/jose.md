@@ -58,7 +58,7 @@ A key comes from one of these:
 | `Key.from_jwk(json, alg)` | A JWK |
 | `Key.from_pem(alg, text)` | A `BEGIN PUBLIC KEY` block |
 | `Key.secret(alg, bytes)` | A shared secret for `HS256`, `HS384` or `HS512` |
-| `Key.rsa`, `Key.ec`, `Key.ed25519` | The numbers of a public key |
+| `Key.rsa`, `Key.ec`, `Key.ed25519`, `Key.ml_dsa` | The numbers of a public key |
 
 A key has one algorithm. A token that names another one gets `WrongAlg`. An RSA JWK without an `alg` needs the argument `alg`.
 
@@ -100,9 +100,16 @@ These sign and verify, and all of them run on [the cryptography that `main` prov
 - `ES256`, `ES384`
 - `EdDSA` with Ed25519
 
-With AWS-LC, `PS*` and `ES*` take a random number, so the same JSON gives another token each time.
+These need [`hyper_noble.Live`](cryptography.md#post-quantum-tokens) in `main`. Without it, a key with one of them is refused, and the reason names the algorithm:
 
-Every other name, such as `none`, `ES512` or `ES256K`, is refused with `UnsupportedAlg`.
+- `ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`, which are made to hold against a quantum computer. In Blood they are `.ML_DSA_44`, `.ML_DSA_65` and `.ML_DSA_87`
+- `ES256K` with the curve secp256k1
+
+Only a key chooses one of them, and who reads the token has to know the algorithm. Their keys come from `generate_jwk`, a JWK, a key set or PEM, like the others. A JWK for `ML-DSA` has the type `AKP`, the public key in `pub`, and the seed of 32 bytes in `priv`.
+
+With AWS-LC, `PS*` and `ES*` take a random number, and so does `ML-DSA`, so the same JSON gives another token each time.
+
+Every other name, such as `none` or `ES512`, is refused with `UnsupportedAlg`.
 
 ## Limits
 
@@ -114,5 +121,6 @@ Every other name, such as `none`, `ES512` or `ES256K`, is refused with `Unsuppor
   ```
 
 - A private key loads from a JWK and not from PEM.
-- A token has at most 16 KiB.
+- A token has at most 16 KiB. One with `ML-DSA` has 3 to 7 KB, so check what your proxy takes in a header.
+- A [DPoP proof](oauth-api.md) has `ES256`, `EdDSA`, `ES384` or `PS256`, also with `hyper_noble.Live`.
 - Encrypted tokens (JWE) and the JSON form of JWS are not supported.

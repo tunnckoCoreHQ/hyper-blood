@@ -5,6 +5,7 @@ Package {
     deps: [
         Dep { name: "hyper", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "hyper_awslc", caps: [.Fs, .Random], allow_ffi: true }
+        Dep { name: "hyper_noble", caps: [.Fs, .Random], allow_ffi: true }
         Dep { name: "crypto", source: .Blood }
     ]
     ffi: Ffi {

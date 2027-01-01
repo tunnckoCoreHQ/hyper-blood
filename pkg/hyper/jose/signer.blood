@@ -5,7 +5,7 @@ namespace hyper.jose
 /// A key that signs with one algorithm. Keep it for as long as the program signs, because an RSA key is slow to load.
 pub linear struct Signer {
     priv public: Key,
-    /// The shared secret of `HS*`, the seed of `EdDSA`, the scalar of `ES*`, or the PKCS#8 of an RSA key.
+    /// The shared secret of `HS*`, the seed of `EdDSA`, the seed of `ML-DSA-*`, the scalar of `ES*`, or the PKCS#8 of an RSA key.
     priv secret: std.crypto.Secret<Vec<u8>>,
 }
 
@@ -38,7 +38,7 @@ pub fn Signer.from_jwk(json: str, alg: Option<Alg> = .None) -> Signer needs { cr
     defer wipe_members(mut p.ms)
     let chosen = jwk_alg(p, alg)?
     let public = jwk_public(p, chosen)?
-    let secret = match p.kty { .Oct => jwk_bytes(p, "k")?, .Rsa => rsa_pkcs8(p, public)?, _ => jwk_bytes(p, "d")? }
+    let secret = match p.kty { .Oct => jwk_bytes(p, "k")?, .Rsa => rsa_pkcs8(p, public)?, .Akp => jwk_bytes(p, "priv")?, _ => jwk_bytes(p, "d")? }
     let s = Signer { public, secret: std.crypto.Secret.from_mut(mut secret) }
     let bad = s.misfit()
     if bad is .Some(why) {
@@ -150,10 +150,11 @@ priv fn Signer.make(s: Signer, data: [u8]) -> Vec<u8> needs { crypto.Crypto } fa
         .P256 => crypto.Crypto.p256_sign(secret, data)?.to_vec(),
         .P384 => crypto.Crypto.p384_sign(secret, data)?.to_vec(),
         .Ed25519 => crypto.Crypto.ed25519_sign(secret, data)?.to_vec(),
+        .Secp256k1 | .Akp => extra_sign(alg, secret, data)?,
     }
 }
 
-/// A new private JWK for `EdDSA`, `ES256` or `ES384`, with its thumbprint as `kid`. It is a secret:
+/// A new private JWK for `EdDSA`, `ES256`, `ES384`, `ES256K` or `ML-DSA-*`, with its thumbprint as `kid`. It is a secret:
 /// save it where secrets are, and load it with [[Signer.from_jwk]].
 pub fn generate_jwk(alg: Alg) -> str needs { crypto.Crypto, std.sys.Random } fails { Error, std.os.Errno } {
     match alg.kty() {
@@ -162,8 +163,19 @@ pub fn generate_jwk(alg: Alg) -> str needs { crypto.Crypto, std.sys.Random } fai
             let public = Key.ed25519(crypto.Crypto.ed25519_public_key(seed.view_of()) catch { _ => fail bad_key("the key could not be made") })?
             private_jwk(public, mut seed)
         },
-        .P256 | .P384 => {
-            let half: u64 = if alg is .ES256 { 32 } else { 48 }
+        .Akp => {
+            let seed = random_bytes(32)?
+            let made = try extra_public(alg, seed.view_of())
+            match made {
+                .Ok(public) => private_jwk(Key.ml_dsa(alg, public.view_of())?, mut seed),
+                .Err(why) => {
+                    std.crypto.Wipe.wipe_in_place(mut seed)
+                    fail if why is .Unsupported { no_layer(alg) } else { bad_key("the key could not be made") }
+                },
+            }
+        },
+        .P256 | .P384 | .Secp256k1 => {
+            let half: u64 = if alg is .ES384 { 48 } else { 32 }
             // A scalar out of range is one in 2^32 or fewer.
             loop {
                 let d = random_bytes(half)?
@@ -177,12 +189,12 @@ pub fn generate_jwk(alg: Alg) -> str needs { crypto.Crypto, std.sys.Random } fai
                 }
             }
         },
-        _ => fail bad_key("only EdDSA, ES256 and ES384 keys are generated here"),
+        .Oct | .Rsa => fail bad_key("no ${alg.name()} keys are generated here"),
     }
 }
 
 priv fn ec_public(alg: Alg, d: [u8]) -> Vec<u8> needs { crypto.Crypto } fails { crypto.Error } {
-    if alg is .ES256 { crypto.Crypto.p256_public_key(d)?.to_vec() } else { crypto.Crypto.p384_public_key(d)?.to_vec() }
+    match alg { .ES256 => crypto.Crypto.p256_public_key(d)?.to_vec(), .ES384 => crypto.Crypto.p384_public_key(d)?.to_vec(), _ => extra_public(alg, d)? }
 }
 priv fn random_bytes(n: u64) -> Vec<u8> needs { std.sys.Random } fails { std.os.Errno } { std.sys.Random.bytes(n)? }
 
@@ -190,11 +202,13 @@ priv fn private_jwk(public: Key, mut d: Vec<u8>) -> str {
     let core = key_core(public)
     let secret = b64(d.view_of())
     // Room for all of it, because a string that grows leaves its old copy behind.
-    let out = str.with_capacity(1024)
+    let out = str.with_capacity(core.len() + 512)
     out.push(core[0..core.len() - 1])
-    out.push(",\"d\":\"")
+    out.push(if public.alg().kty() is .Akp { ",\"priv\":\"" } else { ",\"d\":\"" })
     out.push(secret)
-    out.push("\",\"use\":\"sig\",\"alg\":\"${public.alg().name()}\",\"kid\":\"${public.thumbprint()}\"}")
+    out.push("\",\"use\":\"sig\"")
+    if !(public.alg().kty() is .Akp) { out.push(",\"alg\":\"${public.alg().name()}\"") }
+    out.push(",\"kid\":\"${public.thumbprint()}\"}")
     std.crypto.Wipe.wipe_in_place(mut d)
     std.text.zeroize(mut secret)
     out

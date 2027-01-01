@@ -10,7 +10,7 @@ pub const MAX_JWKS_KEYS: u64 = 100
 pub struct Key {
     priv alg: Alg,
     priv kid: str,
-    /// The secret, `n`, the uncompressed point, or the Ed25519 key.
+    /// The secret, `n`, the uncompressed point, the Ed25519 key, or the `pub` of ML-DSA.
     priv a: Vec<u8>,
     /// `e` of RSA.
     priv b: Vec<u8> = [],
@@ -47,19 +47,28 @@ pub fn Key.rsa(alg: Alg, n: [u8], e: [u8], kid: str = "") -> Key fails { Error }
     Key { alg, kid: kid.clone(), a: std.slice.to_vec(n), b: std.slice.to_vec(e) }
 }
 
-/// A point of P-256 for `ES256`, or of P-384 for `ES384`. A point that isn't on the curve is refused.
+/// A point of P-256 for `ES256`, of P-384 for `ES384`, or of secp256k1 for `ES256K`. A point that isn't on the curve is refused. Only the
+/// layer knows secp256k1, so there the refusal is that no signature fits the key.
 pub fn Key.ec(alg: Alg, x: [u8], y: [u8], kid: str = "") -> Key fails { Error } {
-    let curve: tls.Curve = match alg {
-        .ES256 => .P256,
-        .ES384 => .P384,
+    let (curve, half): (Option<tls.Curve>, u64) = match alg {
+        .ES256 => (.Some(.P256), 32),
+        .ES384 => (.Some(.P384), 48),
+        .ES256K => (.None, 32),
         _ => fail bad_key("${alg.name()} takes no EC key"),
     }
-    if x.len() != curve.len() || y.len() != curve.len() { fail bad_key("a coordinate has the wrong length") }
+    if x.len() != half || y.len() != half { fail bad_key("a coordinate has the wrong length") }
     let point: Vec<u8> = [0x04]
     push_all(mut point, x)
     push_all(mut point, y)
-    if !tls.ec_point_valid(curve, point.view_of()) { fail bad_key("the point is not on the curve") }
+    if curve is .Some(c) && !tls.ec_point_valid(c, point.view_of()) { fail bad_key("the point is not on the curve") }
     Key { alg, kid: kid.clone(), a: point }
+}
+
+/// The public key of `ML-DSA-44`, `ML-DSA-65` or `ML-DSA-87`, as FIPS 204 writes it.
+pub fn Key.ml_dsa(alg: Alg, public: [u8], kid: str = "") -> Key fails { Error } {
+    let length: u64 = match alg { .ML_DSA_44 => 1312, .ML_DSA_65 => 1952, .ML_DSA_87 => 2592, _ => fail bad_key("${alg.name()} takes no ML-DSA key") }
+    if public.len() != length { fail bad_key("the public key has ${public.len()} bytes and ${alg.name()} needs $length") }
+    Key { alg, kid: kid.clone(), a: std.slice.to_vec(public) }
 }
 
 pub fn Key.ed25519(x: [u8], kid: str = "") -> Key fails { Error } {
@@ -122,6 +131,7 @@ fn Key.check(k: Key, data: [u8], sig: [u8]) -> bool needs { crypto.Crypto } fail
             let _ = std.slice.copy_bytes(mut s, sig)
             crypto.Crypto.ed25519_verify(tls.array32(key), data, s)
         },
+        .Secp256k1 | .Akp => extra_verify(k.alg, key, data, sig)?,
     }
 }
 
@@ -143,8 +153,9 @@ priv fn read_jwk(json: [u8], purpose: str) -> Parsed fails { Error } {
     let kty: Kty = match text_or_empty(ms, "kty")? {
         "oct" => .Oct,
         "RSA" => .Rsa,
-        "EC" => if crv == "P-256" { .P256 } else if crv == "P-384" { .P384 } else { fail bad_key("the curve is not supported") },
+        "EC" => match crv { "P-256" => .P256, "P-384" => .P384, "secp256k1" => .Secp256k1, _ => fail bad_key("the curve is not supported") },
         "OKP" => if crv == "Ed25519" { .Ed25519 } else { fail bad_key("the curve is not supported") },
+        "AKP" => .Akp,
         _ => fail bad_key("the key type is not supported"),
     }
     let used = text_or_empty(ms, "use")?
@@ -164,7 +175,9 @@ priv fn read_jwk(json: [u8], purpose: str) -> Parsed fails { Error } {
 /// The one algorithm of a JWK: its own `alg`, else the one of its curve, else `fallback`. When two
 /// of them disagree, the key is refused.
 priv fn jwk_alg(p: Parsed, fallback: Option<Alg>) -> Alg fails { Error } {
-    let implied: Option<Alg> = match p.kty { .P256 => .Some(.ES256), .P384 => .Some(.ES384), .Ed25519 => .Some(.EdDSA), _ => .None }
+    let implied: Option<Alg> = match p.kty { .P256 => .Some(.ES256), .P384 => .Some(.ES384), .Ed25519 => .Some(.EdDSA), .Secp256k1 => .Some(.ES256K), _ => .None }
+    // RFC 9964 §3: an AKP key without an `alg` is no key.
+    if p.kty is .Akp && p.alg is .None { fail bad_key("the key names no alg, and its type needs one") }
     let chosen: Option<Alg> = if p.alg is .Some(_) { p.alg } else if implied is .Some(_) { implied } else { fallback }
     let .Some(alg) = chosen else { fail bad_key("the key names no alg, so say which one it is for") }
     if alg.kty() != p.kty { fail bad_key("the alg does not fit the key type") }
@@ -189,8 +202,9 @@ priv fn jwk_public(p: Parsed, alg: Alg) -> Key fails { Error } {
             made?
         },
         .Rsa => Key.rsa(alg, jwk_bytes(p, "n")?.view_of(), jwk_bytes(p, "e")?.view_of(), p.kid)?,
-        .P256 | .P384 => Key.ec(alg, jwk_bytes(p, "x")?.view_of(), jwk_bytes(p, "y")?.view_of(), p.kid)?,
+        .P256 | .P384 | .Secp256k1 => Key.ec(alg, jwk_bytes(p, "x")?.view_of(), jwk_bytes(p, "y")?.view_of(), p.kid)?,
         .Ed25519 => Key.ed25519(jwk_bytes(p, "x")?.view_of(), p.kid)?,
+        .Akp => Key.ml_dsa(alg, jwk_bytes(p, "pub")?.view_of(), p.kid)?,
     }
 }
 
@@ -222,6 +236,9 @@ pub fn Key.from_pem(alg: Alg, pem: str, kid: str = "") -> Key fails { Error } {
 priv const OID_RSA: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01]
 priv const OID_EC: [u8; 7] = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01]
 priv const OID_ED25519: [u8; 3] = [0x2b, 0x65, 0x70]
+priv const OID_SECP256K1: [u8; 5] = [0x2b, 0x81, 0x04, 0x00, 0x0a]
+/// The one of `ML-DSA-44`. The last byte is one and two more for the others (RFC 9881 §2).
+priv const OID_ML_DSA: [u8; 9] = [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x11]
 
 priv fn spki_key(alg: Alg, der: [u8], kid: str) -> Key fails { Error, tls.BadDer } {
     let top = tls.DerReader.new(der)
@@ -231,14 +248,17 @@ priv fn spki_key(alg: Alg, der: [u8], kid: str) -> Key fails { Error, tls.BadDer
     let algorithm = fields.enter(fields.expect(der, 0x30)?)?
     let oid_item = algorithm.expect(der, 0x06)?
     let oid = span_of(der, tls.der_oid(der, oid_item)?)
+    // The other curves show by their points. Only the layer can check a point of this one.
+    let curve = if alg is .ES256K { span_of(der, tls.der_oid(der, algorithm.expect(der, 0x06)?)?) } else { OID_SECP256K1[..] }
     let bits = tls.der_bits(der, fields.expect(der, 0x03)?)?
     fields.finish()?
     if bits.unused != 0 { fail bad_key("the PEM text holds no public key") }
     let key = span_of(der, bits.bytes)
     let fits: bool = match alg.kty() {
         .Rsa => oid.eq(OID_RSA),
-        .P256 | .P384 => oid.eq(OID_EC),
+        .P256 | .P384 | .Secp256k1 => oid.eq(OID_EC) && curve.eq(OID_SECP256K1),
         .Ed25519 => oid.eq(OID_ED25519),
+        .Akp => oid.len() == 9 && oid[0..8].eq(OID_ML_DSA[0..8]) && oid[8] == OID_ML_DSA[8] + (match alg { .ML_DSA_65 => 1u8, .ML_DSA_87 => 2u8, _ => 0u8 }),
         .Oct => false,
     }
     if !fits { fail bad_key("the key type does not fit ${alg.name()}") }
@@ -251,8 +271,9 @@ priv fn spki_key(alg: Alg, der: [u8], kid: str) -> Key fails { Error, tls.BadDer
             Key.rsa(alg, n, e, kid)?
         },
         .Ed25519 => Key.ed25519(key, kid)?,
+        .Akp => Key.ml_dsa(alg, key, kid)?,
         _ => {
-            let half = (if alg is .ES256 { 32 } else { 48 })
+            let half = (if alg is .ES384 { 48 } else { 32 })
             if key.len() != 2 * half + 1 || key[0] != 0x04 { fail bad_key("the point does not fit ${alg.name()}") }
             Key.ec(alg, key[1..half + 1], key[half + 1..2 * half + 1], kid)?
         },
@@ -270,10 +291,11 @@ priv fn key_core(k: Key) -> str {
         .Oct => "{\"k\":\"${b64(k.a.view_of())}\",\"kty\":\"oct\"}",
         .Rsa => "{\"e\":\"${b64(k.b.view_of())}\",\"kty\":\"RSA\",\"n\":\"${b64(k.a.view_of())}\"}",
         .Ed25519 => "{\"crv\":\"Ed25519\",\"kty\":\"OKP\",\"x\":\"${b64(k.a.view_of())}\"}",
-        .P256 | .P384 => {
+        .Akp => "{\"alg\":\"${k.alg.name()}\",\"kty\":\"AKP\",\"pub\":\"${b64(k.a.view_of())}\"}",
+        .P256 | .P384 | .Secp256k1 => {
             let half = (k.a.len() - 1) / 2
             let point = k.a.view_of()
-            let crv = if k.alg is .ES256 { "P-256" } else { "P-384" }
+            let crv = match k.alg { .ES256 => "P-256", .ES384 => "P-384", _ => "secp256k1" }
             "{\"crv\":\"$crv\",\"kty\":\"EC\",\"x\":\"${b64(point[1..half + 1])}\",\"y\":\"${b64(point[half + 1..2 * half + 1])}\"}"
         },
     }
@@ -291,7 +313,9 @@ pub fn Key.to_jwk(k: Key) -> str fails { Error } {
     if k.alg.is_symmetric() { fail bad_key("a shared secret has no public JWK") }
     let core = key_core(k)
     let out = "${core[0..core.len() - 1]}"
-    out.push(",\"use\":\"sig\",\"alg\":\"${k.alg.name()}\"")
+    out.push(",\"use\":\"sig\"")
+    // The thumbprint of an AKP key covers its `alg`, so `core` has it.
+    if !(k.alg.kty() is .Akp) { out.push(",\"alg\":\"${k.alg.name()}\"") }
     if !k.kid.is_empty() { out.push(",\"kid\":${std.json.encode(k.kid)}") }
     out.push("}")
     out

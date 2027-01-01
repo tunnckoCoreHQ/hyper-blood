@@ -40,7 +40,7 @@ The README and the install page name the version as text, and the check of the d
 
 ### The move to a new release
 
-The script [[tools/move-blood.sh]] makes a move, for a person and for CI. It writes the pin, then the lock of the packages, because the packages of Blood come from the tag of its release.
+The script [[tools/move-blood.sh]] makes a move, for a person and for CI. It writes the pin of Blood and [[development#The version of Blood#noble-blood moves too|the one of noble-blood]], then the lock of the packages, because the packages of Blood come from the tag of its release.
 
 Then `take.ts` of [[jose#The RSA of Blood's own layer]] copies the RSA code again. It asks `blood pkg info` where the package is, because a release can move the cache.
 
@@ -62,7 +62,7 @@ It removes the sentence of the install page about an older version, because nobo
 
 [[.depot/workflows/blood.yml]] looks for a new release every 12 hours, at 02:00 and 14:00 in Sofia, and one hour later in summer. A move that passes every check of `ci` merges by itself, and makes no release of hyper-blood.
 
-The checks run code of the new release, so their job can only read. Another job opens the pull request from the branch `blood/update`. It makes the pin itself, and takes only `package.lock`, the copied RSA code, and [[development#The version of Blood#What the workflow accepts from a rewrite|the rewrite]] from the checks. The next run writes that branch again, so nobody pushes to it.
+The checks run code of the new release, so their job can only read. Another job opens the pull request from the branch `blood/update`. It makes the pins itself, and takes only `package.lock`, the copied RSA code, and [[development#The version of Blood#What the workflow accepts from a rewrite|the rewrite]] from the checks. The next run writes that branch again, so nobody pushes to it.
 
 That job then approves the pull request as `olstenlarck` with [[development#Merging#The approval of the release PR|the secret of the release PR]]. It does so only for the commit that it made, and only when no other file changed. Without the secret, the pull request waits with auto-merge on, and the run warns.
 
@@ -70,12 +70,23 @@ The job then waits for the merge, because nobody else looks at a pull request th
 
 A move that fails opens one issue with the failed step and its first errors. Every run updates it, and a run that passes closes it. The workflow writes nothing to the tracker of Blood, because it cannot tell a bug from a wanted change.
 
+### noble-blood moves too
+
+The package `hyper_noble` uses noble-blood from Git, and a package of an older Blood can fail to build on a newer one. So each move takes the noble-blood whose `workspace.blood` names the same version.
+
+noble-blood looks for a new Blood at the same minute as this repo, merges its move after about ten minutes, and releases an hour later. The release is too late for us, because our own release starts at that hour too.
+
+- **The job `find` picks it** and hands it on, so the checks and the pull request have the same one. It takes the newest release when that names the version, and else the newest commit of `master`. `package.blood` then has a `rev` in place of a `tag`. noble-blood never rewrites its branch, so the commit stays.
+- **It waits for the merge there,** up to 25 minutes.
+- **After that it goes on with the old one.** Often that works, because a release of Blood breaks few packages. When it does not, the issue says that noble-blood was late, and the next run tries again.
+- **Without a new Blood,** a release of noble-blood with other code makes a move too. The release that follows a move to a commit has the same code, so it makes none.
+
 ### What the workflow accepts from a rewrite
 
 The new release makes the rewrite, so the job with the secrets cannot make it again without running that release. It takes the diff as data and judges it with Git, in `take_rewrite` of [[.depot/blood.sh]].
 
 - **Only Blood code that exists.** Each file is a `.blood` file under `pkg/`, `examples/` or `bench/` that was there before and keeps its mode. So a rewrite cannot touch `.depot/`, `tools/` or `flake.nix`, which run where the secrets are or on a laptop. The docs are not on the list, because a rewrite never changes them.
-- **No manifest.** A `package.blood` or `workspace.blood` is refused as a whole, not only a new entry in `caps` or `grants`. Blood does not rewrite manifests, and a rule for each field would miss the next field that gives a right.
+- **No manifest.** The job writes the pin in `pkg/hyper_noble/package.blood` itself. Every other change to a `package.blood` or `workspace.blood` is refused as a whole, not only a new entry in `caps` or `grants`. Blood does not rewrite manifests, and a rule for each field would miss the next field that gives a right.
 - **At most 64 KB of diff.** A larger one is no small rename, and nobody would notice other code in it.
 
 Anything else fails the job, and the issue names the files. So a move that needs a new right goes to a person.
