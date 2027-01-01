@@ -230,8 +230,8 @@ test "a layer without the algorithm says so, and lets nothing through" {
     }
 }
 
-test "ES512 and ES256K are refused, as keys and as tokens" {
-    for alg in ["ES512", "ES256K", "RS1"] { assert (try peek("${b64("{\"alg\":\"$alg\"}")}.e30.AA")) is .Err(.UnsupportedAlg) }
+test "ES512 is refused, as a key and as a token" {
+    for alg in ["ES512", "ES256k", "ML-DSA", "RS1"] { assert (try peek("${b64("{\"alg\":\"$alg\"}")}.e30.AA")) is .Err(.UnsupportedAlg) }
     for crv in ["P-521", "secp256k1"] { assert (try Key.from_jwk("{\"kty\":\"EC\",\"crv\":\"$crv\",\"x\":\"AA\",\"y\":\"AA\"}")) is .Err(.BadKey { .. }) }
 }
 

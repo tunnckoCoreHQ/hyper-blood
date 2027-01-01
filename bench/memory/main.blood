@@ -50,10 +50,11 @@ priv fn steps() -> u8 needs { Memory, crypto.Crypto } {
     0
 }
 
-/// The first argument names the layer: `awslc` or `unaudited`.
+/// The first argument names the layer: `awslc`, `unaudited` or `noble`.
 pub fn main() -> u8 {
     match provide { std.sys.Host } { std.sys.Env.arg(0) ?? "" } {
         "awslc" => provide { Memory, hyper_awslc.Live } { steps() },
+        "noble" => provide { Memory, hyper_noble.Live, std.sys.Random.Live } { steps() },
         "unaudited" => provide { Memory, hyper.Unaudited } { steps() },
         _ => 1,
     }

@@ -1,0 +1,21 @@
+/// `hyper_noble`: AWS-LC as in `hyper_awslc`, and more algorithms from noble-blood. A package of its own, so that an app without them does not fetch and approve it.
+Package {
+    name: "hyper_noble"
+    version: "0.9.1"
+    caps: [.Fs, .Random]
+    // For the tests, which provide the layer.
+    ffi: Ffi {}
+    test_caps: [.Clock, .Env, .Net, .Process, .Scheduler, .Stdio]
+    test_deps: [
+        Dep { name: "hyper", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    deps: [
+        Dep { name: "hyper_awslc", caps: [.Fs, .Random], allow_ffi: true }
+        Dep { name: "crypto", source: .Blood }
+        Dep { name: "noble_blood.core", source: .Git { url: "https://github.com/tunnckoCoreHQ/noble-blood.git", tag: "v0.4.2", path: "pkg/core" } }
+        Dep { name: "noble_blood.curves", source: .Git { url: "https://github.com/tunnckoCoreHQ/noble-blood.git", tag: "v0.4.2", path: "pkg/curves" } }
+        Dep { name: "noble_blood.pq", source: .Git { url: "https://github.com/tunnckoCoreHQ/noble-blood.git", tag: "v0.4.2", path: "pkg/pq" } }
+        Dep { name: "noble_blood.awslc", source: .Git { url: "https://github.com/tunnckoCoreHQ/noble-blood.git", tag: "v0.4.2", path: "pkg/awslc" }, allow_ffi: true }
+    ]
+}

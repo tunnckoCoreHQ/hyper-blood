@@ -1,9 +1,11 @@
 name: blood
 
-# Moves the repo to a new release of Blood, with nobody in between. See the page
-# lat.md/development.md.
+# Moves the repo to a new release of Blood, and to the noble-blood that is made for it, with nobody in
+# between. See the page lat.md/development.md.
 #
-#   find     the newest release. When the repo has it, only `report` still runs.
+#   find     the newest release, and the noble-blood that names it. noble-blood makes the same move at the
+#            same time, so this job waits until that is merged. When the repo has both, only `report`
+#            still runs.
 #   verify   makes the move, lets `blood rewrite` rename what the release
 #            renamed, and runs what ci.yml runs. It is the only job that runs
 #            something from the new release, so it can only read.
@@ -34,14 +36,13 @@ jobs:
     runs-on: depot-ubuntu-24.04
     outputs:
       version: ${{ steps.find.outputs.version }}
+      noble: ${{ steps.find.outputs.noble }}
     steps:
       - uses: actions/checkout@v7
       - id: find
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          version=$(bash tools/move-blood.sh next)
-          echo "version=$version" | tee -a "$GITHUB_OUTPUT"
+        run: bash .depot/blood.sh find
 
   verify:
     needs: find
@@ -61,7 +62,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.find.outputs.version }}
-        run: bash .depot/run.sh bash tools/move-blood.sh pin "$VERSION"
+          NOBLE: ${{ needs.find.outputs.noble }}
+        run: bash .depot/run.sh bash tools/move-blood.sh pin "$VERSION" "$NOBLE"
       - uses: ./.depot/actions/setup
         with:
           lock: "true"
@@ -92,6 +94,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.find.outputs.version }}
+          NOBLE: ${{ needs.find.outputs.noble }}
           LOCK: ${{ needs.verify.outputs.lock }}
           RSA: ${{ needs.verify.outputs.rsa }}
           REWRITE: ${{ needs.verify.outputs.rewrite }}
@@ -126,6 +129,7 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.find.outputs.version }}
+          NOBLE: ${{ needs.find.outputs.noble }}
           VERIFY: ${{ needs.verify.result }}
           LAND: ${{ needs.land.result }}
           FAILURE: ${{ needs.verify.outputs.failure || needs.land.outputs.failure }}

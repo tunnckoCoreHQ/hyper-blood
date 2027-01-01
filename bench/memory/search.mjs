@@ -64,16 +64,25 @@ function rsa(jwk) {
   return { held, copies: 1, signed }
 }
 
-function p256(jwk) {
-  const order = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n, d = number(decode(jwk.d))
+const ecdsa = (order) => (jwk) => {
+  const d = number(decode(jwk.d))
   const both = (name, x) => ({ [name]: bytes(x, 32), [`${name} in Montgomery form`]: bytes((x << 256n) % order, 32) })
   const signed = (input, signature) => {
     const [r, s] = [number(signature.subarray(0, 32)), number(signature.subarray(32))]
     const sum = (number(hash("sha256", input)) + r * d) % order
     const inverse = (s * power(sum, order - 2n, order)) % order
-    return { ...both("nonce", power(inverse, order - 2n, order)), ...both("inverse of the nonce", inverse), ...both("r * d", (r * d) % order), ...both("e + r * d", sum) }
+    const nonce = power(inverse, order - 2n, order)
+    // Over secp256k1, a signature gives the nonce or its negative.
+    return { ...both("nonce", nonce), ...both("negated nonce", order - nonce), ...both("inverse of the nonce", inverse), ...both("r * d", (r * d) % order), ...both("e + r * d", sum) }
   }
   return { held: { d: bytes(d, 32) }, copies: 1, signed }
+}
+
+// The seed gives `rho'`, which makes the secret polynomials, and `K`, which goes into the nonce (FIPS 204, algorithm 6).
+const mlDsa = (k, l) => (jwk) => {
+  const seed = decode(jwk.priv)
+  const expanded = createHash("shake256", { outputLength: 128 }).update(seed).update(Buffer.from([k, l])).digest()
+  return { held: { seed }, copies: 1, signed: () => ({ "rho'": expanded.subarray(32, 96), K: expanded.subarray(96) }) }
 }
 
 function ed25519(jwk) {
@@ -100,14 +109,16 @@ function shared(jwk) {
 
 const pair = (type, options, alg) => () => ({ ...generateKeyPairSync(type, options).privateKey.export({ format: "jwk" }), alg })
 
-// The layers of `main.blood`. `leaves` names the ones that leave parts of a key on the stack.
+// The layers of `main.blood`, and `noble` for the algorithms that only that one has. `leaves` names the ones that leave parts of a key on the stack.
 const layers = ["awslc", "unaudited"]
 const algorithms = {
   HS256: { make: () => ({ kty: "oct", k: randomBytes(40).toString("base64url"), alg: "HS256" }), values: shared },
   RS256: { make: pair("rsa", { modulusLength: 2048 }, "RS256"), values: rsa },
   PS256: { make: pair("rsa", { modulusLength: 2048 }, "PS256"), values: rsa },
-  ES256: { make: pair("ec", { namedCurve: "P-256" }, "ES256"), values: p256, leaves: layers },
+  ES256: { make: pair("ec", { namedCurve: "P-256" }, "ES256"), values: ecdsa(0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n), leaves: layers },
   EdDSA: { make: pair("ed25519", {}, "EdDSA"), values: ed25519, leaves: ["unaudited"] },
+  ES256K: { make: pair("ec", { namedCurve: "secp256k1" }, "ES256K"), values: ecdsa(0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n), only: ["noble"] },
+  "ML-DSA-65": { make: pair("ml-dsa-65", {}, "ML-DSA-65"), values: mlDsa(6, 5), only: ["noble"] },
 }
 
 // Eight equal bytes are no secret.
@@ -166,7 +177,7 @@ async function run(program, layer, name) {
   const known = leaves.includes(layer)
   const jwk = make(), { held, copies, signed } = values(jwk)
   const text = {}
-  for (const member of ["k", "d", "p", "q", "dp", "dq", "qi"]) if (jwk[member]) text[`base64url of ${member}`] = Buffer.from(jwk[member])
+  for (const member of ["k", "priv", "d", "p", "q", "dp", "dq", "qi"]) if (jwk[member]) text[`base64url of ${member}`] = Buffer.from(jwk[member])
   const failures = [], left = new Set()
   let steps = 0
 
@@ -201,7 +212,7 @@ async function run(program, layer, name) {
 }
 
 const program = process.argv[2]
-for (const { name, failures, left } of await Promise.all(layers.flatMap((layer) => Object.keys(algorithms).map((name) => run(program, layer, name))))) {
+for (const { name, failures, left } of await Promise.all(Object.entries(algorithms).flatMap(([name, { only = layers }]) => only.map((layer) => run(program, layer, name))))) {
   if (left.length > 0) console.log(`note  ${name}: the layer left parts of these on the stack: ${left.join(", ")}`)
   for (const failure of failures) console.log(`FAIL  ${name}: ${failure}`)
   if (failures.length === 0) console.log(`ok    ${name}`)

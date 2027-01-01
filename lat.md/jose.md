@@ -14,6 +14,8 @@ Every algorithm goes through `crypto.Crypto`, so `main` chooses AWS-LC or Blood 
 
 The service hashes the message itself, and reads and writes an ECDSA signature as `r || s`, like JOSE. It takes an RSA key as PKCS#8, so [[pkg/hyper/jose/signer.blood]] writes that from the members of the JWK when the key loads.
 
+Blood's service has no `ES256K` and no `ML-DSA-*`. [[0007-more-algorithms-go-around-the-service]] says how they come from noble-blood without a second service.
+
 For an Ed25519 key of small order, one signature fits many messages. So [[pkg/hyper/jose/key.blood]] refuses such a key when it is made, before a layer sees it.
 
 ## A signer is linear
@@ -45,7 +47,7 @@ The script [[bench/memory/check.sh]] builds a release and searches its memory af
 - **What the signer holds has to be there,** in exactly as many copies as we expect. A planted leak has to be found too, on the stack and on the heap. Else a search that sees nothing would pass.
 - **No real key is near.** Each run makes new keys, the program starts with an empty environment, and only the name and the place of a leak are printed.
 
-It runs each algorithm with both layers of [[0006-main-names-the-cryptography]], from one program.
+It runs each algorithm with both layers of [[0006-main-names-the-cryptography]], from one program, and `ES256K` and `ML-DSA-65` with `hyper_noble.Live`. These two leave nothing.
 
 It runs on Linux with x86-64, does not see registers, and tests one build with one version of LLVM.
 
@@ -90,5 +92,7 @@ It refuses a wrong token also on a public route, because the client believes tha
 The folder `pkg/hyper/jose/testdata` holds the examples of the RFCs, the JWS and JWK sets of Project Wycheproof, and tokens of `jose` for JavaScript.
 
 The tests of [[pkg/hyper_awslc/awslc_tests.blood]] run the vectors with AWS-LC too. They also check that a token with each algorithm and a password hash of one layer are good for the other, and that both refuse the same broken and weak keys.
+
+The tests of [[pkg/hyper_noble/noble_tests.blood]] do the same for its algorithms: the examples of RFC 9964, the signatures over secp256k1 of Wycheproof, and tokens in both directions with `jose` and OpenSSL. Its script `extra.ts` makes the files and checks the tokens, which CI does not run.
 
 The script `cross.ts` makes the JavaScript tokens. It also checks the tokens of both layers with `jose`, which CI does not run. The script `weak.ts` makes the weak RSA keys. The test names each Wycheproof vector whose answer differs here, with the reason.

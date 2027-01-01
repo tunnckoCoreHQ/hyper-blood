@@ -4,18 +4,19 @@
 /// Every signature runs on the layer of `crypto.Crypto` that the app provides.
 namespace hyper.jose
 
-/// A signature algorithm of RFC 7518 and RFC 8037. `none` has no value here.
+/// A signature algorithm of RFC 7518, RFC 8037, RFC 8812 and RFC 9964. `none` has no value here.
 @derive(Copy, Eq, Show)
-pub enum Alg { HS256, HS384, HS512, RS256, RS384, RS512, PS256, PS384, PS512, ES256, ES384, EdDSA }
+pub enum Alg { HS256, HS384, HS512, RS256, RS384, RS512, PS256, PS384, PS512, ES256, ES384, EdDSA, ES256K, ML_DSA_44, ML_DSA_65, ML_DSA_87 }
 
-pub const ALGS: [Alg; 12] = [.HS256, .HS384, .HS512, .RS256, .RS384, .RS512, .PS256, .PS384, .PS512, .ES256, .ES384, .EdDSA]
+pub const ALGS: [Alg; 16] = [.HS256, .HS384, .HS512, .RS256, .RS384, .RS512, .PS256, .PS384, .PS512, .ES256, .ES384, .EdDSA, .ES256K, .ML_DSA_44, .ML_DSA_65, .ML_DSA_87]
 
 pub fn Alg.name(a: Alg) -> str {
     match a {
         .HS256 => "HS256", .HS384 => "HS384", .HS512 => "HS512",
         .RS256 => "RS256", .RS384 => "RS384", .RS512 => "RS512",
         .PS256 => "PS256", .PS384 => "PS384", .PS512 => "PS512",
-        .ES256 => "ES256", .ES384 => "ES384", .EdDSA => "EdDSA",
+        .ES256 => "ES256", .ES384 => "ES384", .EdDSA => "EdDSA", .ES256K => "ES256K",
+        .ML_DSA_44 => "ML-DSA-44", .ML_DSA_65 => "ML-DSA-65", .ML_DSA_87 => "ML-DSA-87",
     }
 }
 
@@ -29,7 +30,7 @@ pub fn Alg.parse(name: str) -> Option<Alg> {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Kty { Oct, Rsa, P256, P384, Ed25519 }
+pub enum Kty { Oct, Rsa, P256, P384, Ed25519, Secp256k1, Akp }
 
 pub fn Alg.kty(a: Alg) -> Kty {
     match a {
@@ -38,8 +39,13 @@ pub fn Alg.kty(a: Alg) -> Kty {
         .ES256 => .P256,
         .ES384 => .P384,
         .EdDSA => .Ed25519,
+        .ES256K => .Secp256k1,
+        .ML_DSA_44 | .ML_DSA_65 | .ML_DSA_87 => .Akp,
     }
 }
+
+/// Whether `crypto.Crypto` of Blood has no operation for it, so that only `hyper_noble.Live` runs it.
+pub fn Alg.is_extra(a: Alg) -> bool { a.kty() is .Secp256k1 | .Akp }
 
 /// Whether the key that verifies is also the key that signs.
 pub fn Alg.is_symmetric(a: Alg) -> bool { a.kty() is .Oct }
