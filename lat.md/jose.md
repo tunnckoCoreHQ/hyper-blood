@@ -10,9 +10,9 @@ This closes the attack where a public RSA key becomes the secret of an `HS256` t
 
 ## Which code signs
 
-`HS*` and `EdDSA` go through `crypto.Crypto`, so `main` chooses AWS-LC or Blood for them. That service has no RSA and no ECDSA, so `RS*`, `PS*` and `ES*` call the code of Blood in every app.
+`HS*` and `EdDSA` go through `crypto.Crypto`, so `main` chooses AWS-LC or Blood for them. `RS*`, `PS*` and `ES*` call the code of Blood in every app.
 
-AWS-LC takes an Ed25519 key of small order, for which one signature fits many messages, and Blood refuses it. So [[pkg/hyper/jose/key.blood]] refuses such a key before a layer sees it, and both give the same answers.
+For an Ed25519 key of small order, one signature fits many messages. So [[pkg/hyper/jose/key.blood]] refuses such a key when it is made, before a layer sees it.
 
 ## A signer is linear
 

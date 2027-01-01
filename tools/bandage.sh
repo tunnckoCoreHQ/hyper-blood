@@ -20,6 +20,8 @@ if [ ! -x "$dir/bandage" ]; then
   git -C "$dir" checkout -qf FETCH_HEAD
   # Blood wants a source in each grant since 0.0.27, and this commit has none.
   sed -i 's/Grant { via:/Grant { source: .Blood, via:/' "$dir/package.blood"
+  # A watcher needs the C library since 0.0.29, and two functions of this commit do not say so.
+  sed -i -E '/^priv fn (misses_some|warn_once)\(/s/needs \{ /needs { std.os.Libc, /' "$dir/main.blood"
   # Bandage builds with the Blood of this repo, because Blood builds only with a toolchain that is installed, and
   # its packages have to come from the same release. So it does not matter which one its package.blood pins.
   (cd "$dir" && export BLOOD_TOOLCHAIN=local &&

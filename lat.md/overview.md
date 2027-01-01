@@ -49,7 +49,7 @@ The core is small, and every output and plugin reads it. The decision is in [[00
 - [[pkg/hyper/turn.blood]] runs one request through the app and settles what becomes of an answer that stays open. The operation asks for it in the context, and the response beside it looks like a complete and empty one. So each server calls this file with what it can keep open, and a plugin asks `Ctx.is_whole`. Before that, a body in parts went out empty with `200` from a server that cannot send it, and the cache kept the empty one.
 - [[pkg/hyper/live.blood]] keeps an answer open, for events and for a body in parts.
 - [[pkg/hyper/socket_wire.blood]] is one WebSocket without its socket and without a clock: bytes and times go in, messages and bytes come out. So the ping, the silence, the full queue and the close have tests that need no time and no network. The loop below only moves bytes.
-- [[pkg/hyper/socket.blood]] runs the WebSockets in a task beside the server, because a connection that `pkg/http` hands over leaves its loop. `SocketHub` is what an app calls, and `hyper.internal.SocketLane` is what the server and that task pass to each other. One layer is both, so an app provides one.
+- [[pkg/hyper/socket.blood]] runs the WebSockets in a task beside the server, because a connection that `pkg/http` hands over leaves its loop. `SocketHub` is what an app calls, and `hyper.internal.SocketLane` is what the server and that task pass to each other. One layer is both, so an app provides one. They pass on the socket itself and not its number: to make a socket of a number, Blood wants `std.os.Libc`, and then every app with WebSockets would allow C code.
 
 ### Why a start says its reason itself
 

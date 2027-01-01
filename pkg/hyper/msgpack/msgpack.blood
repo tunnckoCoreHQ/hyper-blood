@@ -71,7 +71,7 @@ priv fn put_float(f: f64, mut out: std.bytes.Bytes) fails { NoJson } {
 /// `raw` as JSON.
 pub fn to_json(raw: [u8]) -> std.bytes.Bytes fails { http.Answered } {
     let options = msgpack.Options { max_depth: MAX_DEPTH }
-    let value: msgpack.Value = try { msgpack.decode_value_with(raw, options)? } catch {
+    let value: msgpack.Value = try { msgpack.decode_value(raw, options)? } catch {
         e => fail http.Answered { answer: hyper.problem(400, "invalid_msgpack", "The body is not valid MessagePack: byte ${e.at}.") },
     }
     let out = std.bytes.Bytes.with_capacity(raw.len() + raw.len() / 2)

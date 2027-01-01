@@ -337,11 +337,11 @@ priv fn cr_serve(options: Serve, place: Place, life: Life) needs { App, std.sys.
     let listener = place.listen()?
     defer std.sys.Net.close_quiet(move listener)
     std.sys.Net.set_nonblocking(listener, true)?
-    let sockets = http.SocketTransport { listener: listener.borrow().raw_fd() }
+    let sockets = http.SocketTransport { listener: listener.borrow() }
 
     // The other servers of `pkg/http` read 0 as this number too.
     let max_conns: u64 = if options.max_conns == 0 { 10_000 } else { options.max_conns }
-    let reactor = http.Reactor.open(sv_config(options), sockets.listener, max_conns)?
+    let reactor = http.Reactor.open(sv_config(options), sockets.listener.raw_fd(), max_conns)?
     let wake = try { reactor.waker()? } catch { e => { reactor.close_sockets(sockets); fail e } }
     let session = http.ExchangeSession.new()
     let desk = std.sync.Mutex.new(CrDesk { reactor: move reactor, dates: http.DateCache.new(), now_ms: std.sys.Clock.now() / 1_000_000 })
