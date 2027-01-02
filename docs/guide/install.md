@@ -13,7 +13,7 @@ blood pkg add schedule --caps Clock
 blood pkg add tls --caps Fs
 blood pkg add tls.io --caps Fs,Net
 blood pkg add http --caps Clock,Fs,Net,Process,Random,Scheduler
-blood pkg add github:tunnckoCoreHQ/hyper-blood@v0.9.1 --path pkg/hyper \
+blood pkg add github:tunnckoCoreHQ/hyper-blood@v0.10.0 --path pkg/hyper \
   --caps Clock,Env,Fs,Net,Process,Random,Scheduler,Stdio
 ```
 
@@ -70,10 +70,8 @@ A new app speaks plain HTTP, and signs nothing. Add AWS-LC when it gets HTTPS, a
 ```sh
 blood pkg add tls.awslc --caps Fs,Random --allow-ffi
 blood pkg add github:tunnckoCoreHQ/noble-blood@v0.5.1 --path pkg/awslc --name noble_blood.awslc --allow-ffi
-blood pkg add github:tunnckoCoreHQ/hyper-blood@v0.9.1 --path pkg/hyper_awslc --caps Fs,Random --allow-ffi
+blood pkg add github:tunnckoCoreHQ/hyper-blood@v0.10.0 --path pkg/hyper_awslc --caps Fs,Random --allow-ffi
 ```
-
-These commands need a release of Hyper after 0.9.1. Until it is there, take `https://github.com/tunnckoCoreHQ/hyper-blood.git --branch master` in place of `github:tunnckoCoreHQ/hyper-blood@v0.9.1`, here and for `hyper`.
 
 `main` then provides `hyper_awslc.Live`, as the other pages show. When a function other than `main` or a test provides it, add the line `ffi: Ffi {}` below `entry` in `package.blood`.
 
@@ -89,7 +87,7 @@ What needs more rights is in a package of its own, so an app approves only what 
 
 ```sh
 blood pkg add bsqlite --caps Clock,Fs,Random,Stdio
-blood pkg add github:tunnckoCoreHQ/hyper-blood@v0.9.1 --path pkg/hyper_sqlite --caps Clock,Env,Fs,Net,Process,Random,Scheduler,Stdio
+blood pkg add github:tunnckoCoreHQ/hyper-blood@v0.10.0 --path pkg/hyper_sqlite --caps Clock,Env,Fs,Net,Process,Random,Scheduler,Stdio
 ```
 
 ### Redis
@@ -98,7 +96,7 @@ blood pkg add github:tunnckoCoreHQ/hyper-blood@v0.9.1 --path pkg/hyper_sqlite --
 
 ```sh
 blood pkg add redis --caps Clock,Fs,Net,Random
-blood pkg add github:tunnckoCoreHQ/hyper-blood@v0.9.1 --path pkg/hyper_redis --caps Clock,Env,Fs,Net,Process,Random,Scheduler,Stdio
+blood pkg add github:tunnckoCoreHQ/hyper-blood@v0.10.0 --path pkg/hyper_redis --caps Clock,Env,Fs,Net,Process,Random,Scheduler,Stdio
 ```
 
 ### Cron jobs
@@ -107,7 +105,7 @@ blood pkg add github:tunnckoCoreHQ/hyper-blood@v0.9.1 --path pkg/hyper_redis --c
 
 ```sh
 blood pkg add time --caps Fs
-blood pkg add github:tunnckoCoreHQ/hyper-blood@v0.9.1 --path pkg/hyper_cron --caps Clock,Env,Fs,Net,Process,Random,Scheduler,Stdio
+blood pkg add github:tunnckoCoreHQ/hyper-blood@v0.10.0 --path pkg/hyper_cron --caps Clock,Env,Fs,Net,Process,Random,Scheduler,Stdio
 ```
 
 ### Traces and metrics
@@ -118,7 +116,7 @@ blood pkg add github:tunnckoCoreHQ/hyper-blood@v0.9.1 --path pkg/hyper_cron --ca
 blood pkg add log --caps Clock,Env,Fs,Stdio
 blood pkg add otel --caps Clock,Env,Random
 blood pkg add otel.http --caps Clock,Env,Fs,Net,Process,Random,Scheduler,Stdio
-blood pkg add github:tunnckoCoreHQ/hyper-blood@v0.9.1 --path pkg/hyper_otel --caps Clock,Env,Fs,Net,Process,Random,Scheduler,Stdio
+blood pkg add github:tunnckoCoreHQ/hyper-blood@v0.10.0 --path pkg/hyper_otel --caps Clock,Env,Fs,Net,Process,Random,Scheduler,Stdio
 ```
 
 ### The address of the caller
@@ -126,7 +124,7 @@ blood pkg add github:tunnckoCoreHQ/hyper-blood@v0.9.1 --path pkg/hyper_otel --ca
 [The address from the socket](api.md#the-address-of-the-caller), with the C library:
 
 ```sh
-blood pkg add github:tunnckoCoreHQ/hyper-blood@v0.9.1 --path pkg/hyper_peers --caps Clock,Env,Fs,Net,Process,Random,Scheduler,Stdio --allow-ffi
+blood pkg add github:tunnckoCoreHQ/hyper-blood@v0.10.0 --path pkg/hyper_peers --caps Clock,Env,Fs,Net,Process,Random,Scheduler,Stdio --allow-ffi
 ```
 
 This package needs one line that no command writes. Your `main` provides the C library itself, so add `ffi: Ffi {}` below `entry` in `package.blood`.
@@ -163,7 +161,7 @@ Package {
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep {
             name: "hyper"
-            source: .Git { url: "https://github.com/tunnckoCoreHQ/hyper-blood.git", tag: "v0.9.1", path: "pkg/hyper" }
+            source: .Git { url: "https://github.com/tunnckoCoreHQ/hyper-blood.git", tag: "v0.10.0", path: "pkg/hyper" }
             caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
         }
     ]
