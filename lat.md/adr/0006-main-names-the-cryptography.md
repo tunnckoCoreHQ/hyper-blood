@@ -46,6 +46,8 @@ The service has signatures, password hashes and encryption. What is no part of i
 - Plain hashes, `ct_eq` and random numbers stay on `std`. They hold no key, or they come from the operating system.
 - The first checks of a public key stay in [[pkg/hyper/jose/key.blood]], such as the size of a modulus and a point on its curve. So both layers refuse the same keys, and when the key is made.
 
-## The warnings stay
+## The warning is one line
 
-Blood says that its own bindings to AWS-LC are unaudited. So the docs say which operation runs where, and "do not use this in production" stays with every layer.
+The README, the landing page, the start of the docs, the page about cryptography, and the release notes say "Pre-alpha, not audited, not for production." No other page repeats it.
+
+Long warnings took the attention from what each page is about.

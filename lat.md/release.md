@@ -8,7 +8,7 @@ So a version can go back to the last release without a deploy to prod, for examp
 
 The install page and the landing page install the tag of the version, so the pull request that changes the version changes `docs/guide` too. The check of the docs fails when a page names another tag.
 
-The notes of a release start with what hyper-blood is and the warning about production. The list of the merged pull requests follows.
+The notes of a release start with what hyper-blood is and one line that it is pre-alpha. The list of the merged pull requests follows.
 
 ## The order of a release
 

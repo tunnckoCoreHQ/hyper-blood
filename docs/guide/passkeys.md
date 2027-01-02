@@ -6,8 +6,6 @@ description: Sign in with a passkey, without a password, on top of sessions
 
 A passkey is a key in a phone, a laptop or a password manager. A person uses it with a finger, a face or a PIN, and there is no password that somebody could steal or guess. `hyper.passkey` follows [WebAuthn Level 3](https://www.w3.org/TR/webauthn-3/), which all current browsers have.
 
-> **Warning.** Do not protect real accounts with this. Nobody has audited this package, nor the code of Blood under it. The page [Cryptography](cryptography.md#what-runs-where) says what AWS-LC runs and what it does not.
-
 ## Add it to an app with sessions
 
 Two lines go into `main`, between your API and [`Sessions`](sessions.md):

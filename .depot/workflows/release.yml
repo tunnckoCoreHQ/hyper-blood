@@ -78,8 +78,7 @@ jobs:
           cat > "$RUNNER_TEMP/notes.md" << 'NOTES'
           **A web framework for Blood.** Write your API once. Get the rest.
 
-          > [!WARNING]
-          > **Do not use this in production.** Blood is a pre-alpha language. The cryptography and TLS can run on AWS-LC, but the code of Blood around that library, and noble-blood, are unaudited.
+          _Pre-alpha, not audited, not for production._
 
           NOTES
           gh release create "v$VERSION" --target "$GITHUB_SHA" --title "hyper-blood v$VERSION" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes --latest

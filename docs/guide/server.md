@@ -225,7 +225,7 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict } {
 }
 ```
 
-`hyper.run` refuses a certificate, so an app never serves plain HTTP by mistake. The code of Blood around AWS-LC is unaudited, so put a proxy such as Caddy in front of an app that matters.
+`hyper.run` refuses a certificate, so an app never serves plain HTTP by mistake.
 
 A wrong file stops the app before it listens, and the error names the file.
 

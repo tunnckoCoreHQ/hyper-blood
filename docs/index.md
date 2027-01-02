@@ -8,7 +8,7 @@ sidebar:
 
 **A web framework for Blood.** Write your API once. Get the rest: the server, an OpenAPI document with schemas, MCP tools, a CLI for the API, and typed clients.
 
-Do not use this in production. Blood is a pre-alpha language. Much of [the cryptography](guide/cryptography.md) can run on AWS-LC, but RSA, ECDSA and the code between are Blood's own, and nobody has audited them.
+_Pre-alpha, not audited, not for production._
 
 ## Start
 

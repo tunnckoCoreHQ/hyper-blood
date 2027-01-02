@@ -6,8 +6,6 @@ description: JWT, JWS, JWK and JWKS with hyper.jose
 
 The namespace `hyper.jose` signs and verifies compact JWS tokens and checks the claims of a JWT. It also reads and writes keys as JWK and JWKS.
 
-> **Warning.** Do not protect real accounts with this. Nobody has audited this package, nor the code of Blood under it. The page [Cryptography](cryptography.md#what-runs-where) says what AWS-LC runs and what it does not.
-
 The functions that sign, verify or load a private key need `hyper.Crypto`, so `main` provides [a layer for it](cryptography.md), such as `hyper_awslc.Live`.
 
 ## Sign

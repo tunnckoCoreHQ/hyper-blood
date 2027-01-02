@@ -221,7 +221,7 @@ const bench = rows.filter((row) => !row[0].startsWith("---") && !row[0].startsWi
 if (bench.length !== 4) throw new Error("The first table of docs/guide/benchmarks.md has other rows than the landing page shows.");
 const notes: Record<string, string> = {
   "`hyper.serve`": "one thread",
-  "`hyper.run`": "a worker for each operation",
+  "`hyper.run`": "a worker for the slow ones",
   "`hyper.run`, `quick`": "no worker for this route",
 };
 
@@ -257,9 +257,7 @@ if (!install || !firstApp) throw new Error("docs/guide/install.md has no command
       <a class={`${action} border border-border hover:border-muted-foreground`} href="/docs">Read the docs</a>
       <a class={`${action} border border-border hover:border-muted-foreground`} href={repo}>GitHub</a>
     </div>
-    <p class="mt-8 max-w-[62ch] border-s-2 border-(--failure) ps-4 leading-relaxed text-pretty">
-      <strong class="font-semibold text-(--failure)">Not for production.</strong> Blood is a pre-alpha language. Signatures, password hashes and TLS can run on AWS-LC, but noble-blood, Blood's bindings to that library, and the sign-in parts that build on them are unaudited. A runtime trap in a handler ends its process and every request that is open there, and the supervisor then starts the server again.
-    </p>
+    <p class="mt-6 text-sm text-muted-foreground">Pre-alpha, not audited, not for production.</p>
   </section>
 
   <section class="border-t border-border py-16 lg:py-24" aria-labelledby="example">
@@ -351,9 +349,6 @@ if (!install || !firstApp) throw new Error("docs/guide/install.md has no command
       <p class="mt-4 max-w-[62ch] leading-relaxed text-muted-foreground text-pretty">
         Each way to sign in is a plugin. An operation says <code class="font-mono text-[0.9em] text-foreground">auth: true</code> or names its scopes, and OpenAPI, the CLI and the clients know how to sign in.
       </p>
-      <p class="mt-6 max-w-[62ch] border-s-2 border-(--failure) ps-4 leading-relaxed text-pretty">
-        <strong class="font-semibold text-(--failure)">Do not protect real accounts with it.</strong> Nobody has audited these plugins. <a class={link} href="/docs/guide/cryptography">What runs on AWS-LC, and what does not</a>.
-      </p>
       <div class="mt-10 grid gap-x-12 gap-y-12 md:grid-cols-2 lg:grid-cols-3">
         {signIn.map(([group, items]) => <GuideList group={group} items={items} />)}
       </div>
@@ -380,7 +375,7 @@ if (!install || !firstApp) throw new Error("docs/guide/install.md has no command
           The benchmark of Hyper itself, on one laptop, with 7 server processes. Plaintext and JSON are requests per second, and plaintext sends 16 requests at once on each connection. The clear win is there and in the memory. JSON is about even.
         </p>
         <p class="mt-4 max-w-[58ch] leading-relaxed text-muted-foreground text-pretty">
-          <strong class="font-semibold text-(--failure)">hyper.run is slower than Hyper on every route.</strong> It hands each operation to a worker, so that a slow one does not hold up the others. A route with <code class="font-mono text-[0.9em]">quick: true</code> runs without the worker.
+          <code class="font-mono text-[0.9em] text-foreground">hyper.run</code> finds the fast operations by itself, and gives the slow ones to a worker, so that they hold up nobody.
         </p>
         <p class="mt-4"><a class={link} href="/docs/guide/benchmarks">All numbers, and how they were measured</a></p>
       </div>
@@ -393,7 +388,7 @@ if (!install || !firstApp) throw new Error("docs/guide/install.md has no command
         </thead>
         <tbody>
           {bench.map((row) => (
-            <tr class={row[0] === "`hyper.run`" ? "slower" : undefined}>
+            <tr>
               <th scope="row">
                 <span class={row[0].startsWith("`") ? "font-mono" : undefined}>{row[0].replaceAll("`", "")}</span>
                 {notes[row[0]] && <small>{notes[row[0]]}</small>}
@@ -522,10 +517,5 @@ if (!install || !firstApp) throw new Error("docs/guide/install.md has no command
     display: block;
     color: var(--color-muted-foreground);
     font-size: 0.8em;
-  }
-
-  /* It loses in each column but the last one, the memory. */
-  .bench .slower td:not(:last-child) {
-    color: var(--failure);
   }
 </style>

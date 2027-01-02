@@ -6,8 +6,6 @@ description: Protect an API with access tokens, and tell clients where to sign i
 
 The plugin `hyper.oauth.resource` takes the access tokens that an OAuth provider issued for your API. It also tells a client where to get one, which MCP clients need.
 
-> **Warning.** Do not protect real accounts with this. Nobody has audited this package, nor the code of Blood under it. The page [Cryptography](cryptography.md#what-runs-where) says what AWS-LC runs and what it does not.
-
 ## Tokens that are JWTs
 
 ```rust
