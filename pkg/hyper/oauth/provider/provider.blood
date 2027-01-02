@@ -3,8 +3,6 @@
 ///
 ///     provide { std.sys.Host, std.Log.Null, hyper.store.Memory(64 * 1024 * 1024), Books.App, MyAccounts,
 ///               Clients.Fixed([..]), Keys.Live([jwk], ""), Provider(config) } { .. }
-///
-/// The cryptography under it is unaudited.
 namespace hyper.oauth.provider
 
 pub struct Config {

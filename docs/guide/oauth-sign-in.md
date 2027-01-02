@@ -6,8 +6,6 @@ description: Sign people in with Google, GitHub, Microsoft, Apple or any OpenID 
 
 The plugin `hyper.oauth.client` signs people in at a provider of OpenID Connect or OAuth 2.1, and starts a session.
 
-> **Warning.** Do not protect real accounts with this. Nobody has audited this package, nor the code of Blood under it. The page [Cryptography](cryptography.md#what-runs-where) says what AWS-LC runs and what it does not.
-
 ```rust
 let google = hyper.oauth.client.google(client_id, client_secret, "https://app.example.com/auth/google/callback")
 provide {
@@ -134,7 +132,7 @@ The reason goes to `std.Log`, without tokens, codes or secrets.
 
 ## Limits
 
-- With `hyper_awslc.Live`, AWS-LC checks the signature of the ID token and speaks TLS. Nobody has audited Blood's bindings to it, nor the code that reads the token and compares its claims.
+- With `hyper_awslc.Live`, AWS-LC checks the signature of the ID token and speaks TLS.
 - `http.Client.Host` reaches only public addresses over HTTPS. For a provider on your machine, see `examples/oauth`. Its `run.sh` also starts a provider.
 - An ID token with a shared secret (`HS256`), encrypted tokens, and a signed answer of UserInfo are not supported.
 - `keep_tokens` writes the tokens into the store as they are. Protect the store as you protect passwords.

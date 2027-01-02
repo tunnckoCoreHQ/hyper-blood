@@ -154,4 +154,4 @@ Blood is pre-alpha, and some of its limits shape this library.
 
 - A runtime trap ends the process, and no plugin can catch it. So input goes through checked operations, and [[0003-a-child-serves|a supervisor]] starts the server again.
 - A closure cannot be stored, so a plugin is a layer and not a function in a list.
-- The cryptography is unaudited, also the code around AWS-LC, and the README says so. [[0008-noble-blood-has-the-cryptography]] says what comes from where.
+- The cryptography is unaudited, also the code around AWS-LC. [[0008-noble-blood-has-the-cryptography]] says what comes from where.

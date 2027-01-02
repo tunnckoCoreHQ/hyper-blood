@@ -6,8 +6,6 @@ description: Callers with an API key or with Basic authentication
 
 Each of these plugins finds the caller of a request. A request without a credential goes on with no caller, so a public operation stays public and `auth: true` answers `401`. A credential that is present and wrong gets `401` everywhere.
 
-Do not use this in production. Nobody has audited this package, nor the code of Blood under it. The page [Cryptography](cryptography.md#what-runs-where) says what AWS-LC runs and what it does not.
-
 For people in a browser, use [sessions](sessions.md), best with [passkeys](passkeys.md).
 
 ## API keys

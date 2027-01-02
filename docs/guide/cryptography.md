@@ -24,7 +24,7 @@ Hyper has no cryptography of its own. It takes all of it from [noble-blood](http
 
 An app that uses none of the parts below provides neither. The compiler says when one is missing, with the words `needs noble_blood.core.Crypto` or `needs tls.Tls`. Both names bring the two.
 
-> **Warning.** Do not use this in production, with either of these names. Blood is a pre-alpha language. Nobody has audited noble-blood, the code of Blood between your app and AWS-LC, or what runs in Blood below.
+_Pre-alpha, not audited, not for production._
 
 ## What runs where
 

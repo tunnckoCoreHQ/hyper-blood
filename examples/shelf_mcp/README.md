@@ -8,8 +8,6 @@ An AI agent works on the bookshelf over MCP, and a person keeps the last word. T
 | Change the draft, or drop its changes | `books_add`, `books_edit`, `books_remove`, `books_discard` | The agent with its key, and the person |
 | Merge the draft | None | The person with a password, over HTTP |
 
-Blood is pre-alpha, and nobody has audited its cryptography, so do not use this in production.
-
 ## Start it
 
 Do this in the root of the repo. It makes the key of the agent in a file, asks for your password, and starts the server:

@@ -7,7 +7,7 @@ namespace hyper
 ///     fn issue(signer: hyper.jose.Signer, claims: str) -> str needs { hyper.Crypto } fails { hyper.jose.Error } { .. }
 pub layer Crypto = { noble_blood.core.Crypto }
 
-/// The cryptography and the TLS in Blood, without C code and without a download. **Nobody has audited them.** They are for tests, and for a target without an archive of AWS-LC, such as musl.
+/// The cryptography and the TLS in Blood, without C code and without a download. They are for tests, and for a target without an archive of AWS-LC, such as musl.
 ///
 ///     test "a caller signs in" { provide { hyper.Unaudited, hyper.store.Memory(1 << 20), Site.App } { .. } }
 ///

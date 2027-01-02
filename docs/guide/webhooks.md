@@ -6,8 +6,6 @@ description: Check the signature of a request from another service, and sign you
 
 An operation names the source that may call it. The plugin checks the signature over the exact bytes of the body, before the body is read as JSON.
 
-Do not use this in production. Nobody has audited this package, nor the code of Blood under it. The page [Cryptography](cryptography.md#what-runs-where) says what AWS-LC runs and what it does not.
-
 ```rust
 @hyper.post(path: "/hooks/stripe", auth: true)
 @hyper.meta(webhook: "stripe")

@@ -6,8 +6,6 @@ description: Turn an app into an OAuth 2.1 server and an OpenID provider with hy
 
 The plugin `hyper.oauth.provider.Provider` adds the endpoints of an OAuth 2.1 server and of an OpenID provider to your app. Your app keeps the accounts, the sign-in page and the session. The plugin never sees a password.
 
-> **Warning.** Do not protect real accounts with this. Nobody has audited this package, nor the code of Blood under it. The page [Cryptography](cryptography.md#what-runs-where) says what AWS-LC runs and what it does not.
-
 The app in `examples/id` runs as it is, with a sign-in page and one API. The script `examples/oauth/run.sh` starts it together with an app that signs people in there, so you can click through the whole flow at `http://localhost:8080`.
 
 ```rust

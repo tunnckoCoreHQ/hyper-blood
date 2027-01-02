@@ -6,8 +6,6 @@ description: Find the caller from a bearer token, with a shared secret or the ke
 
 The plugin `hyper.jwt.Bearer` reads the token in `Authorization: Bearer`, verifies it, and sets the caller. Your operations then get a `hyper.Principal`.
 
-> **Warning.** Do not protect real accounts with this. Nobody has audited this package, nor the code of Blood under it. The page [Cryptography](cryptography.md#what-runs-where) says what AWS-LC runs and what it does not.
-
 ## With the keys of an issuer
 
 ```rust
